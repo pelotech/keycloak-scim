@@ -215,7 +215,8 @@ public class ScimStorageProviderFactory
                     + "empty (default) to propagate all groups. The pattern must match the "
                     + "entire group name: 'engineering' matches only a group named exactly "
                     + "'engineering'. Use 'engineering.*' to match any name that starts with "
-                    + "that prefix. Applied on all paths: admin-REST events, LDAP federation "
+                    + "that prefix. Saving requires at least one existing group in this realm "
+                    + "to match, including nested groups. Applied on all paths: admin-REST events, LDAP federation "
                     + "import, group membership changes, and sync. Groups that do not match "
                     + "are silently skipped, including their membership changes. Memberships "
                     + "skipped while the filter is active are not backfilled automatically; "
@@ -232,7 +233,8 @@ public class ScimStorageProviderFactory
                     + "(unlimited depth). The named container group itself is NOT propagated "
                     + "— only its children, grandchildren, and deeper descendants are. Leave "
                     + "empty (default) to propagate all groups regardless of their position "
-                    + "in the hierarchy. When both this setting and 'group-filter' are set, "
+                    + "in the hierarchy. Saving requires an existing group with this exact "
+                    + "name in this realm, including nested groups. When both this setting and 'group-filter' are set, "
                     + "a group must satisfy both conditions to be propagated. Applied on all "
                     + "paths: admin-REST events, LDAP federation import, group membership "
                     + "changes, and sync. Memberships skipped while the filter is active are "
@@ -422,10 +424,30 @@ public class ScimStorageProviderFactory
         String groupFilter = model.get(GROUP_FILTER);
         if (groupFilter != null && !groupFilter.isBlank()) {
             try {
-                Pattern.compile(groupFilter.trim());
+                Pattern pattern = Pattern.compile(groupFilter.trim());
+                // This realm-wide stream includes nested groups, not just top-level groups.
+                try (var groups = session.groups().getGroupsStream(realm)) {
+                    if (groups.noneMatch(group -> pattern.matcher(group.getName()).matches())) {
+                        throw new ComponentValidationException(
+                            GROUP_FILTER + " does not match any existing group in this realm. "
+                            + "Create or import a matching group first.");
+                    }
+                }
             } catch (PatternSyntaxException e) {
                 throw new ComponentValidationException(
                     GROUP_FILTER + " is not a valid Java regular expression: " + e.getMessage(), e);
+            }
+        }
+
+        String subgroupOf = model.get(GROUP_SUBGROUP_OF);
+        if (subgroupOf != null && !subgroupOf.isBlank()) {
+            String containerName = subgroupOf.trim();
+            try (var groups = session.groups().getGroupsStream(realm)) {
+                if (groups.noneMatch(group -> containerName.equals(group.getName()))) {
+                    throw new ComponentValidationException(
+                        GROUP_SUBGROUP_OF + " does not match any existing group in this realm. "
+                        + "Create or import a matching group first.");
+                }
             }
         }
 

@@ -458,7 +458,11 @@ display name. The pattern must therefore cover the whole string:
 
 The plugin validates the pattern at component save time. An invalid regular
 expression (such as `[unclosed`) is rejected with a `ComponentValidationException`
-before the component is stored.
+before the component is stored. A nonblank pattern must also match at least one
+existing group in the current realm, including nested groups; otherwise saving
+is rejected. Create or import a matching group before configuring the filter.
+This existence check runs only when saving the configuration, not when groups
+are subsequently renamed or deleted. Realm imports bypass this validation.
 
 **Where the filter is applied.** The filter runs on every propagation path:
 
@@ -500,6 +504,14 @@ The `group-subgroup-of` setting accepts a **group display name**. When set, only
 groups that are a direct or indirect descendant of the group with that exact
 display name are propagated to the SCIM server. Leave it empty (the default) to
 propagate all groups regardless of their position in the hierarchy.
+
+At component save time, a nonblank value must match the exact, case-sensitive
+name of an existing group in the current realm, including nested groups.
+Surrounding whitespace in the setting is trimmed; the value is not a regular
+expression. If no group matches, saving is rejected with a validation message.
+Create or import the container group first. This check runs only when saving
+the configuration; realm imports bypass it, and later group renames or deletions
+are not prevented.
 
 **Matching semantics.** The comparison is a plain string equality check against
 `GroupModel.getName()`. The plugin walks the ancestor chain upward from the
