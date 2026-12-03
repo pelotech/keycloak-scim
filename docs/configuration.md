@@ -61,8 +61,10 @@ imports (when the `scim-ldap-sync` mapper is attached), and sync.
 
 ### Replication filtering
 
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
 | `group-filter` | string | — | Optional Java regular expression (full match). When set, only groups whose display name matches are propagated to SCIM. Leave empty (default) to propagate all groups. See [Group name filter](#group-name-filter) below. |
-| `group-subgroup-of` | string | — | Optional group display name. When set, only groups that are a direct or indirect descendant of a group with this exact display name are propagated. The named container group itself is not propagated. Leave empty (default) to propagate all groups regardless of hierarchy position. Can be combined with `group-filter`. See [Sub-group-of filter](#sub-group-of-filter) below. |
+| `group-subgroup-of` | string | — | Optional group display name. When set, only groups that are a direct or indirect descendant of a group with this exact display name are propagated. The named container group itself is not propagated. Leave empty (default) to propagate all groups regardless of hierarchy position. Can be combined with `group-filter`. See [Sub-group-of filter](#sub-group-of-filter) below. **Note:** when using filtered replication of groups, the current implementation has some caveats worth noting: when a new sub group is created in the Admin console after the filter has been configured, a manual sync-refresh should be triggered to also sync the new sub-group to the target system. Additionally, when moving an existing subgroup into a new parent container also a sync-refresh should be triggered |
 
 ### Deprovisioning mode
 
