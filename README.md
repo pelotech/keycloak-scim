@@ -411,20 +411,20 @@ component to the **exact display name** of the container group.
 (*Admin Console → your SCIM provider → config*, or the component API):
 
 ```
-group-subgroup-of = JSM-Customers
+group-subgroup-of = Customers
 ```
 
 This propagates only groups that are children, grandchildren, or deeper
-descendants of the group named `JSM-Customers`. The `JSM-Customers` group
+descendants of the group named `Customers`. The `Customers` group
 itself is **not** propagated — only its descendants are. Leave the field empty
 (the default) to propagate all groups regardless of hierarchy position.
 
-**Hierarchy examples** (setting value: `JSM-Customers`):
+**Hierarchy examples** (setting value: `Customers`):
 
 | Group | Parent | Result |
 | --- | --- | --- |
-| `JSM-Customers` | _(top-level)_ | skipped — container itself |
-| `acme-corp` | `JSM-Customers` | propagated |
+| `Customers` | _(top-level)_ | skipped — container itself |
+| `acme-corp` | `Customers` | propagated |
 | `acme-corp-admins` | `acme-corp` | propagated — grandchild |
 | `rbac-admins` | `RBAC-Groups` | skipped — wrong branch |
 | `standalone` | _(top-level)_ | skipped — no ancestor |
@@ -433,8 +433,8 @@ itself is **not** propagated — only its descendants are. Leave the field empty
 group must satisfy both to be propagated:
 
 ```
-# Only descendants of JSM-Customers whose name starts with "customer-"
-group-subgroup-of = JSM-Customers
+# Only descendants of Customers whose name starts with "customer-"
+group-subgroup-of = Customers
 group-filter      = customer-.*
 ```
 
