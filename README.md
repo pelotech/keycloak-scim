@@ -405,12 +405,12 @@ Full reference, more examples, and the delete and backfill semantics are in
 
 Limit SCIM propagation to groups that sit under a specific container group in
 the Keycloak group hierarchy. Set `group-subgroup-of` on a SCIM provider
-component to the **exact display name** of the container group.
+component to the **exact display name** or **absolute path** of the container group.
 
 **Turning it on.** Per SCIM provider component, set `group-subgroup-of`
 (*Admin Console → your SCIM provider → config*, or the component API):
 
-```
+```text
 group-subgroup-of = Customers
 ```
 
@@ -419,7 +419,24 @@ descendants of the group named `Customers`. The `Customers` group
 itself is **not** propagated — only its descendants are. Leave the field empty
 (the default) to propagate all groups regardless of hierarchy position.
 
-**Hierarchy examples** (setting value: `Customers`):
+To select a specific, absolute branch when group names are reused multiple times in the group hierarchy, use a leading `/`:
+
+```text
+group-subgroup-of = /customers/customer1
+```
+
+This propagates descendants such as `/customers/customer1/team-a`, but not the
+container `/customers/customer1` itself or groups under another `customer1`
+elsewhere in the hierarchy. Values starting with `/` match the exact full
+Keycloak group path; other values retain exact-name matching against any
+ancestor. Matching is case-sensitive, surrounding whitespace is trimmed, and
+trailing slashes are not normalized. Saving requires an existing matching container.
+
+Note: only absolute paths are supported, so for path based matching the value MUST start with `/`
+
+**Hierarchy examples**
+
+For setting value: `Customers`:
 
 | Group | Parent | Result |
 | --- | --- | --- |
@@ -429,10 +446,21 @@ itself is **not** propagated — only its descendants are. Leave the field empty
 | `rbac-admins` | `RBAC-Groups` | skipped — wrong branch |
 | `standalone` | _(top-level)_ | skipped — no ancestor |
 
+For absolute path setting value: `/Customers`:
+
+| Group | Parent | Result |
+| --- | --- | --- |
+| `Customers` | _(top-level)_ | skipped — container itself |
+| `acme-corp` | `Customers` | propagated |
+| `acme-corp-admins` | `acme-corp` | skipped — not an ancestor of absolute referenced group |
+| `rbac-admins` | `RBAC-Groups` | skipped — wrong branch |
+| `standalone` | _(top-level)_ | skipped — no ancestor |
+| `Customers` | `standalone` | skipped — not matching absolute path from root |
+
 **Combining with `group-filter`.** Both filters can be set at the same time. A
 group must satisfy both to be propagated:
 
-```
+```text
 # Only descendants of Customers whose name starts with "customer-"
 group-subgroup-of = Customers
 group-filter      = customer-.*

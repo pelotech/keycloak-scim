@@ -437,6 +437,43 @@ class ScimStorageProviderFactoryValidationTest {
             .hasMessageContaining("does not match any existing group in this realm");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"/customers/customer1", "  /customers/customer1  ", "/customers"})
+    void subgroupOfExactPath_passes(String path) {
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatCode(() -> validate(modelWithSubgroupOf(path), parent, container))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/other/customer1", "/customer1", "/customers/customer", "/customers/customer10",
+        "/Customers/customer1", "/customers/customer1/", "/"})
+    void subgroupOfNonmatchingPath_throwsComponentValidationException(String path) {
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf(path), parent, container))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+    }
+
+    @Test
+    void subgroupOfPath_doesNotMatchNestedSuffix() {
+        var root = groupNamed("other");
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(parent.getParent()).thenReturn(root);
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf("/customers/customer1"), root, parent, container))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+    }
+
     @Test
     void subgroupOfRegexCharacters_areLiteral() {
         assertThatCode(() -> validate(modelWithSubgroupOf("[engineering]"), groupNamed("[engineering]")))

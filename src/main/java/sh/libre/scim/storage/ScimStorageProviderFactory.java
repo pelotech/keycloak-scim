@@ -227,14 +227,16 @@ public class ScimStorageProviderFactory
                 .name(GROUP_SUBGROUP_OF)
                 .type(ProviderConfigProperty.STRING_TYPE)
                 .label("Group sub-group-of filter")
-                .helpText("Optional group display name. When set, only groups that are a direct "
-                    + "or indirect descendant of a group with this exact display name are "
+                .helpText("Optional group display name or absolute path (e.g. /customers/customer1). "
+                    + "Values starting with '/' match the exact full path; other values match "
+                    + "the exact display name. Surrounding whitespace is trimmed. "
+                    + "When set, only groups that are a direct or indirect descendant of the matching group are "
                     + "propagated to SCIM. The check walks the full ancestor chain upward "
                     + "(unlimited depth). The named container group itself is NOT propagated "
                     + "— only its children, grandchildren, and deeper descendants are. Leave "
                     + "empty (default) to propagate all groups regardless of their position "
                     + "in the hierarchy. Saving requires an existing group with this exact "
-                    + "name in this realm, including nested groups. When both this setting and 'group-filter' are set, "
+                    + "name or path in this realm, including nested groups. When both this setting and 'group-filter' are set, "
                     + "a group must satisfy both conditions to be propagated. Applied on all "
                     + "paths: admin-REST events, LDAP federation import, group membership "
                     + "changes, and sync. Memberships skipped while the filter is active are "
@@ -441,9 +443,11 @@ public class ScimStorageProviderFactory
 
         String subgroupOf = model.get(GROUP_SUBGROUP_OF);
         if (subgroupOf != null && !subgroupOf.isBlank()) {
-            String containerName = subgroupOf.trim();
+            String container = subgroupOf.trim();
+            boolean matchPath = container.startsWith("/");
             try (var groups = session.groups().getGroupsStream(realm)) {
-                if (groups.noneMatch(group -> containerName.equals(group.getName()))) {
+                if (groups.noneMatch(group -> container.equals(
+                        matchPath ? KeycloakModelUtils.buildGroupPath(group) : group.getName()))) {
                     throw new ComponentValidationException(
                         GROUP_SUBGROUP_OF + " does not match any existing group in this realm. "
                         + "Create or import a matching group first.");

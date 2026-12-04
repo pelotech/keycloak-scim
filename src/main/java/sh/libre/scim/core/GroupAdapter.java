@@ -20,6 +20,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.jboss.logging.Logger;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.utils.KeycloakModelUtils;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 public class GroupAdapter extends Adapter<GroupModel, Group> {
@@ -48,7 +49,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     /**
      * Returns {@code true} when the group is not a descendant of the group
-     * named by the {@code group-subgroup-of} configuration setting, meaning the
+     * identified by the {@code group-subgroup-of} configuration setting, meaning the
      * group should be excluded from SCIM propagation.
      *
      * <p>The check walks the ancestor chain upward from the group's immediate
@@ -56,6 +57,8 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      * matching ancestor is found or the root is reached. The named container
      * group itself is <em>not</em> propagated — only its children,
      * grandchildren, and deeper descendants are.
+     * Values starting with {@code /} match the ancestor's exact full Keycloak
+     * path; other values match its exact name. Surrounding whitespace is trimmed.
      *
      * <p>When no setting is configured (absent, {@code null}, or blank), this
      * method always returns {@code false} and all groups are propagated.
@@ -77,15 +80,16 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      */
     boolean skippedBySubgroupOf(GroupModel group) {
         var model = getModel();
-        String containerName = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
-        if (containerName == null || containerName.isBlank()) {
+        String container = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+        if (container == null || container.isBlank()) {
             return false;
         }
-        containerName = containerName.trim();
+        container = container.trim();
+        boolean matchPath = container.startsWith("/");
         // Walk from the immediate parent up to the root. The group itself is
         // never the container — descendants only.
         for (var ancestor = group.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
-            if (containerName.equals(ancestor.getName())) {
+            if (container.equals(matchPath ? KeycloakModelUtils.buildGroupPath(ancestor) : ancestor.getName())) {
                 return false;
             }
         }

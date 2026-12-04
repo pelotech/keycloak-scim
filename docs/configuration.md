@@ -64,7 +64,7 @@ imports (when the `scim-ldap-sync` mapper is attached), and sync.
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `group-filter` | string | — | Optional Java regular expression (full match). When set, only groups whose display name matches are propagated to SCIM. Leave empty (default) to propagate all groups. See [Group name filter](#group-name-filter) below. |
-| `group-subgroup-of` | string | — | Optional group display name. When set, only groups that are a direct or indirect descendant of a group with this exact display name are propagated. The named container group itself is not propagated. Leave empty (default) to propagate all groups regardless of hierarchy position. Can be combined with `group-filter`. See [Sub-group-of filter](#sub-group-of-filter) below. **Note:** when using filtered replication of groups, the current implementation has some caveats worth noting: when a new sub group is created in the Admin console after the filter has been configured, a manual sync-refresh should be triggered to also sync the new sub-group to the target system. Additionally, when moving an existing subgroup into a new parent container also a sync-refresh should be triggered |
+| `group-subgroup-of` | string | — | Optional group display name or absolute path (e.g. `/customers/customer1`). Values starting with `/` match the exact full path; other values match the exact display name of any ancestor. Only direct or indirect descendants are propagated, not the container itself. Leave empty (default) to propagate all groups regardless of hierarchy position. Can be combined with `group-filter`. See [Sub-group-of filter](#sub-group-of-filter) below. **Note:** when using filtered replication of groups, the current implementation has some caveats worth noting: when a new sub group is created in the Admin console after the filter has been configured, a manual sync-refresh should be triggered to also sync the new sub-group to the target system. Additionally, when moving an existing subgroup into a new parent container also a sync-refresh should be triggered |
 
 ### Deprovisioning mode
 
@@ -500,21 +500,25 @@ Propagate all groups (the default; leave the field empty):
 
 ### Sub-group-of filter
 
-The `group-subgroup-of` setting accepts a **group display name**. When set, only
-groups that are a direct or indirect descendant of the group with that exact
-display name are propagated to the SCIM server. Leave it empty (the default) to
+The `group-subgroup-of` setting accepts a **group display name** or an **absolute
+group path** starting with `/`. When set, only groups that are a direct or indirect
+descendant of a matching container are propagated to the SCIM server. Leave it empty (the default) to
 propagate all groups regardless of their position in the hierarchy.
 
 At component save time, a nonblank value must match the exact, case-sensitive
-name of an existing group in the current realm, including nested groups.
+name or full path of an existing group in the current realm, including nested groups.
 Surrounding whitespace in the setting is trimmed; the value is not a regular
 expression. If no group matches, saving is rejected with a validation message.
 Create or import the container group first. This check runs only when saving
 the configuration; realm imports bypass it, and later group renames or deletions
 are not prevented.
 
-**Matching semantics.** The comparison is a plain string equality check against
-`GroupModel.getName()`. The plugin walks the ancestor chain upward from the
+**Matching semantics.** After trimming, values starting with `/` are compared
+against each ancestor's full Keycloak group path. Other values are compared
+against `GroupModel.getName()`, preserving name-based matching anywhere in the
+hierarchy. Both comparisons use exact, case-sensitive equality, not prefix or
+regular-expression matching. Trailing slashes are not normalized.
+The plugin walks the ancestor chain upward from the
 group's immediate parent via repeated calls to `getParent()` until a match is
 found or the root is reached:
 
@@ -525,6 +529,11 @@ found or the root is reached:
 | `acme-corp-admins` (grandchild of `Customers`) | `Customers` | propagated |
 | `rbac-admins` (child of `RBAC-Groups`) | `Customers` | **skipped** — no matching ancestor |
 | `top-level-group` (no parent) | `Customers` | **skipped** — no ancestor chain |
+| `/customers/customer1/team-a` | `/customers/customer1` | propagated |
+| `/customers/customer1/team-a/subteam` | `/customers/customer1` | propagated |
+| `/customers/customer1` | `/customers/customer1` | **skipped** — container itself |
+| `/customers/customer10/team-a` | `/customers/customer1` | **skipped** — different container |
+| `/other/customers/customer1/team-a` | `/customers/customer1` | **skipped** — different full path |
 
 **Where the filter is applied.** The filter runs on every propagation path —
 admin-REST events, group membership changes, LDAP federation import, and
@@ -553,6 +562,9 @@ filter to reconcile missing membership state.
 
 Propagate only groups that are descendants of `Customers`:
 `group-subgroup-of = Customers`
+
+Propagate only descendants of the specific container at `/customers/customer1`:
+`group-subgroup-of = /customers/customer1`
 
 Propagate only groups under `Customers` whose name starts with `Customers-`:
 

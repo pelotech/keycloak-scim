@@ -377,14 +377,79 @@ class GroupAdapterGroupFilterTest {
     }
 
     // -----------------------------------------------------------------------
+    // skippedBySubgroupOf — absolute path matching
+    // -----------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/customers/customer1", "  /customers/customer1  "})
+    void subgroupOfPath_descendantsOnly_doesNotSkip(String path) {
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn(path);
+
+        var root = groupNamed("customers");
+        var container = groupNamedWithParent("customer1", root);
+        var child = groupNamedWithParent("team-a", container);
+        var grandchild = groupNamedWithParent("subteam", child);
+
+        assertThat(adapter.skippedBySubgroupOf(child)).isFalse();
+        assertThat(adapter.skippedBySubgroupOf(grandchild)).isFalse();
+        assertThat(adapter.skippedBySubgroupOf(container)).isTrue();
+        assertThat(adapter.skippedBySubgroupOf(root)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/other/customer1", "/customer1", "/customers/customer", "/customers/customer10",
+        "/Customers/customer1", "/customers/customer1/", "/customers/customer1/team-a", "/"})
+    void subgroupOfPath_requiresExactAncestorPath(String path) {
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn(path);
+
+        var container = groupNamedWithParent("customer1", groupNamed("customers"));
+        var child = groupNamedWithParent("team-a", container);
+
+        assertThat(adapter.skippedBySubgroupOf(child)).isTrue();
+    }
+
+    @Test
+    void subgroupOfPath_doesNotMatchNestedSuffix() {
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn("/customers/customer1");
+
+        var customers = groupNamedWithParent("customers", groupNamed("other"));
+        var container = groupNamedWithParent("customer1", customers);
+
+        assertThat(adapter.skippedBySubgroupOf(groupNamedWithParent("team-a", container))).isTrue();
+    }
+
+    @Test
+    void subgroupOfPath_topLevelContainer_doesNotSkipDescendant() {
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn("/customers");
+
+        assertThat(adapter.skippedBySubgroupOf(groupNamedWithParent("team-a", groupNamed("customers"))))
+            .isFalse();
+    }
+
+    @Test
+    void subgroupOfName_matchesNestedContainerInAnyBranch() {
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn("customer1");
+
+        var container = groupNamedWithParent("customer1", groupNamed("other"));
+
+        assertThat(adapter.skippedBySubgroupOf(groupNamedWithParent("team-a", container))).isFalse();
+    }
+
+    // -----------------------------------------------------------------------
     // apply/applyForProvisioning — subgroup-of integrated with group-filter
     // -----------------------------------------------------------------------
 
-    @Test
-    void apply_descendantPassesBothFilters_skipIsFalse() {
+    @ParameterizedTest
+    @ValueSource(strings = {"Customers", "/Customers"})
+    void apply_descendantPassesBothFilters_skipIsFalse(String container) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
         when(component.get(ScimStorageProviderFactory.GROUP_FILTER)).thenReturn("acme-.*");
-        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn("Customers");
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn(container);
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParentAndSkip("acme-corp", parent, null);
@@ -433,11 +498,12 @@ class GroupAdapterGroupFilterTest {
         assertThat(adapter.skip).isTrue();
     }
 
-    @Test
-    void applyForProvisioning_descendant_skipIsFalse() {
+    @ParameterizedTest
+    @ValueSource(strings = {"Customers", "/Customers"})
+    void applyForProvisioning_descendant_skipIsFalse(String container) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
         when(component.get(ScimStorageProviderFactory.GROUP_FILTER)).thenReturn(null);
-        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn("Customers");
+        when(component.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)).thenReturn(container);
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParentAndSkip("acme-corp", parent, null);
