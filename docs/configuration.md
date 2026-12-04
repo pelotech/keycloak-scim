@@ -520,11 +520,11 @@ found or the root is reached:
 
 | Group | Setting value | Result |
 | --- | --- | --- |
-| `JSM-Customers` (top-level) | `JSM-Customers` | **skipped** — container itself is not propagated |
-| `acme-corp` (child of `JSM-Customers`) | `JSM-Customers` | propagated |
-| `acme-corp-admins` (grandchild of `JSM-Customers`) | `JSM-Customers` | propagated |
-| `rbac-admins` (child of `RBAC-Groups`) | `JSM-Customers` | **skipped** — no matching ancestor |
-| `top-level-group` (no parent) | `JSM-Customers` | **skipped** — no ancestor chain |
+| `Customer` (top-level) | `Customer` | **skipped** — container itself is not propagated |
+| `acme-corp` (child of `Customer`) | `Customer` | propagated |
+| `acme-corp-admins` (grandchild of `Customer`) | `Customer` | propagated |
+| `rbac-admins` (child of `RBAC-Groups`) | `Customer` | **skipped** — no matching ancestor |
+| `top-level-group` (no parent) | `Customer` | **skipped** — no ancestor chain |
 
 **Where the filter is applied.** The filter runs on every propagation path —
 admin-REST events, group membership changes, LDAP federation import, and
@@ -535,8 +535,8 @@ must satisfy **both** conditions to be propagated. Each check contributes
 independently to the skip decision:
 
 ```text
-# Propagate only groups under JSM-Customers whose name starts with "acme-"
-group-subgroup-of = JSM-Customers
+# Propagate only groups under Customer whose name starts with "acme-"
+group-subgroup-of = Customer
 group-filter      = acme-.*
 ```
 
@@ -551,13 +551,13 @@ filter to reconcile missing membership state.
 
 **Examples.**
 
-Propagate only groups that are descendants of `JSM-Customers`:
-`group-subgroup-of = JSM-Customers`
+Propagate only groups that are descendants of `Customer`:
+`group-subgroup-of = Customer`
 
-Propagate only groups under `JSM-Customers` whose name starts with `customer-`:
+Propagate only groups under `Customer` whose name starts with `customer-`:
 
 ```text
-group-subgroup-of = JSM-Customers
+group-subgroup-of = Customer
 group-filter      = customer-.*
 ```
 
@@ -576,7 +576,7 @@ and `/Bulk` sync.
 
 **Row grammar.**
 
-```
+```text
 <keycloakAttr> = <scimSchemaUrn>:<attr> [; type=<t>] [; multi]
 ```
 
@@ -616,7 +616,7 @@ RFC 7643 §4.3.
 
 **Examples.**
 
-```
+```text
 # Enterprise User extension (field must be type=string; no 'multi')
 kcDept = urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department
 
