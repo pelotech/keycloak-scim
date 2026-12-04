@@ -96,7 +96,7 @@ class GroupMembershipThrowTest {
 
         var adapter = adapterSending(response);
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
-        var client = new ScimClient(model(), session());
+        var client = ScimClient.withoutBackoff(model(), session());
 
         var ex = catchThrowableOfType(
             () -> client.patchGroupMembership(factory, "grp-1", "user-1", true),
@@ -118,7 +118,7 @@ class GroupMembershipThrowTest {
         when(q.getSingleResult()).thenThrow(new NoResultException("no mapping"));
         when(adapter.query("findById", "grp-1")).thenReturn(q);
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
-        var client = new ScimClient(model(), session());
+        var client = ScimClient.withoutBackoff(model(), session());
 
         boolean applied = client.patchGroupMembership(factory, "grp-1", "user-1", true);
 
@@ -134,7 +134,7 @@ class GroupMembershipThrowTest {
         when(q.getSingleResult()).thenThrow(new NoResultException("no mapping"));
         when(adapter.query("findById", "grp-1")).thenReturn(q);
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
-        var client = new ScimClient(model(), session());
+        var client = ScimClient.withoutBackoff(model(), session());
 
         boolean applied = client.patchGroupMembership(factory, "grp-1", "user-1", false);
 
@@ -167,7 +167,7 @@ class GroupMembershipThrowTest {
             .thenThrow(new jakarta.ws.rs.ProcessingException("connection refused"));
 
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
-        var client = new ScimClient(model(), session());
+        var client = ScimClient.withoutBackoff(model(), session());
 
         var ex = catchThrowableOfType(
             () -> client.patchGroupMembership(factory, "grp-1", "user-1", true),
@@ -200,7 +200,7 @@ class GroupMembershipThrowTest {
         when(session.groups()).thenReturn(groups);
         when(groups.getGroupById(realm, "grp-1")).thenReturn(group);
 
-        var client = new ScimClient(model, session);
+        var client = ScimClient.withoutBackoff(model, session);
 
         assertThatThrownBy(() -> client.ensureGroupMembership(factory, "grp-1", "user-1"))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);
