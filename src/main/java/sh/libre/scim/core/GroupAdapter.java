@@ -146,13 +146,16 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
     public void apply(GroupModel group) {
         setId(group.getId());
         setDisplayName(group.getName());
+        this.skip = StringUtils.equals(group.getFirstAttribute("scim-skip"), "true")
+                || skippedByGroupFilter(group)
+                || skippedBySubgroupOf(group);
+        if (this.skip) {
+            return;
+        }
         this.members = session.users()
                 .getGroupMembersStream(session.getContext().getRealm(), group)
                 .map(x -> x.getId())
                 .collect(Collectors.toSet());
-        this.skip = StringUtils.equals(group.getFirstAttribute("scim-skip"), "true")
-                || skippedByGroupFilter(group)
-                || skippedBySubgroupOf(group);
     }
 
     /**

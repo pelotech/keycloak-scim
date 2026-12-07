@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -262,6 +263,27 @@ class GroupAdapterGroupFilterTest {
     // -----------------------------------------------------------------------
     // apply(GroupModel) — filter integrated with scim-skip
     // -----------------------------------------------------------------------
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scim-skip", "group-filter", "group-subgroup-of"})
+    void apply_excludedGroup_doesNotReadMembers(String exclusion) {
+        var model = new ComponentModel();
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+        var group = groupNamedWithSkip("engineering", null);
+        when(group.getId()).thenReturn("group-id");
+        switch (exclusion) {
+            case "scim-skip" -> when(group.getFirstAttribute("scim-skip")).thenReturn("true");
+            case "group-filter" -> model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+            case "group-subgroup-of" -> model.put(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        }
+
+        adapter.apply(group);
+
+        assertThat(adapter.skip).isTrue();
+        assertThat(adapter.getId()).isEqualTo("group-id");
+        assertThat(adapter.getDisplayName()).isEqualTo("engineering");
+        verify(session, never()).users();
+    }
 
     @Test
     void apply_filterMatches_skipIsFalse() {
