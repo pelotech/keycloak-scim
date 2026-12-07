@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.NoResultException;
@@ -24,6 +25,8 @@ import org.keycloak.models.utils.KeycloakModelUtils;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 public class GroupAdapter extends Adapter<GroupModel, Group> {
+
+    private static final String GROUP_FILTER_PATTERN_NOTE = GroupAdapter.class.getName() + ".group-filter-pattern";
 
     private String displayName;
     private Set<String> members = new HashSet<String>();
@@ -101,11 +104,13 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      * configured {@code group-filter} regular expression, meaning the group
      * should be excluded from SCIM propagation.
      *
-     * <p>The pattern uses <em>full-match</em> semantics ({@link String#matches}),
+     * <p>The pattern uses <em>full-match</em> semantics ({@link java.util.regex.Matcher#matches()}),
      * so the expression must cover the entire display name, not just a substring.
      * For example, the pattern {@code engineering} matches only a group named
      * exactly {@code engineering}; use {@code engineering.*} to match all groups
      * whose name starts with that prefix.
+     * The compiled pattern is cached in a transient component-model note and
+     * reused while the trimmed configuration value remains unchanged.
      *
      * <p>When no pattern is configured (setting absent, {@code null}, or blank),
      * this method always returns {@code false} and all groups are propagated.
@@ -128,7 +133,13 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
         if (pattern == null || pattern.isBlank()) {
             return false;
         }
-        return !group.getName().matches(pattern.trim());
+        String expression = pattern.trim();
+        Pattern compiled = model.getNote(GROUP_FILTER_PATTERN_NOTE);
+        if (compiled == null || !compiled.pattern().equals(expression)) {
+            compiled = Pattern.compile(expression);
+            model.setNote(GROUP_FILTER_PATTERN_NOTE, compiled);
+        }
+        return !compiled.matcher(group.getName()).matches();
     }
 
     @Override

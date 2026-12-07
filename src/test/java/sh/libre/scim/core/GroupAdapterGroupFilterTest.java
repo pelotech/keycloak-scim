@@ -1,8 +1,16 @@
 package sh.libre.scim.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -159,6 +167,96 @@ class GroupAdapterGroupFilterTest {
         when(component.get(ScimStorageProviderFactory.GROUP_FILTER)).thenReturn("  engineering  ");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
+    }
+
+    // -----------------------------------------------------------------------
+    // skippedByGroupFilter — compiled-pattern caching on the component model
+    // -----------------------------------------------------------------------
+
+    @Test
+    void groupFilterPattern_reusedAcrossGroupsAndAdapters() {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
+        assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isTrue();
+        var anotherAdapter = new GroupAdapter(session, COMPONENT_ID);
+        assertThat(anotherAdapter.skippedByGroupFilter(groupNamed("team-beta"))).isFalse();
+
+        verify(model, times(1)).setNote(anyString(), any(Pattern.class));
+    }
+
+    @Test
+    void groupFilterPattern_configurationChange_recompiles() {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "ops-.*");
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isTrue();
+        assertThat(adapter.skippedByGroupFilter(groupNamed("ops-alpha"))).isFalse();
+
+        verify(model, times(2)).setNote(anyString(), any(Pattern.class));
+    }
+
+    @Test
+    void groupFilterPattern_whitespaceOnlyChange_reusesCompiledPattern() {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "  team-.*  ");
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-beta"))).isFalse();
+
+        verify(model, times(1)).setNote(anyString(), any(Pattern.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   "})
+    void groupFilterPattern_blankSetting_ignoresCachedPattern(String blank) {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+
+        assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isTrue();
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, blank);
+        assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
+        model.getConfig().remove(ScimStorageProviderFactory.GROUP_FILTER);
+        assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
+
+        verify(model, times(1)).setNote(anyString(), any(Pattern.class));
+    }
+
+    @Test
+    void groupFilterPattern_replacementModel_compilesItsOwnPattern() {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
+
+        var replacement = spy(new ComponentModel(model));
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(replacement);
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-beta"))).isFalse();
+
+        verify(model, times(1)).setNote(anyString(), any(Pattern.class));
+        verify(replacement, times(1)).setNote(anyString(), any(Pattern.class));
+    }
+
+    @Test
+    void groupFilterPattern_invalidChange_throwsInsteadOfUsingCachedPattern() {
+        var model = spy(new ComponentModel());
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
+        assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
+
+        model.put(ScimStorageProviderFactory.GROUP_FILTER, "[");
+        assertThatThrownBy(() -> adapter.skippedByGroupFilter(groupNamed("team-alpha")))
+            .isInstanceOf(PatternSyntaxException.class);
+
+        verify(model, times(1)).setNote(anyString(), any(Pattern.class));
     }
 
     // -----------------------------------------------------------------------
