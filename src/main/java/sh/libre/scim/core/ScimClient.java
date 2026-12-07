@@ -92,6 +92,14 @@ public class ScimClient {
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
+    // package-private for tests: the default retry policy with 1 ms waits, so
+    // a test of a failure that exhausts the retries does not wait ~37 s.
+    static ScimClient withoutBackoff(ComponentModel model, KeycloakSession session) {
+        return new ScimClient(model, session, new ScimAuthHeaders(model),
+            RetryConfig.from(defaultRetryConfig()).intervalFunction(IntervalFunction.of(1)).build(),
+            DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
+    }
+
     // package-private for tests: inject an explicit token source.
     ScimClient(ComponentModel model, KeycloakSession session, OAuthClientCredentialsTokenSource tokenSource) {
         this(model, session, new ScimAuthHeaders(model, tokenSource), defaultRetryConfig(),

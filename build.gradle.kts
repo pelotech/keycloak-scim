@@ -120,10 +120,13 @@ tasks.register<Test>("integrationTest") {
     // Engines reject. Pin to a version that all currently-supported engines accept.
     systemProperty("api.version", "1.43")
     // Each test class boots the containers it uses, and stops them after.
-    // Run sequentially (maxParallelForks=1) and fork a fresh JVM per class
-    // (forkEvery=1) so Testcontainers' static container fields and Ryuk
-    // shutdown hooks reset cleanly between classes.
-    maxParallelForks = 1
+    // Fork a fresh JVM per class (forkEvery=1) so Testcontainers' static
+    // container fields and Ryuk shutdown hooks reset cleanly between classes.
+    // Each fork has its own containers, network, and WireMock port, so
+    // classes can run side by side. Most of the wall time is sleeps against
+    // real thresholds, not CPU. One fork per two cores, at most four: two on
+    // a 4-vCPU CI runner, where each fork also holds a Keycloak heap.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
     forkEvery = 1
     // Forward the Keycloak image override (used by the CI matrix) and
     // any other -D properties whose names we deliberately accept.
