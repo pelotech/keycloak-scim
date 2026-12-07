@@ -59,6 +59,13 @@ scim*. You can also add it through the admin REST API: send
 Both toggles apply to every path: admin REST events, LDAP-federation
 imports (when the `scim-ldap-sync` mapper is attached), and sync.
 
+### Replication filtering
+
+| Name | Type | Default | Description |
+| --- | --- | --- | --- |
+| `group-filter` | string | — | Optional Java regular expression (full match). When set, only groups whose display name matches are propagated to SCIM. Leave empty (default) to propagate all groups. See [Group name filter](#group-name-filter) below. |
+| `group-subgroup-of` | string | — | Optional group display name or absolute path (e.g. `/customers/customer1`). Values starting with `/` match the exact full path; other values match the exact display name of any ancestor. Only direct or indirect descendants are propagated, not the container itself. Leave empty (default) to propagate all groups regardless of hierarchy position. Can be combined with `group-filter`. See [Sub-group-of filter](#sub-group-of-filter) below. **Note:** when using filtered replication of groups, the current implementation has some caveats worth noting: when a new sub group is created in the Admin console after the filter has been configured, a manual sync-refresh should be triggered to also sync the new sub-group to the target system. Additionally, when moving an existing subgroup into a new parent container also a sync-refresh should be triggered |
+
 ### Deprovisioning mode
 
 | Name | Type | Default | Description |
@@ -431,6 +438,144 @@ sync. See [Sync behavior](#sync-behavior) for the daily periodic sync.
 | --- | --- | --- | --- |
 | `propagation-role` | string | — | Realm role name. When set, the plugin propagates only users who have this role, the same way on both events and sync. Leave empty (default) to propagate all users. If the named role does not exist in the realm, the plugin propagates no users (fail-closed), and logs a warning. This setting gates users only. To exclude an individual user or group regardless, use the `scim-skip` attribute. |
 
+### Group name filter
+
+The `group-filter` setting accepts a Java regular expression that limits which
+groups are propagated to the SCIM server. Leave it empty (the default) to
+propagate all groups. When a value is set, only groups whose display name
+matches the pattern are sent.
+
+**Matching semantics.** The pattern uses *full-match* semantics, equivalent to
+`String.matches(pattern)` in Java, which anchors the expression to the entire
+display name. The pattern must therefore cover the whole string:
+
+| Pattern | Matches | Does not match |
+| --- | --- | --- |
+| `engineering` | `engineering` | `engineering-leads`, `uk-engineering` |
+| `engineering.*` | `engineering`, `engineering-leads` | `uk-engineering` |
+| `.*engineering.*` | `engineering`, `engineering-leads`, `uk-engineering` | `ops` |
+| `^(eng\|ops).*` | `engineering`, `ops-leads` | `finance` |
+
+The plugin validates the pattern at component save time. An invalid regular
+expression (such as `[unclosed`) is rejected with a `ComponentValidationException`
+before the component is stored. A nonblank pattern must also match at least one
+existing group in the current realm, including nested groups; otherwise saving
+is rejected. Create or import a matching group before configuring the filter.
+This existence check runs only when saving the configuration, not when groups
+are subsequently renamed or deleted. Realm imports bypass this validation.
+
+**Where the filter is applied.** The filter runs on every propagation path:
+
+- **Admin-REST events** — group create and update events check the group name
+  before pushing to the SCIM server.
+- **Group membership changes** — when a user joins or leaves a group, the
+  membership PATCH is also checked against the filter. If the group does not
+  match, the PATCH is suppressed.
+- **LDAP federation import** — group provisioning during LDAP user import
+  (`scim-ldap-sync` mapper) checks the filter before each group operation.
+- **Sync (sync-refresh)** — the group refresh stage skips any group whose name
+  does not match.
+
+**Delete behavior.** The filter gates *new outbound state*. If a group was
+already synced before the filter was introduced (or before it was tightened),
+its `SCIM_RESOURCE` mapping still exists. A subsequent admin delete of that
+group propagates as `DELETE /Groups/{id}` regardless of the filter, because the
+mapping is the signal that the group was pushed. Only create and update
+operations are suppressed.
+
+**Membership backfill.** Memberships skipped while the filter is active are not
+backfilled automatically. If you remove or widen the filter later, run a
+`sync-refresh` to push any missing membership state to the SCIM server.
+
+**Examples:**
+
+Propagate only groups in the `team-` namespace:
+`group-filter = team-.*`
+
+Propagate groups named exactly `engineering` or `operations`:
+`group-filter = engineering|operations`
+
+Propagate all groups (the default; leave the field empty):
+`group-filter =`
+
+### Sub-group-of filter
+
+The `group-subgroup-of` setting accepts a **group display name** or an **absolute
+group path** starting with `/`. When set, only groups that are a direct or indirect
+descendant of a matching container are propagated to the SCIM server. Leave it empty (the default) to
+propagate all groups regardless of their position in the hierarchy.
+
+At component save time, a nonblank value must match the exact, case-sensitive
+name or full path of an existing group in the current realm, including nested groups.
+Surrounding whitespace in the setting is trimmed; the value is not a regular
+expression. If no group matches, saving is rejected with a validation message.
+Create or import the container group first. This check runs only when saving
+the configuration; realm imports bypass it, and later group renames or deletions
+are not prevented.
+
+**Matching semantics.** After trimming, values starting with `/` are compared
+against each ancestor's full Keycloak group path. Other values are compared
+against `GroupModel.getName()`, preserving name-based matching anywhere in the
+hierarchy. Both comparisons use exact, case-sensitive equality, not prefix or
+regular-expression matching. Trailing slashes are not normalized.
+The plugin walks the ancestor chain upward from the
+group's immediate parent via repeated calls to `getParent()` until a match is
+found or the root is reached:
+
+| Group | Setting value | Result |
+| --- | --- | --- |
+| `Customers` (top-level) | `Customers` | **skipped** — container itself is not propagated |
+| `acme-corp` (child of `Customers`) | `Customers` | propagated |
+| `acme-corp-admins` (grandchild of `Customers`) | `Customers` | propagated |
+| `rbac-admins` (child of `RBAC-Groups`) | `Customers` | **skipped** — no matching ancestor |
+| `top-level-group` (no parent) | `Customers` | **skipped** — no ancestor chain |
+| `/customers/customer1/team-a` | `/customers/customer1` | propagated |
+| `/customers/customer1/team-a/subteam` | `/customers/customer1` | propagated |
+| `/customers/customer1` | `/customers/customer1` | **skipped** — container itself |
+| `/customers/customer10/team-a` | `/customers/customer1` | **skipped** — different container |
+| `/other/customers/customer1/team-a` | `/customers/customer1` | **skipped** — different full path |
+
+**Where the filter is applied.** The filter runs on every propagation path —
+admin-REST events, group membership changes, LDAP federation import, and
+sync — identical to `group-filter`.
+
+**Combining with `group-filter`.** When both settings are configured, a group
+must satisfy **both** conditions to be propagated. Each check contributes
+independently to the skip decision:
+
+```text
+# Propagate only groups under Customers whose name starts with "acme-"
+group-subgroup-of = Customers
+group-filter      = acme-.*
+```
+
+**Delete behavior.** The filter gates new outbound state only. A group that was
+previously synced (before the filter was introduced or tightened) retains its
+`SCIM_RESOURCE` mapping, and a subsequent admin deletion still propagates as
+`DELETE /Groups/{id}`.
+
+**Membership backfill.** Memberships skipped while the filter is active are not
+backfilled automatically. Run a `sync-refresh` after removing or widening the
+filter to reconcile missing membership state.
+
+**Examples.**
+
+Propagate only groups that are descendants of `Customers`:
+`group-subgroup-of = Customers`
+
+Propagate only descendants of the specific container at `/customers/customer1`:
+`group-subgroup-of = /customers/customer1`
+
+Propagate only groups under `Customers` whose name starts with `Customers-`:
+
+```text
+group-subgroup-of = Customers
+group-filter      = Customers-.*
+```
+
+Propagate all groups (the default; leave the field empty):
+`group-subgroup-of =`
+
 ### User extension attributes
 
 This setting maps Keycloak user attributes to SCIM extension-schema
@@ -443,7 +588,7 @@ and `/Bulk` sync.
 
 **Row grammar.**
 
-```
+```text
 <keycloakAttr> = <scimSchemaUrn>:<attr> [; type=<t>] [; multi]
 ```
 
@@ -483,7 +628,7 @@ RFC 7643 §4.3.
 
 **Examples.**
 
-```
+```text
 # Enterprise User extension (field must be type=string; no 'multi')
 kcDept = urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department
 
