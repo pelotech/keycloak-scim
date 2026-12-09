@@ -18,6 +18,7 @@ import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
+import org.keycloak.storage.UserStorageUtil;
 
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
@@ -208,7 +209,7 @@ public class ScimDispatcher implements AutoCloseable {
         // this was naive submit-on-call. enlistAfterCompletion only fires
         // commit() on success; rollback() skips submission so we don't
         // dispatch SCIM ops for users the caller decided not to persist.
-        session.getTransactionManager().enlistAfterCompletion(new KeycloakTransaction() {
+        enlistAfterUserCache(new KeycloakTransaction() {
             private volatile boolean done = false;
 
             @Override public void begin() {}
@@ -291,7 +292,7 @@ public class ScimDispatcher implements AutoCloseable {
         KeycloakSessionFactory factory = session.getKeycloakSessionFactory();
         var laneRef = bulkOps.isEmpty() ? null : ScimBulkLane.get(session);
 
-        session.getTransactionManager().enlistAfterCompletion(new KeycloakTransaction() {
+        enlistAfterUserCache(new KeycloakTransaction() {
             private volatile boolean done = false;
 
             @Override public void begin() {}
@@ -336,6 +337,25 @@ public class ScimDispatcher implements AutoCloseable {
             @Override public boolean getRollbackOnly() { return false; }
             @Override public boolean isActive() { return !done; }
         });
+    }
+
+    /**
+     * Enlists {@code tx} as an after-completion transaction that runs after
+     * this session's user-cache invalidation.
+     *
+     * <p>Keycloak runs after-completion transactions in enlistment order, and
+     * the user cache session enlists its invalidation when it is first
+     * created. The LDAP sync update path calls the mappers' {@code
+     * onImportUserFromLDAP} before it first touches the user cache (to evict
+     * the user), so without this the worker submitted by {@code tx} can read
+     * the user from the cache before the invalidation runs and push stale
+     * state (e.g. {@code active=true} for a user just disabled in LDAP).
+     * Creating the cache session first puts its invalidation ahead of
+     * {@code tx}.
+     */
+    private void enlistAfterUserCache(KeycloakTransaction tx) {
+        UserStorageUtil.userCache(session);
+        session.getTransactionManager().enlistAfterCompletion(tx);
     }
 
     /**
