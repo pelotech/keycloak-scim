@@ -185,6 +185,25 @@ class ScimSyncTest {
     }
 
     @Test
+    void theSimulatedCrashAgeBackdatesTheKeptRenewal() {
+        var store = new FakeLeaseStore();
+        var model = model("propagation-user", "true", "sync-refresh", "true");
+        model.setId("comp-crash-age");
+        var clock = Clock.fixed(Instant.ofEpochSecond(1_000_000), ZoneOffset.UTC);
+        System.setProperty(ScimSync.SIMULATE_CRASH_PROPERTY, "true");
+        System.setProperty(ScimSync.SIMULATE_CRASH_AGE_PROPERTY, "110");
+        try {
+            ScimSync.run(factoryWithRealmGone(), "realm-1", model, store, clock);
+        } finally {
+            System.clearProperty(ScimSync.SIMULATE_CRASH_PROPERTY);
+            System.clearProperty(ScimSync.SIMULATE_CRASH_AGE_PROPERTY);
+        }
+
+        assertThat(store.rows.get("comp-crash-age").holder).isNotNull();
+        assertThat(store.rows.get("comp-crash-age").renewedAt).isEqualTo(clock.millis() - 110_000);
+    }
+
+    @Test
     void everyStageReportsProgressAtItsStartAndEnd() {
         var reports = new int[1];
         var result = new SynchronizationResult();

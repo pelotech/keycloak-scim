@@ -57,6 +57,13 @@ public final class ScimSync {
      */
     static final String SIMULATE_CRASH_PROPERTY = "scim.sync.lease.simulateCrash";
 
+    /**
+     * Test aid only, read with {@link #SIMULATE_CRASH_PROPERTY}. The crashed
+     * run records its renewal this many seconds in the past, so a test can
+     * see the lease go stale without a wait of the full stale threshold.
+     */
+    static final String SIMULATE_CRASH_AGE_PROPERTY = "scim.sync.lease.simulateCrashAgeSeconds";
+
     public static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
                                             ComponentModel model) {
         return run(sessionFactory, realmId, model, new JpaLeaseStore(sessionFactory), Clock.systemUTC());
@@ -85,14 +92,20 @@ public final class ScimSync {
 
         var lease = new SyncLease(store, model.getId(), clock);
         boolean simulateCrash = Boolean.getBoolean(SIMULATE_CRASH_PROPERTY);
+        long crashAgeSeconds = simulateCrash ? Long.getLong(SIMULATE_CRASH_AGE_PROPERTY, 0L) : 0L;
         if (simulateCrash) {
             LOGGER.warnf("%s is set: this run keeps its lease, so later syncs of component %s are refused "
                 + "for %d s, and a run longer than that can overlap the next one. Test aid only; unset it in "
-                + "production.", SIMULATE_CRASH_PROPERTY, model.getId(), SyncLease.STALE_THRESHOLD.toSeconds());
+                + "production.", SIMULATE_CRASH_PROPERTY, model.getId(),
+                SyncLease.STALE_THRESHOLD.toSeconds() - crashAgeSeconds);
         }
         try {
             if (lease.acquire() == SyncLease.Decision.REFUSE) {
                 return SynchronizationResult.ignored();
+            }
+            if (crashAgeSeconds != 0) {
+                // See SIMULATE_CRASH_AGE_PROPERTY.
+                store.renew(model.getId(), lease.token(), clock.millis() - crashAgeSeconds * 1000);
             }
         } catch (RuntimeException e) {
             // A run without a lease would recreate the overlap the lease removes.
