@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -52,6 +53,8 @@ final class ScimBulkLane implements AutoCloseable {
     private final int batchSize;
     private final int capacity;
     private final AtomicLong blockedWarnings = new AtomicLong();
+    /** Operations submitted and not yet sent, queued or in a batch in progress. */
+    private final AtomicInteger pending = new AtomicInteger();
     private final Consumer<List<BulkUserOp>> componentGroupSink;
     private final List<Thread> workers = new ArrayList<>();
     private volatile boolean running = true;
@@ -78,12 +81,25 @@ final class ScimBulkLane implements AutoCloseable {
         return new ScimBulkLane(batchSize, threads, Math.max(batchSize * 4, 64), sink);
     }
 
+    /** Operations not yet sent in the production lane, or 0 before its first use. */
+    static int pendingOps() {
+        var local = instance;
+        return local == null ? 0 : local.pending();
+    }
+
+    int pending() { return pending.get(); }
+
     void submit(BulkUserOp op) {
+        pending.incrementAndGet();
         try {
             BackpressureSupport.blockingPut(queue, op, BLOCK_WARN_MS, capacity, blockedWarnings, () -> !running);
         } catch (InterruptedException e) {
+            pending.decrementAndGet();
             Thread.currentThread().interrupt();
             throw new RejectedExecutionException("interrupted submitting to SCIM bulk lane", e);
+        } catch (RuntimeException e) {
+            pending.decrementAndGet();
+            throw e;
         }
     }
 
@@ -107,6 +123,8 @@ final class ScimBulkLane implements AutoCloseable {
                 }
             } catch (RuntimeException e) {
                 LOGGER.errorf(e, "scim bulk lane: batch failed");
+            } finally {
+                pending.addAndGet(-batch.size());
             }
         }
     }

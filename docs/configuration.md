@@ -767,7 +767,7 @@ This realm-scoped endpoint is mounted at
 | Method | Path | Query | Description |
 | --- | --- | --- | --- |
 | `POST` | `/{componentId}` | `thresholdHours` (optional, default 48) | Forces a reconciliation pass for the SCIM provider component with the given ID. Returns `200 {"deleted": N, "groupsDeleted": D, "userDeleteMode": "delete"\|"deactivate"}`. `deleted` counts user deprovision operations: SCIM DELETE calls, or in-place `active: false` deactivations when the component has `delete-mode=deactivate` (`userDeleteMode` names which of the two happened). `groupsDeleted` counts federated groups with zero local members that the group phase deleted. The `thresholdHours` query parameter overrides `reconciler-stale-threshold-seconds` for this one call. Use it for operator-driven cleanups after a known LDAP cleanup. |
-| `GET` | `/metrics` | — | Returns a plain-text summary of `ScimClient.create` per-phase timing counters (applyModel, query, http send, applyResponse, saveMapping). Useful for live diagnostics. Counters accumulate across the JVM lifetime. |
+| `GET` | `/metrics` | — | Returns a plain-text summary of `ScimClient.create` per-phase timing counters (applyModel, query, http send, applyResponse, saveMapping). Useful for live diagnostics. Counters accumulate across the JVM lifetime. The last line, `SCIM async work pending: N`, gives the async SCIM tasks and `/Bulk` operations on this node that are queued or running. It is a live value, not a counter, and reset does not change it. Integration tests wait for it to be zero before they check that a call did not occur. |
 | `POST` | `/metrics/reset` | — | Zeros the metrics counters. The performance test harness uses this between scenarios. |
 
 ### Caller authentication

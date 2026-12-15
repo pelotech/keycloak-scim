@@ -107,9 +107,9 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
             wireMock.verify(postRequestedFor(urlPathEqualTo("/realm-one/Users"))
                 .withRequestBody(matchingJsonPath("$.userName", equalTo("in-realm-one")))));
 
-        // Realm 2's endpoint must NOT have been called. Wait briefly to give
-        // any (incorrect) async dispatch a chance to misbehave.
-        sleepQuietly(2);
+        // Realm 2's endpoint must NOT have been called. Wait until no SCIM
+        // work is left, so an incorrect async dispatch would have occurred.
+        awaitScimIdle();
         int leakedToR2 = wireMock.countRequestsMatching(
             postRequestedFor(urlPathEqualTo("/realm-two/Users")).build()).getCount();
         assertEquals(0, leakedToR2,

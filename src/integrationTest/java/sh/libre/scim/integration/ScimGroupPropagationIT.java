@@ -146,7 +146,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
             wireMock.countRequestsMatching(putRequestedFor(urlPathMatching("/Groups/.*")).build())
                 .getCount() >= 1,
             "expected a SCIM group write after membership add"));
-        sleepQuietly(2);
+        awaitScimIdle();
 
         int userPutsAfter = wireMock.countRequestsMatching(
             putRequestedFor(urlPathMatching("/Users/.*")).build()).getCount();

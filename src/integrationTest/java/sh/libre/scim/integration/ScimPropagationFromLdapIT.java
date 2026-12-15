@@ -90,7 +90,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
 
         awaitUserPostFor("has-role");
-        sleepQuietly(2);
+        awaitScimIdle();
         int noRolePosts = wireMock.countRequestsMatching(
             postRequestedFor(urlPathEqualTo("/Users"))
                 .withRequestBody(matchingJsonPath("$.userName", equalTo("no-role"))).build()).getCount();
@@ -125,7 +125,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
             }
         }
 
-        sleepQuietly(2);
+        awaitScimIdle();
         int afterOptOut = wireMock.countRequestsMatching(
             postRequestedFor(urlPathEqualTo("/Users")).build()).getCount();
         assertEquals(beforeOptOut, afterOptOut,
@@ -145,9 +145,9 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         // produce another POST — ScimClient.create skips when a mapping exists.
         r.realm().users().search("alice", 0, 10);
 
-        // Give any stray async propagation a window to misbehave, then assert
-        // total count is still 1.
-        sleepQuietly(2);
+        // Wait until no SCIM work is left, so stray async propagation would
+        // have occurred. Then assert the total count is still 1.
+        awaitScimIdle();
         int posts = wireMock.countRequestsMatching(
             postRequestedFor(urlPathEqualTo("/Users")).build()
         ).getCount();
@@ -202,7 +202,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         deleteLdapEntry("uid=alice,ou=users,dc=test,dc=local");
         try {
             r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-            sleepQuietly(3);
+            awaitScimIdle();
             int deletes = wireMock.countRequestsMatching(
                 deleteRequestedFor(urlPathMatching("/Users/.*")).build()
             ).getCount();

@@ -64,9 +64,9 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
         // saved before we re-sync below; otherwise a mapping that lands after the
         // re-import re-fetches its user races into a spurious second bulk create.
         awaitBulkPostCountStable();
-        // Small extra settle: the saveMapping() transaction commits just after the
-        // /Bulk response is parsed, a hair behind WireMock observing the request.
-        sleepQuietly(2);
+        // The saveMapping() transaction commits just after the /Bulk response is
+        // parsed, a little after WireMock records the request. Wait for it.
+        awaitScimIdle();
 
         // PRIMARY: zero per-op /Users POSTs on the create sync — the bulk path
         // fully replaced per-op creates.
@@ -97,7 +97,7 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
         // is correctly skipped server-resolution-side — a benign duplicate that
         // does not indicate a mapping failure.
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-        sleepQuietly(5); // let the lane drain whatever the re-sync may have enqueued
+        awaitScimIdle();
         java.util.Set<String> newBulkIds = distinctBulkIds();
         newBulkIds.removeAll(bulkIdsFirst);
         assertTrue(newBulkIds.isEmpty(),

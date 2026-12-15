@@ -91,13 +91,13 @@ class ScimSyncStopOnErrorIT extends IntegrationTestBase {
         // the transient exception escapes and sync-on-error=auto aborts the run.
         r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
 
-        // Wait for at least one PUT, then settle briefly before asserting
+        // Wait for at least one PUT, then for idle, before asserting
         // exactly one user was written (the run aborted on the first transient failure).
         await().atMost(90, SECONDS).untilAsserted(() ->
             assertTrue(distinctPutUserNames().size() >= 1,
                 "expected the sync to attempt at least one PUT, got "
                     + distinctPutUserNames()));
-        sleepQuietly(3);
+        awaitScimIdle();
 
         Set<String> touched = distinctPutUserNames();
         assertEquals(1, touched.size(),

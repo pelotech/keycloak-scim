@@ -91,12 +91,44 @@ public class ScimDispatcher implements AutoCloseable {
     private static final BlockingPolicy BACKPRESSURE_POLICY =
         new BlockingPolicy(QUEUE_CAPACITY, BLOCK_WARN_MS);
 
+    /** Tasks submitted to the pool and not yet finished, queued or running. */
+    private static final AtomicInteger PENDING = new AtomicInteger();
+
     private static final ThreadPoolExecutor ASYNC_EXECUTOR = new ThreadPoolExecutor(
         POOL_SIZE, POOL_SIZE,
         0L, TimeUnit.MILLISECONDS,
         new ArrayBlockingQueue<>(QUEUE_CAPACITY),
         THREAD_FACTORY,
-        BACKPRESSURE_POLICY);
+        BACKPRESSURE_POLICY) {
+        @Override
+        public void execute(Runnable task) {
+            // One counter around the whole task. The pool's own queue size and
+            // active count leave a gap while a worker takes a task.
+            PENDING.incrementAndGet();
+            try {
+                super.execute(() -> {
+                    try {
+                        task.run();
+                    } finally {
+                        PENDING.decrementAndGet();
+                    }
+                });
+            } catch (RuntimeException e) {
+                PENDING.decrementAndGet();
+                throw e;
+            }
+        }
+    };
+
+    /**
+     * Async SCIM work on this node not yet finished: tasks in the dispatch
+     * pool plus operations in the bulk lane. Zero means this node has no
+     * SCIM call in progress or waiting. Integration tests wait for zero
+     * before they check that a call did not occur.
+     */
+    public static int pendingAsyncWork() {
+        return PENDING.get() + ScimBulkLane.pendingOps();
+    }
 
     /**
      * Count of back-pressure WARN events emitted by the dispatch pool, for

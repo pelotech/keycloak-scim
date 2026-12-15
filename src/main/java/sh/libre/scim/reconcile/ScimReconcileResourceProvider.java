@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.Locale;
 
 import sh.libre.scim.core.ScimClientMetrics;
+import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -102,7 +103,8 @@ public class ScimReconcileResourceProvider implements RealmResourceProvider {
         if (denied != null) {
             return denied;
         }
-        return Response.ok(ScimClientMetrics.summary(), MediaType.TEXT_PLAIN).build();
+        return Response.ok(ScimClientMetrics.summary()
+            + "\nSCIM async work pending: " + ScimDispatcher.pendingAsyncWork(), MediaType.TEXT_PLAIN).build();
     }
 
     /** Resets metric counters. Used by the perf harness between scenarios. */
