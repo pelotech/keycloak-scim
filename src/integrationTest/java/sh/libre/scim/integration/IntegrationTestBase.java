@@ -1098,6 +1098,36 @@ public abstract class IntegrationTestBase {
         throw last;
     }
 
+    private static final java.util.regex.Pattern PENDING_LINE =
+        java.util.regex.Pattern.compile("SCIM async work pending: (\\d+)");
+
+    /**
+     * Waits until the shared Keycloak has no async SCIM work queued or
+     * running, for 30 seconds at most. Use it before a check that a SCIM
+     * call did not occur: when the work is done, a call that did not occur
+     * will not occur later. Two zero reads in a row are required, 100 ms
+     * apart. The metrics endpoint is read through the master realm, so the
+     * test realm gets no extra client or user.
+     */
+    protected static void awaitScimIdle() {
+        var http = HttpClient.newHttpClient();
+        int[] zeros = {0};
+        await().atMost(30, SECONDS).pollInterval(100, java.util.concurrent.TimeUnit.MILLISECONDS).until(() -> {
+            var request = HttpRequest.newBuilder(URI.create(
+                    keycloak().getAuthServerUrl() + "/realms/master/scim-reconcile/metrics"))
+                .header("Authorization", "Bearer " + admin().tokenManager().getAccessTokenString())
+                .GET().build();
+            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+            var m = PENDING_LINE.matcher(response.body());
+            if (response.statusCode() != 200 || !m.find()) {
+                throw new IllegalStateException("unexpected metrics response " + response.statusCode()
+                    + ": " + response.body());
+            }
+            zeros[0] = Integer.parseInt(m.group(1)) == 0 ? zeros[0] + 1 : 0;
+            return zeros[0] >= 2;
+        });
+    }
+
     protected static void sleepQuietly(int seconds) {
         try {
             Thread.sleep(seconds * 1000L);

@@ -315,11 +315,9 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
                 wireMock.verify(deleteRequestedFor(urlPathEqualTo("/Groups/" + SCIM_ID_ENGINEERS))));
 
             // The NEW engineers-team group was POSTed and is NOT deleted (it has
-            // members). Asserting the ABSENCE of a DELETE has no deterministic
-            // completion signal (a delete would arrive async, separate from the
-            // reconcile HTTP response), so we settle briefly first — the best
-            // available gate, matching the peer reconciler ITs' 3s convention.
-            sleepQuietly(3);
+            // members). A DELETE would arrive async, after the reconcile response,
+            // so wait until no SCIM work is left before checking that none came.
+            awaitScimIdle();
             wireMock.verify(postRequestedFor(urlPathEqualTo("/Groups"))
                 .withRequestBody(containing("\"displayName\":\"engineers-team\"")));
             int teamDeletes = wireMock.countRequestsMatching(
@@ -361,12 +359,9 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
         assertEquals(200, resp.statusCode(),
             "reconcile should succeed; body was: " + resp.body());
 
-        // Give a stray DELETE a window to misbehave, then assert none fired.
-        // No deterministic signal exists for "a delete that should NOT happen"
-        // (it would arrive async, separate from the reconcile response), so the
-        // brief settle is the best available gate — 3s matches the peer
-        // reconciler ITs' convention.
-        sleepQuietly(3);
+        // A stray DELETE would arrive async, after the reconcile response, so
+        // wait until no SCIM work is left, then check that none came.
+        awaitScimIdle();
         assertEquals(0, groupDeleteCount(),
             "a live (member-holding) federated group must NOT be deleted; "
                 + "got " + groupDeleteCount() + " SCIM DELETE(s) to /Groups/*");

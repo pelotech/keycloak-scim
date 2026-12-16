@@ -39,4 +39,25 @@ class ScimBulkLaneTest {
         assertThat(batches).allSatisfy(b ->
             assertThat(b.stream().map(BulkUserOp::componentId).distinct().count()).isEqualTo(1L));
     }
+
+    @Test
+    void pendingCountsAnOpUntilItsBatchIsSent() throws Exception {
+        var release = new CountDownLatch(1);
+        var sent = new CountDownLatch(1);
+        var lane = ScimBulkLane.forTest(10, 1, group -> {
+            try { release.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            sent.countDown();
+        });
+        try {
+            lane.submit(new BulkUserOp("r", "comp-A", "u1"));
+            assertThat(lane.pending()).isEqualTo(1);
+            release.countDown();
+            assertThat(sent.await(5, TimeUnit.SECONDS)).isTrue();
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            while (lane.pending() != 0 && System.nanoTime() < deadline) Thread.sleep(10);
+            assertThat(lane.pending()).isZero();
+        } finally {
+            lane.close();
+        }
+    }
 }

@@ -118,7 +118,7 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         long deadline = System.currentTimeMillis() + 120_000;
         while (memberRemovePatchCount() < 1 && System.currentTimeMillis() < deadline) {
             r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-            sleepQuietly(5);
+            awaitScimIdle();
         }
         assertTrue(memberRemovePatchCount() >= 1,
             "expected >=1 member-remove PATCH after dropping alice, got " + memberRemovePatchCount());
@@ -129,7 +129,7 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         //    how many convergence resyncs ran above).
         int before = memberAddPatchCount() + memberRemovePatchCount();
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-        sleepQuietly(10);
+        awaitScimIdle();
         int delta = (memberAddPatchCount() + memberRemovePatchCount()) - before;
         assertTrue(delta < 20,
             "a single sync must add only bounded member PATCHes (loop regression -> thousands), got " + delta);
@@ -156,7 +156,7 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         // set, so it must send ZERO new member PATCHes (Follow-up A: no redundant
         // per-sync re-assertion).
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-        sleepQuietly(10);
+        awaitScimIdle();
 
         assertTrue(memberAddPatchCount() == addsAfterConverge,
             "an unchanged full sync must add no member PATCHes; was " + addsAfterConverge
@@ -208,7 +208,7 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         long deadline = System.currentTimeMillis() + 120_000;
         while (memberAddPatchCount() < 2 && System.currentTimeMillis() < deadline) {
             r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
-            sleepQuietly(5);
+            awaitScimIdle();
         }
         assertTrue(memberAddPatchCount() >= 2,
             "expected >=2 member-add PATCH(es) after resync loop, got " + memberAddPatchCount());

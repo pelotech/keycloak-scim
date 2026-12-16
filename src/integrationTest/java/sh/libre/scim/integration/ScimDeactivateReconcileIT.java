@@ -146,8 +146,8 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             // A second reconcile pass skips the flagged mappings locally: no HTTP at all.
             int before = totalUsersTraffic();
             postReconcile(r.name(), scimComponentId, 0);
-            // No completion signal for absence; settle briefly.
-            sleepQuietly(3);
+            // Wait until no SCIM work is left, so unwanted traffic would have occurred.
+            awaitScimIdle();
             assertEquals(before, totalUsersTraffic(),
                 "second reconcile pass must be zero-HTTP for flagged mappings");
 
@@ -162,7 +162,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             // Sync the SCIM component (not the LDAP one): sync-refresh PUTs
             // every mapped user except flagged ones, which it skips.
             r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
-            sleepQuietly(3);
+            awaitScimIdle();
             assertEquals(0, activePutCount("ext-alice", true),
                 "sync-refresh must not resurrect deactivated users");
             assertEquals(0, activePutCount("ext-bob", true),
@@ -194,7 +194,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             int aliceTrafficBefore = wireMock.findAll(
                 anyRequestedFor(urlPathMatching("/Users/ext-alice.*"))).size();
             postReconcile(r.name(), scimComponentId, 1);
-            sleepQuietly(3);
+            awaitScimIdle();
             assertEquals(bobFalsePutsBefore, activePutCount("ext-bob", false),
                 "bob is fresh again (flag cleared, witness refreshed): "
                     + "no new deactivation PUT after reactivation");

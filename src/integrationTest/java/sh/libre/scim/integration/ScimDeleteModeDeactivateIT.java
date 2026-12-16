@@ -73,8 +73,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
 
         await().atMost(20, SECONDS).untilAsserted(() ->
             wireMock.verify(getRequestedFor(urlPathEqualTo("/Users/" + ext))));
-        // No completion signal for the absent PUT; settle briefly.
-        sleepQuietly(2);
+        // Wait until no SCIM work is left, so an unwanted PUT would have occurred.
+        awaitScimIdle();
         assertEquals(0, userPutCountFor(ext),
             "downstream already inactive: the PUT must be skipped");
         assertEquals(0, userDeleteCount(), "deactivate mode must never DELETE /Users");
@@ -96,8 +96,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
 
         await().atMost(20, SECONDS).untilAsserted(() ->
             wireMock.verify(getRequestedFor(urlPathEqualTo("/Users/" + ext))));
-        // No completion signal for the absent PUT; settle briefly.
-        sleepQuietly(2);
+        // Wait until no SCIM work is left, so an unwanted PUT would have occurred.
+        awaitScimIdle();
         assertEquals(0, userPutCountFor(ext),
             "404 downstream means already deprovisioned: no PUT expected");
         assertEquals(0, userDeleteCount(), "deactivate mode must never DELETE /Users");
@@ -126,8 +126,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         createAdminUser(r.realm(), "deact4", "deact4@test.local");
         await().atMost(20, SECONDS).until(() -> perUserPostCount() >= 2);
         // The purge commits in an async transaction after the POST lands at
-        // WireMock; let it finish before flipping the mode.
-        sleepQuietly(3);
+        // WireMock. Wait for it before the mode changes.
+        awaitScimIdle();
 
         // Flip the component to delete-mode=delete.
         ComponentRepresentation scim = scimComponent(r.realm());
@@ -140,7 +140,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         // federation link and is out of reconciler scope, so no traffic.
         int deletesBefore = userDeleteCount();
         postReconcile(r.name(), scim.getId(), 0);
-        sleepQuietly(3);
+        awaitScimIdle();
         assertEquals(deletesBefore, userDeleteCount(),
             "purged tombstone must not produce a DELETE after flipping back to delete mode");
     }
@@ -186,8 +186,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
                 .withRequestBody(containing("\"active\""))
                 .withRequestBody(containing("replace"))));
 
-        // The PATCH is the last call in the flow; settle before the negative checks.
-        sleepQuietly(2);
+        // The PATCH is the last call in the flow. Wait for idle before the negative checks.
+        awaitScimIdle();
         assertEquals(0, wireMock.countRequestsMatching(
                 getRequestedFor(urlPathEqualTo("/Users/" + ext)).build()).getCount(),
             "patchOp posture must deactivate in one round trip: no GET expected");
@@ -233,7 +233,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
         await().atMost(20, SECONDS).untilAsserted(() ->
             wireMock.verify(getRequestedFor(urlPathEqualTo("/Users"))));
-        sleepQuietly(2);
+        awaitScimIdle();
         assertEquals(0, userDeleteCount(),
             "inactive unmatched remote is a tombstone: DELETE_REMOTE must be suppressed");
         assertTrue(r.realm().users().search("ghost-user").isEmpty(),
@@ -246,7 +246,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
         await().atMost(20, SECONDS).until(() -> wireMock.countRequestsMatching(
             getRequestedFor(urlPathEqualTo("/Users")).build()).getCount() >= 2);
-        sleepQuietly(2);
+        awaitScimIdle();
         assertTrue(r.realm().users().search("ghost-user").isEmpty(),
             "CREATE_LOCAL must not resurrect a deactivated remote user locally");
         assertEquals(0, userDeleteCount(),
