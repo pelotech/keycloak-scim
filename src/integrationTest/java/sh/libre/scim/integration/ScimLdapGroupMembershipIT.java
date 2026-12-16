@@ -29,12 +29,14 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
 
     /**
      * Restore the seeded {@code engineers} membership ({@code alice} + {@code bob})
-     * before each test. The OpenLDAP container is shared across the class's test
+     * before and after each test. After, so a later class that shares the
+     * directory also sees the seed. The OpenLDAP container is shared across the class's test
      * methods and is not reset between them, and {@code removingUserFromLdapGroupEmitsRemovePatch}
      * drops alice from the group — without this, every test running after it would
      * see alice missing from engineers and never converge.
      */
     @org.junit.jupiter.api.BeforeEach
+    @org.junit.jupiter.api.AfterEach
     void restoreSeededGroupMembers() throws Exception {
         setLdapAttribute("cn=engineers,ou=groups,dc=test,dc=local", "member",
             "uid=alice,ou=users,dc=test,dc=local",
