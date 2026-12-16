@@ -119,15 +119,25 @@ tasks.register<Test>("integrationTest") {
     // docker-java ships with a default API version (1.32) that modern Docker
     // Engines reject. Pin to a version that all currently-supported engines accept.
     systemProperty("api.version", "1.43")
-    // Each test class boots the containers it uses, and stops them after.
-    // Fork a fresh JVM per class (forkEvery=1) so Testcontainers' static
-    // container fields and Ryuk shutdown hooks reset cleanly between classes.
     // Each fork has its own containers, network, and WireMock port, so
-    // classes can run side by side. Most of the wall time is sleeps against
-    // real thresholds, not CPU. One fork per two cores, at most four: two on
-    // a 4-vCPU CI runner, where each fork also holds a Keycloak heap.
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
-    forkEvery = 1
+    // classes can run side by side. A class starts the directory server and
+    // the SCIM sink it uses, and stops them after. One fork per two cores,
+    // at most four: two on a 4-vCPU CI runner, where each fork also holds a
+    // Keycloak heap.
+    //
+    // Two settings tune this:
+    //   -PitForks=N              forks at a time (default: as above). Use 1
+    //                            when Docker has little CPU or memory.
+    //   -PitSharedKeycloak=false a Keycloak per class, in a fresh JVM per
+    //                            class: full isolation, about 30% slower.
+    //                            The default (true) keeps one Keycloak per
+    //                            fork across classes; each class deletes its
+    //                            realms at the end.
+    maxParallelForks = providers.gradleProperty("itForks").map(String::toInt)
+        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4))
+    val sharedKeycloak = providers.gradleProperty("itSharedKeycloak").map(String::toBoolean).getOrElse(true)
+    forkEvery = if (sharedKeycloak) 0 else 1
+    systemProperty("it.sharedKeycloak", sharedKeycloak.toString())
     // Forward the Keycloak image override (used by the CI matrix) and
     // any other -D properties whose names we deliberately accept.
     // A short it.roles.refreshDelaySeconds lets role refreshes leak between

@@ -826,6 +826,8 @@ runtime. Set them with `-D…` JVM flags on the Keycloak process.
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.0.8` | integration tests | Overrides the Keycloak container image the test harness uses. The CI matrix uses this to verify both the minimum and the latest tested 26.x release. Not relevant to production. |
 | `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets `scim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
+| `-PitSharedKeycloak` (Gradle) | `true` | `integrationTest` | When `true`, each test fork keeps one Keycloak across test classes, and each class deletes its realms at the end. When `false`, each class runs in a new JVM with its own Keycloak: full isolation, but about 30% slower. The directory server and the SCIM sink start once per class in both modes. Not relevant to production. |
+| `-PitForks` (Gradle) | one per two CPU cores, 1 to 4 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
 
 ## What's NOT configurable (by design)
 

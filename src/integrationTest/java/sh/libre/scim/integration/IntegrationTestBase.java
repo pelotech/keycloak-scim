@@ -118,6 +118,17 @@ public abstract class IntegrationTestBase {
     protected static final String ROLE_REFRESH_DELAY_SECONDS =
         System.getProperty("it.roles.refreshDelaySeconds", "86400");
 
+    /**
+     * When true, the shared Keycloak stays up for the life of the test JVM,
+     * and each class deletes its realms at the end instead of stopping the
+     * container. The build sets it, and then runs several classes in one
+     * JVM. {@code -PitSharedKeycloak=false} gives each class its own
+     * Keycloak and JVM. The directory server and the SCIM
+     * sink still start once per class: they start in about a second, and a
+     * fresh copy keeps directory edits from leaking into the next class.
+     */
+    private static final boolean SHARED_KEYCLOAK = Boolean.getBoolean("it.sharedKeycloak");
+
     /** The SCIM sink. It runs in this JVM, so every class can afford it. */
     protected static WireMockServer wireMock;
 
@@ -146,13 +157,15 @@ public abstract class IntegrationTestBase {
 
     @AfterAll
     static void tearDownInfra() {
-        if (admin != null) {
-            admin.close();
-            admin = null;
-        }
-        if (keycloak != null) {
-            keycloak.stop();
-            keycloak = null;
+        if (!(SHARED_KEYCLOAK && keycloak != null && removeRealmsQuietly())) {
+            if (admin != null) {
+                admin.close();
+                admin = null;
+            }
+            if (keycloak != null) {
+                keycloak.stop();
+                keycloak = null;
+            }
         }
         if (openldap != null) {
             openldap.stop();
@@ -161,6 +174,28 @@ public abstract class IntegrationTestBase {
         if (wireMock != null) {
             wireMock.stop();
             wireMock = null;
+        }
+    }
+
+    /**
+     * Readies the shared Keycloak for the next class: waits for this class's
+     * SCIM work to end while its sink is still up, then deletes every realm
+     * but master. Returns false when that fails; the caller then stops the
+     * container, so the next class starts on a fresh one.
+     */
+    private static boolean removeRealmsQuietly() {
+        try {
+            awaitScimIdle();
+            for (var realm : admin().realms().findAll()) {
+                if (!"master".equals(realm.getRealm())) {
+                    admin().realm(realm.getRealm()).remove();
+                }
+            }
+            awaitScimIdle();
+            return true;
+        } catch (RuntimeException e) {
+            System.err.println("Could not ready the shared Keycloak for the next class, so it stops: " + e);
+            return false;
         }
     }
 
