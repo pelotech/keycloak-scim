@@ -28,6 +28,12 @@ import org.keycloak.representations.idm.RealmRepresentation;
  */
 class ScimSyncLeaseStaleIT extends IntegrationTestBase {
 
+    /**
+     * The crashed run records its renewal this many seconds in the past, so
+     * the 120-second stale threshold is 15 seconds away, not 120.
+     */
+    private static final int CRASH_AGE_SECONDS = 105;
+
     private static KeycloakContainer simulateCrashKeycloak;
     private static Keycloak simulateCrashAdmin;
 
@@ -36,7 +42,8 @@ class ScimSyncLeaseStaleIT extends IntegrationTestBase {
         simulateCrashKeycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
             .withProviderLibsFrom(List.of(PLUGIN_JAR))
             .withNetwork(network)
-            .withEnv("JAVA_OPTS_APPEND", "-Dscim.sync.lease.simulateCrash=true");
+            .withEnv("JAVA_OPTS_APPEND", "-Dscim.sync.lease.simulateCrash=true"
+                + " -Dscim.sync.lease.simulateCrashAgeSeconds=" + CRASH_AGE_SECONDS);
         simulateCrashKeycloak.start();
         simulateCrashAdmin = AdminClients.forContainer(simulateCrashKeycloak);
     }
@@ -67,10 +74,13 @@ class ScimSyncLeaseStaleIT extends IntegrationTestBase {
 
     /**
      * With the crash simulation on, the first run keeps its lease, with its
-     * renewal time at acquisition. A sync 45 seconds later is refused, which
-     * proves the stale judgement rather than a null holder. A sync after 120
-     * seconds runs. About 3 minutes of wall time plus the container start;
-     * the waits are the point of the test.
+     * renewal time 105 seconds in the past. A sync at once is refused, which
+     * proves the stale judgement rather than a null holder. A sync 17 seconds
+     * later, past 120 seconds of lease age, runs.
+     *
+     * <p>Keycloak's own sync lock does not cause the refusal: Keycloak
+     * removes it when a sync ends. If it did not, the third sync, inside the
+     * lock's 30 seconds, would be refused too and the test would fail.
      */
     @Test
     void aStaleLeaseIsTakenAndAMerelyOldOneIsNot() {
@@ -85,13 +95,12 @@ class ScimSyncLeaseStaleIT extends IntegrationTestBase {
         assertFalse(first.isIgnored());
         assertEquals(3, first.getUpdated());
 
-        // The first run's own duration folds into this margin and is near zero:
-        // three users against an undelayed stub.
-        sleepQuietly(45);
+        // The first run is near-instant (three users against an undelayed
+        // stub), so the lease age here is about 105 seconds: still live.
         var second = realm.userStorage().syncUsers(componentId, "triggerFullSync");
-        assertTrue(second.isIgnored(), "45 seconds after a crashed holder the lease is still live");
+        assertTrue(second.isIgnored(), "soon after a crashed holder the lease is still live");
 
-        sleepQuietly(80);   // now past 120 seconds since the first run's last renewal
+        sleepQuietly(17);   // now past 120 seconds of lease age
         stubScimUserUpdateOk();
         var third = realm.userStorage().syncUsers(componentId, "triggerFullSync");
         assertFalse(third.isIgnored(), "after the stale threshold the lease is taken");
