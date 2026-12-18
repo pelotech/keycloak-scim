@@ -80,7 +80,7 @@ the behavior in the column immediately to the left.
 
 | Operation | Off or absent | On |
 | --- | --- | --- |
-| Ordinary user creation or `VERIFY_EMAIL` | Use the normal create path | Same |
+| Ordinary user creation, `VERIFY_EMAIL`, or an identity provider's first login (`REGISTER` from the broker) | Use the normal create path | Same |
 | Admin edits an unmapped user | Missing-mapping error | Attempt `POST /Users` |
 | Admin enables an unmapped user | Missing-mapping error | Attempt creation with `active: true` |
 | Admin edits an unmapped user who remains disabled | Missing-mapping error | Attempt creation with `active: false` |
