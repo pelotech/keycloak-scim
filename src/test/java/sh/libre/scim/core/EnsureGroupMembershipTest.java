@@ -29,12 +29,19 @@ import org.mockito.InOrder;
 class EnsureGroupMembershipTest {
 
     private ScimClient newClient(boolean groupPatchOp, GroupModel group) {
+        return newClient(groupPatchOp, group, null);
+    }
+
+    private ScimClient newClient(boolean groupPatchOp, GroupModel group, String groupFilter) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
         config.putSingle("auth-mode", "NONE");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         config.putSingle("group-patchOp", Boolean.toString(groupPatchOp));
+        if (groupFilter != null) {
+            config.putSingle("group-filter", groupFilter);
+        }
         model.setConfig(config);
         model.setId("comp-grp");
 
@@ -46,6 +53,8 @@ class EnsureGroupMembershipTest {
         when(context.getRealm()).thenReturn(realm);
         when(session.groups()).thenReturn(groups);
         when(groups.getGroupById(realm, "grp-1")).thenReturn(group);
+        // A real adapter reads its filter settings from the component.
+        when(realm.getComponent("comp-grp")).thenReturn(model);
         // The fallback replace builds its own adapter, and an adapter reads the
         // entity manager from the session.
         var jpa = mock(JpaConnectionProvider.class);
@@ -162,5 +171,40 @@ class EnsureGroupMembershipTest {
         boolean applied = client.patchGroupMembership(GroupAdapter::new, "grp-1", "user-1", false);
 
         assertFalse(applied);
+    }
+
+    /**
+     * A group that the filters exclude has nothing to send and nothing to
+     * retry. With group-patchOp=true the PATCH is built from the stored
+     * mapping, so the filter check must happen before it. Returning false
+     * here would make the LDAP mapper retry on every import.
+     */
+    @Test
+    void groupPatchOpOn_filteredGroup_reportsHandledWithoutPatch() {
+        var group = mock(GroupModel.class);
+        when(group.getId()).thenReturn("grp-1");
+        when(group.getName()).thenReturn("ops");
+        var client = newClient(true, group, "team-.*");
+
+        boolean applied = client.ensureGroupMembership(GroupAdapter::new, "grp-1", "user-1");
+
+        // The entity manager mock returns no queries, so any mapping lookup
+        // or PATCH attempt would fail before this point.
+        assertTrue(applied);
+    }
+
+    /**
+     * A membership change for a filtered group that the plugin sent before
+     * the filter was set must not go out either.
+     */
+    @Test
+    void groupPatchOpOn_filteredGroupSentBefore_skipsAddAndRemove() {
+        var group = mock(GroupModel.class);
+        when(group.getId()).thenReturn("grp-1");
+        when(group.getName()).thenReturn("ops");
+        var client = newClient(true, group, "team-.*");
+
+        assertTrue(client.patchGroupMembership(GroupAdapter::new, "grp-1", "user-1", true));
+        assertTrue(client.patchGroupMembership(GroupAdapter::new, "grp-1", "user-1", false));
     }
 }
