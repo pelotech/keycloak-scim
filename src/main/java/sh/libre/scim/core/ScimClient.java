@@ -47,6 +47,7 @@ import io.github.resilience4j.retry.RetryRegistry;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimProvisionLock;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
@@ -890,21 +891,19 @@ public class ScimClient {
      */
     private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
             Adapter<?, S> adapter, boolean allowRecovery) {
-        var mapping = findMappingForReplace(adapter);
+        boolean recoveryEligible = allowRecovery && "User".equals(adapter.getType())
+            && model.get("user-provision-on-update", false);
+        var mapping = findMappingForReplace(adapter, recoveryEligible);
         if (mapping != null) return new ProvisioningOutcome(false, mapping);
-        if (!allowRecovery) throw missingMappingForReplace(adapter);
+        if (!recoveryEligible) throw missingMappingForReplace(adapter);
         return provisionUnmappedUserOnUpdate(adapter);
     }
 
     /**
-     * Applies the recovery policy and returns either state already sent or the
+     * Provisions an eligible user and returns either state already sent or the
      * mapping found by provisioning's recheck. Failures remain classified errors.
      */
     private <S extends ResourceNode> ProvisioningOutcome provisionUnmappedUserOnUpdate(Adapter<?, S> adapter) {
-        if (!"User".equals(adapter.getType()) || !model.get("user-provision-on-update", false)) {
-            throw missingMappingForReplace(adapter);
-        }
-
         LOGGER.infof("SCIM mapping recovery started: realm=%s component=%s user=%s",
             getRealmId(), model.getId(), adapter.getId());
         try {
@@ -917,11 +916,7 @@ public class ScimClient {
         } catch (RuntimeException e) {
             LOGGER.warnf("SCIM mapping recovery failed: realm=%s component=%s user=%s category=%s",
                 getRealmId(), model.getId(), adapter.getId(), e.getClass().getSimpleName());
-            if (e instanceof ScimPropagationException propagation) {
-                throw propagation;
-            }
-            throw new InconsistentScimMappingException(
-                "failed to establish SCIM mapping for User " + adapter.getId(), e);
+            throw classifyMappingFailure("failed to establish SCIM mapping for User " + adapter.getId(), e);
         }
     }
 
@@ -938,19 +933,27 @@ public class ScimClient {
      * This method does not attempt recovery or send a SCIM request.
      *
      * @return the existing mapping, or null when no row exists
-     * @throws InconsistentScimMappingException if the lookup fails for a reason
-     *     other than an absent mapping
+     * @throws ScimPropagationException for a failed lookup during eligible recovery
      */
-    private <S extends ResourceNode> ScimResource findMappingForReplace(Adapter<?, S> adapter) {
+    private ScimResource findMappingForReplace(Adapter<?, ?> adapter, boolean recoveryEligible) {
         try {
             return adapter.query("findById", adapter.getId()).getSingleResult();
         } catch (NoResultException e) {
             return null;
         } catch (RuntimeException e) {
-            // A broken/ambiguous lookup is not evidence that provisioning is needed.
-            throw new InconsistentScimMappingException(
-                "cannot read SCIM mapping for " + adapter.getType() + " " + adapter.getId(), e);
+            // Outside recovery, preserve replaceBody's log-and-return-false behavior.
+            // Only NoResultException above can lead to a provisioning attempt.
+            if (!recoveryEligible) throw e;
+            throw classifyMappingFailure("cannot read SCIM mapping for User " + adapter.getId(), e);
         }
+    }
+
+    private static ScimPropagationException classifyMappingFailure(String message, RuntimeException cause) {
+        if (cause instanceof ScimPropagationException classified) return classified;
+        if (TransientScimMappingException.isTransientDatabaseFailure(cause)) {
+            return new TransientScimMappingException(message, cause);
+        }
+        return new InconsistentScimMappingException(message, cause);
     }
 
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void delete(

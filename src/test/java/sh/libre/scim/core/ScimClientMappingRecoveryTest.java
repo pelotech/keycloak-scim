@@ -5,24 +5,34 @@ import de.captaingoldfish.scim.sdk.common.resources.User;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.NonUniqueResultException;
+import jakarta.persistence.PersistenceException;
 import jakarta.persistence.Query;
+import jakarta.persistence.QueryTimeoutException;
 import jakarta.persistence.TypedQuery;
+import java.sql.SQLException;
+import java.sql.SQLNonTransientConnectionException;
+import java.sql.SQLTransientConnectionException;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakTransaction;
+import org.keycloak.models.ModelException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.services.DefaultKeycloakTransactionManager;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimResource;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
@@ -217,6 +227,104 @@ class ScimClientMappingRecoveryTest {
         assertThat(error.isTransient()).isEqualTo(status == 503);
         assertThat(mapping.get()).isNull();
         if (status == 409) server.verify(1, postRequestedFor(urlEqualTo("/Users")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"unset", "false", "ldap", "group"})
+    void ineligibleLookupFailureReturnsFalseWithoutProvisioning(String operation) {
+        if ("unset".equals(operation)) component.getConfig().remove("user-provision-on-update");
+        if ("false".equals(operation)) component.put("user-provision-on-update", "false");
+        Adapter<?, ?> adapter = "group".equals(operation)
+            ? new GroupAdapter(session, component.getId()) : new UserAdapter(session, component.getId());
+        adapter.setId(user.getId());
+        doThrow(new NonUniqueResultException(), new QueryTimeoutException()).when(query).getSingleResult();
+        for (int i = 0; i < 2; i++) {
+            assertThat(client.replaceBody(adapter, () -> {}, null, !"ldap".equals(operation))).isFalse();
+        }
+        verify(query, times(2)).getSingleResult();
+        verify(query, never()).getResultList();
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "false, always, duplicate, false", "false, always, timeout, false",
+        "false, critical-only, timeout, false",
+        "true, never, duplicate, false", "true, never, timeout, false",
+        "true, always, duplicate, true", "true, always, timeout, true",
+        "true, critical-only, duplicate, false", "true, critical-only, timeout, true"
+    })
+    void lookupFailureOnlyVetoesCommitForEligibleRecovery(
+            boolean enabled, String strategy, String failure, boolean rollback) {
+        component.put("user-provision-on-update", Boolean.toString(enabled));
+        component.put("rollback-strategy", strategy);
+        doThrow("duplicate".equals(failure) ? new NonUniqueResultException() : new QueryTimeoutException())
+            .when(query).getSingleResult();
+        var transactions = new DefaultKeycloakTransactionManager(session);
+        when(session.getTransactionManager()).thenReturn(transactions);
+        transactions.begin();
+        var persistence = mock(KeycloakTransaction.class);
+        transactions.enlist(persistence);
+        try (var dispatcher = new ScimDispatcher(session)) {
+            dispatcher.runOne(component, destination -> destination.replace(UserAdapter::new, user));
+        }
+        verify(query).getSingleResult();
+        assertThat(server.getAllServeEvents()).isEmpty();
+        assertThat(transactions.getRollbackOnly()).isEqualTo(rollback);
+        if (rollback) {
+            assertThatThrownBy(transactions::commit).isInstanceOf(ModelException.class);
+            verify(persistence).rollback();
+        } else {
+            transactions.commit();
+            verify(persistence).commit();
+        }
+    }
+
+    @Test
+    void ldapLookupFailureDoesNotEscapeWhenDestinationOptsIn() {
+        doThrow(new QueryTimeoutException()).when(query).getSingleResult();
+        client.replaceFromLdap(user);
+        verify(query).getSingleResult();
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    void transientLookupFailurePreservesCauseAndDoesNotProvision() {
+        var failure = new PersistenceException(new SQLTransientConnectionException());
+        doThrow(failure).when(query).getSingleResult();
+        assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
+            .isInstanceOf(TransientScimMappingException.class).hasCause(failure);
+        verify(query, never()).getResultList();
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    void explicitNonTransientConnectionFailureRemainsPermanent() {
+        var failure = new PersistenceException(new SQLNonTransientConnectionException("rejected", "08004"));
+        doThrow(failure).when(query).getSingleResult();
+        assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
+            .isInstanceOf(InconsistentScimMappingException.class).hasCause(failure);
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"40001", "08006"})
+    void transientRecheckFailureStopsBeforePost(String sqlState) {
+        var failure = new PersistenceException(new SQLException("database failure", sqlState));
+        doThrow(failure).when(query).getResultList();
+        assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
+            .isInstanceOf(TransientScimMappingException.class).hasCause(failure);
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @Test
+    void transientSaveFailureDoesNotRepeatThePost() {
+        var failure = new jakarta.persistence.LockTimeoutException();
+        doThrow(failure).when(em).persist(any());
+        assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
+            .isInstanceOf(TransientScimMappingException.class).hasCause(failure);
+        assertThat(mapping.get()).isNull();
+        server.verify(1, postRequestedFor(urlEqualTo("/Users")));
     }
 
     @Test
