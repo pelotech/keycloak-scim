@@ -353,11 +353,6 @@ public class ScimClient {
         return "deactivate".equals(ScimStorageProviderFactory.deleteMode(model)) && "User".equals(adapterType);
     }
 
-    /** Whether the sole findById row for this KC id is a retained deactivation tombstone. */
-    private static boolean isDeactivatedTombstone(List<ScimResource> rows) {
-        return !rows.isEmpty() && rows.get(0).getDeactivatedAt() != null;
-    }
-
     protected String genScimUrl(String scimEndpoint, String resourcePath) {
         return "%s/%s/%s".formatted(scimApplicationBaseUrl,
                 scimEndpoint,
@@ -422,7 +417,21 @@ public class ScimClient {
      */
     // package-private: the sync path applies the model itself
     <S extends ResourceNode> boolean createApplied(Adapter<?, S> adapter) {
-        return provisionApplied(adapter).stateSent();
+        var existing = findMappingsForCreate(adapter);
+        if (skipAmbiguousCreate(adapter, existing)) return false;
+        return provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst()).stateSent();
+    }
+
+    private List<ScimResource> findMappingsForCreate(Adapter<?, ?> adapter) {
+        requireNotSkipped(adapter, "create");
+        return adapter.query("findById", adapter.getId()).getResultList();
+    }
+
+    private boolean skipAmbiguousCreate(Adapter<?, ?> adapter, List<ScimResource> existing) {
+        if (existing.size() <= 1) return false;
+        LOGGER.warnf("Skipping SCIM create for %s %s on component %s: found %d mappings",
+            adapter.getType(), adapter.getId(), model.getId(), existing.size());
+        return true;
     }
 
     /** A provisioning attempt either sent the state or found a mapping to update. */
@@ -434,18 +443,13 @@ public class ScimClient {
         }
     }
 
-    private <S extends ResourceNode> ProvisioningOutcome provisionApplied(Adapter<?, S> adapter) {
-        requireNotSkipped(adapter, "create");
-        var existing = adapter.query("findById", adapter.getId()).getResultList();
-        if (existing.size() > 1) {
-            throw new InconsistentScimMappingException(
-                "ambiguous SCIM mapping for " + adapter.getType() + " " + adapter.getId() + " on create");
-        }
-        if (!existing.isEmpty()) {
-            var mapping = existing.getFirst();
+    /** The caller has ruled out duplicates. A null mapping means no row was found. */
+    private <S extends ResourceNode> ProvisioningOutcome provisionResolved(
+            Adapter<?, S> adapter, ScimResource mapping) {
+        if (mapping != null) {
             // A live mapping needs no create. A tombstone preserves the existing
             // create behavior: push the local active state to the same remote id.
-            if (isDeactivatedTombstone(existing)) {
+            if (mapping.getDeactivatedAt() != null) {
                 LOGGER.infof("Create for deactivated mapping %s: reactivating via replace", adapter.getId());
                 boolean pushed = replaceApplied(adapter);
                 if (pushed) {
@@ -907,7 +911,13 @@ public class ScimClient {
         LOGGER.infof("SCIM mapping recovery started: realm=%s component=%s user=%s",
             getRealmId(), model.getId(), adapter.getId());
         try {
-            var outcome = provisionApplied(adapter);
+            // Recheck in case another worker established the mapping after the first lookup.
+            var existing = findMappingsForCreate(adapter);
+            if (existing.size() > 1) {
+                throw new InconsistentScimMappingException(
+                    "ambiguous SCIM mapping for User " + adapter.getId() + " during recovery");
+            }
+            var outcome = provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst());
             if (outcome.stateSent()) {
                 LOGGER.infof("SCIM mapping recovery provisioned: realm=%s component=%s user=%s",
                     getRealmId(), model.getId(), adapter.getId());
@@ -1657,9 +1667,13 @@ public class ScimClient {
             var adapter = new UserAdapter(session, model.getId());
             adapter.apply(user);
             if (adapter.skip) { skipped++; continue; }
-            var existing = adapter.query("findById", adapter.getId()).getResultList();
+            var existing = findMappingsForCreate(adapter);
+            if (skipAmbiguousCreate(adapter, existing)) {
+                skipped++;
+                continue;
+            }
             if (!existing.isEmpty()) {
-                if (isDeactivatedTombstone(existing)) {
+                if (existing.getFirst().getDeactivatedAt() != null) {
                     // Today's callers only feed the bulk lane freshly created
                     // users (new KC ids, no mapping), so this shouldn't be
                     // reachable from real LDAP flows. If a flagged mapping does

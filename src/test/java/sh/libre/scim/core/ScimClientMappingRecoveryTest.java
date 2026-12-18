@@ -29,6 +29,7 @@ import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.ModelException;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
+import org.keycloak.models.UserProvider;
 import org.keycloak.services.DefaultKeycloakTransactionManager;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
@@ -347,12 +348,81 @@ class ScimClientMappingRecoveryTest {
         verify(query, times(1)).getSingleResult();
     }
 
+    private List<ScimResource> duplicateMappings(int deactivatedIndex) {
+        var rows = List.of(new ScimResource(), new ScimResource());
+        rows.get(0).setExternalId("remote-1");
+        rows.get(1).setExternalId("remote-2");
+        if (deactivatedIndex >= 0) rows.get(deactivatedIndex).setDeactivatedAt(1L);
+        return rows;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User,false,-1", "User,true,-1", "User,false,0", "User,true,1",
+        "Group,false,-1", "Group,true,-1", "Group,true,0", "Group,false,1"})
+    void ordinaryCreateSkipsDuplicateMappings(String type, boolean recovery, int deactivatedIndex) {
+        component.put("user-provision-on-update", Boolean.toString(recovery));
+        Adapter<?, ?> adapter = "User".equals(type)
+            ? new UserAdapter(session, component.getId()) : new GroupAdapter(session, component.getId());
+        adapter.setId("resource-1");
+        when(query.getResultList()).thenReturn(duplicateMappings(deactivatedIndex));
+
+        assertThat(client.createApplied(adapter)).isFalse();
+
+        verify(query).getResultList();
+        verify(query, never()).getSingleResult();
+        verify(em, never()).persist(any());
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void duplicateCreateDoesNotVetoCommitUnderAlways(boolean recovery) {
+        component.put("user-provision-on-update", Boolean.toString(recovery));
+        component.put("rollback-strategy", "always");
+        when(query.getResultList()).thenReturn(duplicateMappings(0));
+        var transactions = new DefaultKeycloakTransactionManager(session);
+        when(session.getTransactionManager()).thenReturn(transactions);
+        transactions.begin();
+        var persistence = mock(KeycloakTransaction.class);
+        transactions.enlist(persistence);
+
+        try (var dispatcher = new ScimDispatcher(session)) {
+            dispatcher.runOne(component, destination -> destination.create(UserAdapter::new, user));
+        }
+
+        verify(query).getResultList();
+        assertThat(transactions.getRollbackOnly()).isFalse();
+        transactions.commit();
+        verify(persistence).commit();
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
     @Test
-    void ambiguousMappingAppearingDuringProvisioningRemainsVisibleFailure() {
-        when(query.getResultList()).thenReturn(List.of(new ScimResource(), new ScimResource()));
-        assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
-            .isInstanceOf(InconsistentScimMappingException.class);
-        server.verify(0, postRequestedFor(urlEqualTo("/Users")));
+    void bulkCreateNeverReactivatesTheFirstOfMultipleMappings() {
+        var users = mock(UserProvider.class);
+        when(session.users()).thenReturn(users);
+        when(users.getUserById(session.getContext().getRealm(), user.getId())).thenReturn(user);
+        when(query.getResultList()).thenReturn(duplicateMappings(0));
+        var op = new BulkUserOp("realm-1", component.getId(), user.getId());
+
+        assertThat(client.bulkCreateUsers(List.of(op))).isEqualTo(new ScimClient.BulkResult(0, 1, 0));
+
+        verify(query).getResultList();
+        verify(query, never()).getSingleResult();
+        assertThat(server.getAllServeEvents()).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 0, 1})
+    void ambiguousMappingAppearingDuringProvisioningRemainsVisibleFailure(int deactivatedIndex) {
+        when(query.getResultList()).thenReturn(duplicateMappings(deactivatedIndex));
+        var failure = catchThrowableOfType(() -> client.replace(UserAdapter::new, user),
+            InconsistentScimMappingException.class);
+        assertThat(failure).isNotNull();
+        assertThat(failure.isTransient()).isFalse();
+        verify(query).getSingleResult();
+        verify(query).getResultList();
+        assertThat(server.getAllServeEvents()).isEmpty();
     }
 
     @Test
