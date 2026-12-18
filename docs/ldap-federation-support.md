@@ -7,6 +7,11 @@ User Federation. This way, a downstream SCIM server sees
 third-party-managed users. It does not need to poll LDAP or Keycloak
 directly.
 
+**Operator guidance.** The mapper can provision users on first import.
+Every LDAP re-import, including an explicit full sync, skips missing-mapping
+recovery. To provision existing users, see
+[LDAP imports and SCIM refresh](missing-user-mappings.md#ldap-imports-and-scim-refresh).
+
 ## Status (2026-04-23)
 
 **Shipped**
@@ -19,18 +24,16 @@ directly.
 - Shared-service routing. The mapper delegates to the existing
   `ScimDispatcher`. So the event-listener path and the
   federation-import path send to the same configured SCIM providers.
-- Fail-open failure handling. `ScimDispatcher.runOne` catches SCIM
-  errors. They do not stop the Keycloak-side LDAP import.
-- Idempotency. `ScimClient.create` stops early when a `ScimResource`
-  mapping already exists locally. So lazy imports and repeated syncs
-  do not create duplicate SCIM resources.
+- LDAP propagation runs after the import commits. A SCIM failure cannot
+  roll back the import. See [failure handling](#failure-handling).
+- First imports check for an existing mapping before provisioning.
+  [Re-imports](#create-vs-update) require a mapping for user updates.
 - Test harness. JUnit 5 and Mockito unit tests, plus
   Testcontainers-driven integration tests (Keycloak, osixia/openldap,
   and an embedded WireMock SCIM server). This covers scenario 1 (lazy
   import sends POST), scenario 2 (modify in LDAP, then
   `triggerChangedUsersSync`, sends PUT through the `isCreate=false`
-  path), scenario 3 (full sync sends one POST per user, with no
-  duplicates), and scenario 5 (fail-open on a SCIM server failure). It
+  path), scenario 3 (full sync provisions newly imported users), and scenario 5 (fail-open on a SCIM server failure). It
   also covers the admin-REST event-listener path end to end: admin
   create sends POST, admin update sends PUT, admin delete sends
   DELETE, and `username-source=email` sends the email as the SCIM
@@ -130,7 +133,7 @@ public void onImportUserFromLDAP(LDAPObject ldapUser, UserModel user, RealmModel
     // same UserStorageProviderFactory mechanism the event listener uses.
     // For each provider:
     //   if (isCreate) scimClient.create(user);
-    //   else          scimClient.replace(user);
+    //   else          scimClient.replaceWithoutRecovery(user);
     // Persist mitodl's ScimResource row (ssoId ↔ remote SCIM id) via the
     // existing JpaEntityProvider so subsequent updates hit the right endpoint.
 }
@@ -222,10 +225,17 @@ side.
 
 ### Create vs update
 
-`isCreate == true` sends a SCIM POST. `isCreate == false` sends a SCIM
-PATCH, or a PUT, depending on how mitodl's core already handles
-updates. Reuse the mapping that mitodl's event listener uses for the
-`UPDATE` admin event. The data shape is the same.
+- **First import** (`isCreate=true`). Eligible users follow ordinary creation
+  through `POST /Users` or the configured bulk lane.
+- **Re-import** (`isCreate=false`). The mapper calls `replaceWithoutRecovery`.
+  A mapped user receives a PUT or PATCH. A missing mapping produces a logged
+  failure without a recovery POST. The same rule covers lazy imports,
+  changed-users sync, and both scheduled and manual full sync.
+
+This distinction applies to enabled and disabled users even with
+`user-provision-on-update=true`. A manual LDAP full sync can still create
+accounts for newly discovered users. A mapped update that receives HTTP 404
+can still recreate the remote user.
 
 ### Deletion
 
@@ -256,32 +266,24 @@ compare before and after.
 
 ### Idempotency
 
-`onImportUserFromLDAP` can fire more than once for the same user, for
-example on lazy import and then again on periodic sync. The outbound
-SCIM operation must be idempotent. mitodl's existing `ScimResource`
-table stores the local-to-remote ID mapping. The propagation helper
-should use this to choose POST or PATCH, regardless of the `isCreate`
-flag. Trust the local database over the hook argument.
+The mapper may encounter the same user on first login and again on a
+periodic sync. A single live mapping suppresses another ordinary create.
+A single deactivated mapping allows reactivation. Multiple mappings
+cause the create to log a warning and skip the user. A missing local
+mapping cannot prove that a remote account is absent.
 
 ### Failure handling
 
-mitodl's README already notes that its event listener is "not
-cancelable." If the SCIM server fails, there is no clean way to roll
-back the Keycloak state. The LDAP mapper has the same limit: Keycloak
-calls `onImportUserFromLDAP` inside its LDAP sync transaction, and
-throwing an error aborts the import of that user. Decide between:
+The mapper queues SCIM work for after the Keycloak import commits.
+`rollback-strategy` cannot undo that import. If creation failed, check
+whether the remote server accepted the request before trying again.
+A later LDAP re-import will not retry the missing user creation.
 
-- **Fail-closed.** Throw on SCIM errors. The user is not imported into
-  Keycloak, so authentication fails until the SCIM server is
-  reachable. This matches a "complete record or nothing" approach.
-- **Fail-open with queueing.** Catch the error, queue a pending SCIM
-  operation, and let a retry worker drain it. The user is imported
-  into Keycloak right away. The SCIM server catches up shortly after.
-
-Fail-open is almost certainly the right choice for third-party
-deployments. You do not want a short SCIM-server outage to block every
-federated user from authenticating into Keycloak. It pairs with the
-queue-based architecture option above.
+For an individual user, an eligible interactive update can provision
+the user if recovery is enabled. For bulk reconciliation, run a sync
+on the **SCIM provider** with `sync-refresh=true`. This can provision
+eligible enabled users across the realm. See
+[recovery behavior and limits](missing-user-mappings.md#recovery-behavior-and-limits).
 
 ## Testing
 
@@ -294,17 +296,19 @@ Federation against the FreeIPA or OpenLDAP container, with
 1. Create a user directly in LDAP. Trigger lazy import through the
    Keycloak admin API (`GET /users?username=foo`). Check that the
    SCIM server received a POST.
-2. Modify the user in LDAP. Run `triggerChangedUsersSync`. Check that
-   the SCIM server received a PATCH through the `isCreate=false` path.
-3. Run `triggerFullSync` with a large group of users. Check that each
-   imported user produces exactly one SCIM POST or PATCH, with no
-   duplicates.
+2. Modify a mapped user in LDAP. Run `triggerChangedUsersSync`. Check for
+   a PUT or PATCH according to `user-patchOp`.
+3. In a test realm, let an initial create fail with HTTP 409. Enable
+   `user-provision-on-update` and run changed-users and full LDAP syncs.
+   Verify that neither retries the unmapped user's POST. Configure the
+   test receiver to accept creates, then run a SCIM provider refresh and
+   verify the eligible enabled user's POST.
 4. Delete the user in LDAP. Run `triggerChangedUsersSync`. Check one
    of two outcomes: a SCIM DELETE fires through the admin-event path
    mitodl already handles, or the gap is documented and a
    deletion-reconciliation plan follows.
-5. Stop the SCIM server mid-sync. Check that the chosen failure
-   handling, fail-closed or fail-open, behaves as designed.
+5. Stop the SCIM server mid-sync. Verify that the LDAP import persists
+   and the plugin logs the propagation failure.
 
 ## Open questions
 
@@ -498,17 +502,15 @@ belongs to at import time, the call sequence is:
 
 1. **Ensure the group exists in SCIM.** `ensureGroupMembership` sends
    an idempotent group create. It stops early when a local mapping
-   already exists. When the SCIM provider component has
-   `group-patchOp=false`, this step is skipped, because the `replace`
-   path used during a normal group sync already covers it.
+   already exists. With `group-patchOp=false`, the mapper skips
+   federated membership propagation entirely.
 2. **Add the member with a delta PATCH.** The plugin sends a
-   single-member ADD PATCH (RFC 7644) for the user. This is the same
+   single-member ADD PATCH (RFC 7644) once both mappings exist. This is the same
    delta-PATCH mechanism the `GROUP_MEMBERSHIP` event-listener path
    uses.
 
-Additions are delta-driven, see below. Only a group the user has
-newly joined produces an ADD PATCH. So a steady-state re-import sends
-nothing. **Removals** go through the same hook, for a user dropped
+The mapper sends an ADD for a new membership or a previous unsuccessful
+addition. A steady-state re-import sends no membership PATCH. **Removals** go through the same hook, for a user dropped
 from an LDAP group.
 
 ### Membership add/remove diff
@@ -563,8 +565,9 @@ On a one-shot lazy import, where a single user login triggers a
 federation fetch, the group-membership task may run before the user's
 SCIM mapping is saved, and skip. This is expected. A skipped ADD is
 not recorded in the propagated-group set, so the next sync tries it
-again through success-tracking. The state converges without operator
-action. The accepted lag is one sync interval.
+again. This works once the user mapping exists. If the initial create
+failed, [resolve the missing mapping](#failure-handling) first. Retrying
+membership does not provision the user.
 
 ## Group reconciliation (member-presence)
 
