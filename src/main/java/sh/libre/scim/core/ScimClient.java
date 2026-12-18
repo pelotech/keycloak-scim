@@ -35,6 +35,7 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleMapperModel;
+import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.SynchronizationResult;
@@ -652,6 +653,14 @@ public class ScimClient {
         }
     }
 
+    /** LDAP re-imports update mapped users. Bulk provisioning belongs to SCIM refresh. */
+    public void replaceFromLdap(UserModel user) {
+        var adapter = getAdapter(UserAdapter::new);
+        if (replaceBody(adapter, () -> adapter.apply(user), null, false)) {
+            clearBodyHash(adapter);
+        }
+    }
+
     /**
      * Clears a user's body hash after an event sent that user. The event's
      * body may differ from the one the hash describes. The hash becomes a
@@ -706,7 +715,7 @@ public class ScimClient {
      */
     <S extends ResourceNode> boolean replaceApplied(Adapter<?, S> adapter, ScimResource knownMapping) {
         requireNotSkipped(adapter, "replace");
-        return replaceBody(adapter, () -> {}, knownMapping);
+        return replaceBody(adapter, () -> {}, knownMapping, true);
     }
 
     /**
@@ -717,7 +726,7 @@ public class ScimClient {
      */
     // package-private so the membership path and its test can reach it
     <S extends ResourceNode> boolean replaceBody(Adapter<?, S> adapter, Runnable applyModel) {
-        return replaceBody(adapter, applyModel, null);
+        return replaceBody(adapter, applyModel, null, true);
     }
 
     /**
@@ -773,7 +782,7 @@ public class ScimClient {
      * @throws ScimPropagationException if the push failed
      */
     <S extends ResourceNode> boolean replaceBody(
-            Adapter<?, S> adapter, Runnable applyModel, ScimResource knownMapping) {
+            Adapter<?, S> adapter, Runnable applyModel, ScimResource knownMapping, boolean allowRecovery) {
         try (var span = TRACING.startSpan("scim.replace", adapter.getType(), scimApplicationBaseUrl)) {
             try {
                 applyModel.run();
@@ -784,7 +793,7 @@ public class ScimClient {
                 }
                 var resource = knownMapping;
                 if (resource == null) {
-                    var outcome = resolveMappingForUpdate(adapter);
+                    var outcome = resolveMappingForUpdate(adapter, allowRecovery);
                     if (outcome.stateSent()) {
                         return true;
                     }
@@ -879,11 +888,12 @@ public class ScimClient {
      * @throws ScimPropagationException if lookup or provisioning fails, or a
      *     missing mapping cannot be recovered under this destination's policy
      */
-    private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(Adapter<?, S> adapter) {
+    private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
+            Adapter<?, S> adapter, boolean allowRecovery) {
         var mapping = findMappingForReplace(adapter);
-        return mapping != null
-            ? new ProvisioningOutcome(false, mapping)
-            : provisionUnmappedUserOnUpdate(adapter);
+        if (mapping != null) return new ProvisioningOutcome(false, mapping);
+        if (!allowRecovery) throw missingMappingForReplace(adapter);
+        return provisionUnmappedUserOnUpdate(adapter);
     }
 
     /**

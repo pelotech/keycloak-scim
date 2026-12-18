@@ -110,6 +110,23 @@ class ScimClientMappingRecoveryTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
+    void ldapReimportSkipsRecoveryButUpdatesTheMappingCreatedByAnInteractiveEdit(boolean enabled) {
+        when(user.isEnabled()).thenReturn(enabled);
+        assertThatThrownBy(() -> client.replaceFromLdap(user))
+            .isInstanceOf(InconsistentScimMappingException.class);
+        server.verify(0, postRequestedFor(urlEqualTo("/Users")));
+        assertThat(mapping.get()).isNull();
+
+        client.replace(UserAdapter::new, user);
+        server.verify(1, postRequestedFor(urlEqualTo("/Users"))
+            .withRequestBody(matchingJsonPath("$.active", equalTo(Boolean.toString(enabled)))));
+        client.replaceFromLdap(user);
+        server.verify(1, putRequestedFor(urlEqualTo("/Users/remote-1")));
+        server.verify(1, postRequestedFor(urlEqualTo("/Users")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
     void recoversCurrentStateAndLaterUpdatesUseReturnedId(boolean enabled) {
         when(user.isEnabled()).thenReturn(enabled);
         String enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";

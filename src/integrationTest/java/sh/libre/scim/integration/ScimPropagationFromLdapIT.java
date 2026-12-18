@@ -2,6 +2,8 @@ package sh.libre.scim.integration;
 
 import org.junit.jupiter.api.Test;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
@@ -294,6 +296,36 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         } finally {
             reAddAlice();
         }
+    }
+
+    @Test
+    void ldapReimportsLeaveUnmappedUsersForScimRefresh() {
+        // Leave Alice imported in Keycloak without a destination mapping.
+        wireMock.stubFor(post(urlPathEqualTo("/Users"))
+            .willReturn(aResponse().withStatus(409)));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("sync-refresh", "true");
+        });
+        r.realm().users().search("alice", 0, 10);
+        awaitUserPostFor("alice");
+        wireMock.resetRequests();
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+
+        r.realm().userStorage().syncUsers(r.ldapId(), "triggerChangedUsersSync");
+        var alice = postRequestedFor(urlPathEqualTo("/Users"))
+            .withRequestBody(matchingJsonPath("$.userName", equalTo("alice")));
+        await().during(2, SECONDS).atMost(5, SECONDS).untilAsserted(() -> wireMock.verify(0, alice));
+
+        r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
+        await().during(2, SECONDS).atMost(5, SECONDS).untilAsserted(() -> wireMock.verify(0, alice));
+
+        var scimId = r.realm().components().query(null, "org.keycloak.storage.UserStorageProvider")
+            .stream().filter(c -> "scim".equals(c.getProviderId()))
+            .findFirst().orElseThrow().getId();
+        r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
+        awaitUserPostFor("alice");
     }
 
     @Test
