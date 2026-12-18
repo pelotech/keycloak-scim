@@ -23,7 +23,6 @@ import org.keycloak.storage.federated.UserFederatedStorageProvider;
 
 import sh.libre.scim.core.GroupAdapter;
 import sh.libre.scim.core.ScimDispatcher;
-import sh.libre.scim.core.UserAdapter;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 
 public class ScimLdapStorageMapper implements LDAPStorageMapper {
@@ -60,7 +59,7 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
                 var u = workerSession.users().getUserById(workerSession.getContext().getRealm(), userId);
                 if (u != null) {
                     try {
-                        client.replace(UserAdapter::new, u);
+                        client.replaceWithoutRecovery(u);
                     } catch (ScimPropagationException e) {
                         // Already async fail-open; classify the log by category
                         // instead of letting it hit the generic worker catch.

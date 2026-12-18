@@ -35,6 +35,7 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleMapperModel;
+import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.SynchronizationResult;
@@ -46,6 +47,7 @@ import io.github.resilience4j.retry.RetryRegistry;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimProvisionLock;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
@@ -359,11 +361,6 @@ public class ScimClient {
         return "deactivate".equals(ScimStorageProviderFactory.deleteMode(model)) && "User".equals(adapterType);
     }
 
-    /** Whether the sole findById row for this KC id is a retained deactivation tombstone. */
-    private static boolean isDeactivatedTombstone(List<ScimResource> rows) {
-        return !rows.isEmpty() && rows.get(0).getDeactivatedAt() != null;
-    }
-
     protected String genScimUrl(String scimEndpoint, String resourcePath) {
         return "%s/%s/%s".formatted(scimApplicationBaseUrl,
                 scimEndpoint,
@@ -428,24 +425,50 @@ public class ScimClient {
      */
     // package-private: the sync path applies the model itself
     <S extends ResourceNode> boolean createApplied(Adapter<?, S> adapter) {
+        var existing = findMappingsForCreate(adapter);
+        if (skipAmbiguousCreate(adapter, existing)) return false;
+        return provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst()).stateSent();
+    }
+
+    private List<ScimResource> findMappingsForCreate(Adapter<?, ?> adapter) {
         requireNotSkipped(adapter, "create");
-        // A mapping from a prior import or provision means there is nothing to
-        // create. Unless it's a deactivation tombstone: then the user has come
-        // back, so replace() pushes active from isEnabled() to the same remote
-        // id and clears the flag on success.
-        var existing = adapter.query("findById", adapter.getId()).getResultList();
-        if (!existing.isEmpty()) {
-            if (isDeactivatedTombstone(existing)) {
+        return adapter.query("findById", adapter.getId()).getResultList();
+    }
+
+    private boolean skipAmbiguousCreate(Adapter<?, ?> adapter, List<ScimResource> existing) {
+        if (existing.size() <= 1) return false;
+        LOGGER.warnf("Skipping SCIM create for %s %s on component %s: found %d mappings",
+            adapter.getType(), adapter.getId(), model.getId(), existing.size());
+        return true;
+    }
+
+    /** A provisioning attempt either sent the state or found a mapping to update. */
+    private record ProvisioningOutcome(boolean stateSent, ScimResource mapping) {
+        ProvisioningOutcome {
+            if (!stateSent) {
+                Objects.requireNonNull(mapping, "an unsent state requires a mapping to update");
+            }
+        }
+    }
+
+    /** The caller has ruled out duplicates. A null mapping means no row was found. */
+    private <S extends ResourceNode> ProvisioningOutcome provisionResolved(
+            Adapter<?, S> adapter, ScimResource mapping) {
+        if (mapping != null) {
+            // A live mapping needs no create. A tombstone preserves the existing
+            // create behavior: push the local active state to the same remote id.
+            if (mapping.getDeactivatedAt() != null) {
                 LOGGER.infof("Create for deactivated mapping %s: reactivating via replace", adapter.getId());
                 boolean pushed = replaceApplied(adapter);
                 if (pushed) {
                     clearBodyHash(adapter);
                 }
-                return pushed;
+                return new ProvisioningOutcome(pushed, mapping);
             }
-            return false;
+            return new ProvisioningOutcome(false, mapping);
         }
-        return handleCreateResponse(adapter, postResource(adapter));
+        handleCreateResponse(adapter, postResource(adapter));
+        return new ProvisioningOutcome(true, null);
     }
 
     // POSTs the resource to the SCIM target and returns the raw response. Shared
@@ -562,16 +585,16 @@ public class ScimClient {
 
     /**
      * Persists the SCIM mapping from a create response, but only when the POST
-     * succeeded. A rejected create (e.g. the target returns 400 for a user with
-     * no email) carries no parsed resource: {@code response.getResource()} is
-     * null, so applying it NPEs, and a mapping persisted here would be a phantom
-     * record for a resource the target never created. So a rejected create throws
-     * instead, leaving the user unmapped for a later sync to retry.
+     * succeeded and supplied a nonblank remote id. Only that id is captured:
+     * optional response fields must not overwrite the prepared local model or
+     * prevent a valid mapping from being saved. Rejected or malformed responses
+     * throw instead, leaving the resource unmapped for a later attempt.
      * Also purges any DEACTIVATED_AT tombstone with this resource's external
      * id; see {@link #purgeDeactivatedTombstones}.
      *
      * @return true if the mapping was applied and saved.
-     * @throws InvalidResponseFromScimEndpointException if the POST was rejected.
+     * @throws InvalidResponseFromScimEndpointException if the POST was rejected
+     *     or its successful response has no usable id.
      */
     // package-private for tests
     <S extends ResourceNode> boolean handleCreateResponse(Adapter<?, S> adapter, ServerResponse<S> response) {
@@ -581,8 +604,17 @@ public class ScimClient {
                 "create " + adapter.getId() + ": " + response.getResponseBody());
         }
 
+        var created = response.getResource();
+        var remoteId = created == null ? null : created.getId().orElse(null);
+        if (remoteId == null || remoteId.isBlank()) {
+            throw new InvalidResponseFromScimEndpointException(
+                response.getHttpStatus(), "create " + adapter.getId() + ": the response has no id");
+        }
+
         long t0 = System.nanoTime();
-        adapter.apply(response.getResource());
+        // The local model already supplied the body. Only the server-assigned
+        // id is needed; optional response fields must not prevent mapping it.
+        adapter.setExternalId(remoteId);
         long t1 = System.nanoTime();
         ScimClientMetrics.APPLY_RESPONSE_NANOS.add(t1 - t0);
         adapter.saveMapping();
@@ -590,7 +622,7 @@ public class ScimClient {
         ScimClientMetrics.SAVE_MAPPING_NANOS.add(t2 - t1);
         purgeDeactivatedTombstones(adapter);
         ScimClientMetrics.CREATE_COUNT.increment();
-        warnOnActiveDisagreement(adapter, response.getResource());
+        warnOnActiveDisagreement(adapter, created);
         return true;
     }
 
@@ -630,6 +662,14 @@ public class ScimClient {
         // The model is applied inside the span, so a fault there is traced and
         // handled the way it always has been.
         if (replaceBody(adapter, () -> adapter.apply(kcModel))) {
+            clearBodyHash(adapter);
+        }
+    }
+
+    /** LDAP re-imports and group removals must not provision users with missing mappings. */
+    public void replaceWithoutRecovery(UserModel user) {
+        var adapter = getAdapter(UserAdapter::new);
+        if (replaceBody(adapter, () -> adapter.apply(user), null, false)) {
             clearBodyHash(adapter);
         }
     }
@@ -688,7 +728,7 @@ public class ScimClient {
      */
     <S extends ResourceNode> boolean replaceApplied(Adapter<?, S> adapter, ScimResource knownMapping) {
         requireNotSkipped(adapter, "replace");
-        return replaceBody(adapter, () -> {}, knownMapping);
+        return replaceBody(adapter, () -> {}, knownMapping, true);
     }
 
     /**
@@ -699,7 +739,7 @@ public class ScimClient {
      */
     // package-private so the membership path and its test can reach it
     <S extends ResourceNode> boolean replaceBody(Adapter<?, S> adapter, Runnable applyModel) {
-        return replaceBody(adapter, applyModel, null);
+        return replaceBody(adapter, applyModel, null, true);
     }
 
     /**
@@ -755,7 +795,7 @@ public class ScimClient {
      * @throws ScimPropagationException if the push failed
      */
     <S extends ResourceNode> boolean replaceBody(
-            Adapter<?, S> adapter, Runnable applyModel, ScimResource knownMapping) {
+            Adapter<?, S> adapter, Runnable applyModel, ScimResource knownMapping, boolean allowRecovery) {
         try (var span = TRACING.startSpan("scim.replace", adapter.getType(), scimApplicationBaseUrl)) {
             try {
                 applyModel.run();
@@ -764,12 +804,14 @@ public class ScimClient {
                 if (adapter.skip) {
                     return false;
                 }
-                // A missing row means the resource is unmapped, so the catch
-                // below turns it into an inconsistent mapping. A caller that
-                // passes a row has already read it and found it.
-                var resource = knownMapping != null
-                    ? knownMapping
-                    : adapter.query("findById", adapter.getId()).getSingleResult();
+                var resource = knownMapping;
+                if (resource == null) {
+                    var outcome = resolveMappingForUpdate(adapter, allowRecovery);
+                    if (outcome.stateSent()) {
+                        return true;
+                    }
+                    resource = outcome.mapping();
+                }
                 adapter.apply(resource);
                 String url = genScimUrl(adapter.getSCIMEndpoint(), adapter.getExternalId());
                 var retry = registry.retry("replace");
@@ -833,11 +875,6 @@ public class ScimClient {
                 }
                 span.setHttpStatus(response.getHttpStatus());
                 return true;
-            } catch (NoResultException e) {
-                span.recordError(e);
-                LOGGER.warnf("failed to replace resource %s, scim mapping not found", adapter.getId());
-                throw new InconsistentScimMappingException(
-                    "no SCIM mapping for " + adapter.getType() + " " + adapter.getId() + " on replace", e);
             } catch (ScimPropagationException e) {
                 // Already classified (e.g. the final-failure throw above) — must
                 // not be caught + downgraded by the generic Exception handler below.
@@ -851,6 +888,90 @@ public class ScimClient {
                 return false;
             }
         }
+    }
+
+    /**
+     * Resolves an already-applied adapter to a mapping or a completed push.
+     * Called when the caller has no known mapping. Looks it up and, if absent,
+     * attempts provisioning only when the user recovery policy allows it.
+     * A mapping found by provisioning's recheck is returned directly, without
+     * another lookup. The caller must update it unless the state was already sent.
+     *
+     * @return an outcome indicating state already sent, or the mapping to update
+     * @throws ScimPropagationException if lookup or provisioning fails, or a
+     *     missing mapping cannot be recovered under this destination's policy
+     */
+    private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
+            Adapter<?, S> adapter, boolean allowRecovery) {
+        boolean recoveryEligible = allowRecovery && "User".equals(adapter.getType())
+            && model.get("user-provision-on-update", false);
+        var mapping = findMappingForReplace(adapter, recoveryEligible);
+        if (mapping != null) return new ProvisioningOutcome(false, mapping);
+        if (!recoveryEligible) throw missingMappingForReplace(adapter);
+        return provisionUnmappedUserOnUpdate(adapter);
+    }
+
+    /**
+     * Provisions an eligible user and returns either state already sent or the
+     * mapping found by provisioning's recheck. Failures remain classified errors.
+     */
+    private <S extends ResourceNode> ProvisioningOutcome provisionUnmappedUserOnUpdate(Adapter<?, S> adapter) {
+        LOGGER.infof("SCIM mapping recovery started: realm=%s component=%s user=%s",
+            getRealmId(), model.getId(), adapter.getId());
+        try {
+            // Recheck in case another worker established the mapping after the first lookup.
+            var existing = findMappingsForCreate(adapter);
+            if (existing.size() > 1) {
+                throw new InconsistentScimMappingException(
+                    "ambiguous SCIM mapping for User " + adapter.getId() + " during recovery");
+            }
+            var outcome = provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst());
+            if (outcome.stateSent()) {
+                LOGGER.infof("SCIM mapping recovery provisioned: realm=%s component=%s user=%s",
+                    getRealmId(), model.getId(), adapter.getId());
+            }
+            return outcome;
+        } catch (RuntimeException e) {
+            LOGGER.warnf("SCIM mapping recovery failed: realm=%s component=%s user=%s category=%s",
+                getRealmId(), model.getId(), adapter.getId(), e.getClass().getSimpleName());
+            throw classifyMappingFailure("failed to establish SCIM mapping for User " + adapter.getId(), e);
+        }
+    }
+
+    private InconsistentScimMappingException missingMappingForReplace(Adapter<?, ?> adapter) {
+        return new InconsistentScimMappingException(
+            "no SCIM mapping for " + adapter.getType() + " " + adapter.getId() + " on replace",
+            new NoResultException("mapping absent after provisioning check"));
+    }
+
+    /**
+     * Looks up the adapter's mapping, scoped to its realm, destination, and
+     * resource type. Only an absent row returns null; an ambiguous result or
+     * other lookup failure is raised so it cannot trigger accidental provisioning.
+     * This method does not attempt recovery or send a SCIM request.
+     *
+     * @return the existing mapping, or null when no row exists
+     * @throws ScimPropagationException for a failed lookup during eligible recovery
+     */
+    private ScimResource findMappingForReplace(Adapter<?, ?> adapter, boolean recoveryEligible) {
+        try {
+            return adapter.query("findById", adapter.getId()).getSingleResult();
+        } catch (NoResultException e) {
+            return null;
+        } catch (RuntimeException e) {
+            // Outside recovery, preserve replaceBody's log-and-return-false behavior.
+            // Only NoResultException above can lead to a provisioning attempt.
+            if (!recoveryEligible) throw e;
+            throw classifyMappingFailure("cannot read SCIM mapping for User " + adapter.getId(), e);
+        }
+    }
+
+    private static ScimPropagationException classifyMappingFailure(String message, RuntimeException cause) {
+        if (cause instanceof ScimPropagationException classified) return classified;
+        if (TransientScimMappingException.isTransientDatabaseFailure(cause)) {
+            return new TransientScimMappingException(message, cause);
+        }
+        return new InconsistentScimMappingException(message, cause);
     }
 
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void delete(
@@ -1566,9 +1687,13 @@ public class ScimClient {
             var adapter = new UserAdapter(session, model.getId());
             adapter.apply(user);
             if (adapter.skip) { skipped++; continue; }
-            var existing = adapter.query("findById", adapter.getId()).getResultList();
+            var existing = findMappingsForCreate(adapter);
+            if (skipAmbiguousCreate(adapter, existing)) {
+                skipped++;
+                continue;
+            }
             if (!existing.isEmpty()) {
-                if (isDeactivatedTombstone(existing)) {
+                if (existing.getFirst().getDeactivatedAt() != null) {
                     // Today's callers only feed the bulk lane freshly created
                     // users (new KC ids, no mapping), so this shouldn't be
                     // reachable from real LDAP flows. If a flagged mapping does

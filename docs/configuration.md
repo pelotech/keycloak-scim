@@ -53,11 +53,18 @@ scim*. You can also add it through the admin REST API: send
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `propagation-user` | bool | `true` | When false, user create, update, and delete events do not trigger SCIM calls. Use this for groups-only deployments, or to pause user propagation during maintenance. |
+| `user-provision-on-update` | bool | `false` | Allow eligible interactive updates with no local mapping to attempt `POST /Users`, including disabled users with `active: false`. Off or absent, a missing mapping raises `InconsistentScimMappingException`. Check for existing remote accounts before enabling. See [recovery scenarios](missing-user-mappings.md#which-operations-can-provision-a-user). |
 | `propagation-group` | bool | `true` | The same toggle, for group create, update, and delete events, and for group-membership changes. |
 | `bulk-enabled` | bool | `false` | When true, the plugin combines federation-sync user **create** operations into SCIM `/Bulk` requests, instead of sending one `POST /Users` per user. The SCIM server must support `/Bulk`. Set `scim.dispatch.bulkBatchSize` to at most the server's advertised `maxOperations`. Only the LDAP-import create path is batched. Replace, delete, and membership operations still go one at a time. Bulk mode helps most against a slow or high-latency SCIM server. Against a fast local server it can be slightly slower than sending one request at a time (see `docs/performance.md`). This is why the default is off. |
 
-Both toggles apply to every path: admin REST events, LDAP-federation
-imports (when the `scim-ldap-sync` mapper is attached), and sync.
+`propagation-user` and `propagation-group` apply independently per
+destination to admin events, LDAP imports and SCIM sync. The recovery
+setting requires user propagation. It does not enable recovery during LDAP
+re-imports or change which users SCIM refresh provisions.
+
+Even with recovery off, review the [upgrade impact](missing-user-mappings.md#upgrade-impact-even-with-recovery-off)
+for create response IDs, duplicate mappings, membership ordering and
+admin rollback enforcement.
 
 ### Replication filtering
 
@@ -136,16 +143,25 @@ an interactive event roll the Keycloak transaction back instead.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `rollback-strategy` | enum | `never` | What to do when a SCIM call fails on an interactive console or account event. `never` (default): log the failure and keep the Keycloak change. `always`: roll back the Keycloak operation on any SCIM failure. `critical-only`: roll back only on transient failures (server unreachable, 5xx, 429). The plugin logs permanent failures (4xx, bad mapping, malformed data) and keeps the change. Options: `never`, `always`, `critical-only`. |
+| `rollback-strategy` | enum | `never` | For classified failures on interactive events, `never` logs the failure without requesting rollback. `always` requests rollback for every classified failure. `critical-only` requests rollback for transient failures such as transport errors, HTTP 429 or 5xx and recognized temporary database errors during recovery. See the [rollback table](missing-user-mappings.md#interactive-rollback). |
 
-This setting applies only to the synchronous, pre-commit event path:
-console, admin-REST, and account-console user create, update, and delete,
-handled by the `scim` event listener. It runs on the same transaction as
-the Keycloak operation, so marking that transaction rollback-only undoes
-the change. It does not apply to LDAP-federation imports, which propagate
-after the import commits and leave nothing to roll back. It also does not
-apply to batch sync, governed by `sync-on-error` below. Both of these stay
-fail-open regardless of this setting.
+A missing mapping on a user update with recovery disabled is a classified
+failure. Duplicate rows and database lookup faults outside eligible recovery
+are logged without a plugin rollback request. The database can still require
+rollback. See [mapping lookup outcomes](missing-user-mappings.md#mapping-integrity-and-lookup-failures).
+
+This setting applies to synchronous, pre-commit events handled by the
+`scim` listener, including admin user updates, membership changes and
+account edits. The listener runs in the Keycloak operation's transaction.
+When policy requires rollback, the plugin marks
+that transaction rollback-only and registers a prepare-phase veto. The veto
+also prevents endpoints that explicitly call commit from persisting the
+change. This fixes an earlier gap where the rollback-only flag alone
+could leave an admin edit committed despite the configured policy.
+
+LDAP import workers send SCIM requests after the import commits, so
+`rollback-strategy` cannot undo that import. Batch sync follows
+`sync-on-error` below.
 
 Keycloak rejects a component that sets `rollback-strategy` to anything
 other than `never` together with `bulk-enabled=true`, at save time. Bulk
@@ -163,8 +179,11 @@ Know these three things before you enable it:
   transaction. This leaves an orphan: a SCIM resource with no Keycloak
   mapping, that nothing cleans up. Point `rollback-strategy` at a
   single-server deployment only.
-- **Admin REST still returns 201.** Keycloak builds the `201 Created`
-  response before commit. So a rolled-back admin user-create still returns
+- **Admin REST responses depend on the endpoint.** Admin user updates
+  explicitly commit before returning. If SCIM policy vetoes that commit,
+  Keycloak returns HTTP 400 and the profile edit is rolled back. User-create
+  responses have a different lifecycle: Keycloak builds the `201 Created`
+  response before commit. A rolled-back admin user-create can still return
   201 with a `Location` header, even though the user does not persist.
   Check whether the user exists. Do not trust the status code alone.
   Account and self-service flows do surface an error. The 201 issue is
@@ -193,7 +212,7 @@ The LDAP component controls that.
 | --- | --- | --- | --- |
 | `sync-import` | bool | `false` | When true, the plugin fetches users and groups from the SCIM server during sync and acts on each one, per `sync-import-action`. |
 | `sync-import-action` | enum | `CREATE_LOCAL` | What to do when a remote SCIM user or group has no local Keycloak counterpart. Options: `NOTHING` (log only), `CREATE_LOCAL` (add to Keycloak), `DELETE_REMOTE` (remove from SCIM). Choose `DELETE_REMOTE` only for one-way deployments where Keycloak is the source of truth. |
-| `sync-refresh` | bool | `false` | When true, the plugin pushes local users and groups out to the SCIM server during sync, covering anything the event listener missed. Combine with `sync-import=false` for a pure outbound sync. |
+| `sync-refresh` | bool | `false` | Push eligible local users and groups to the SCIM server. This can create unmapped enabled users regardless of `user-provision-on-update`. With `group-patchOp=true`, group refresh omits membership. Combine with `sync-import=false` for outbound-only sync. |
 | `sync-on-error` | enum | `auto` | How the plugin handles a per-record failure in the sync loop. `auto` (default): the plugin skips the record and continues on a bad mapping, malformed data, a non-throttling 4xx response, or a 429 throttling response. It stops the run on an unreachable server or a 5xx response, since every remaining record would fail the same way. `continue`: always skip the failed record and keep going. `stop`: abort on the first failure of any kind. Options: `auto`, `continue`, `stop`. Against a SCIM server that throttles persistently, `auto` retries and skips one record after another, instead of aborting early. This can make a sync take much longer to finish, instead of failing fast. |
 | `sync-page-size` | int (string) | `50` | Number of users the plugin reads and pushes per `sync-refresh` transaction. This also sets how many throttled users in a row stop the run. Must be a whole number greater than zero. |
 | `sync-page-max-seconds` | int (string) | `45` | Wall-clock limit for one `sync-refresh` page, checked between users. If a page runs past this limit, the plugin commits the work it already did, and the next page continues. Must be a whole number greater than zero. |
@@ -223,7 +242,7 @@ bad value.
   kind is a role change that a node did not send before it stopped. The
   other kind is a change that makes no admin event. See
   [SCIM roles](#scim-roles).
-- A periodic or manual sync sends every user. It also undoes changes that
+- A periodic or manual refresh sends each eligible user. It can undo changes that
   someone made directly on the SCIM server. It stores the hash of the
   body for each user that it replaces.
 - A role refresh holds the lease of the component while it runs. If it
@@ -348,7 +367,7 @@ PATCH by default.
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
 | `user-patchOp` | bool | `false` | When true, user updates use PATCH instead of PUT. The PATCH replaces the same attributes that the PUT sends: `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension mappings. An attribute with no value is left out. `roles` is not sent, so a component that sends [SCIM roles](#scim-roles) must keep this `false`. |
-| `group-patchOp` | bool | `true` | When true (default), group updates use PATCH, and each membership change is one PATCH that adds or removes one member. When false, group updates and membership changes PUT the whole group, and the plugin falls back to PATCH automatically on a 405 Method Not Allowed response from PUT. With `false`, the plugin does not send group membership from a federated (LDAP) provider. See [`ldap-federation-support.md`](ldap-federation-support.md). |
+| `group-patchOp` | bool | `true` | When true (default), group updates use PATCH, and a membership change uses a single-member PATCH when both mappings exist. When false, group updates and membership changes PUT the whole group, and the plugin falls back to PATCH automatically on a 405 Method Not Allowed response from PUT. With `false`, the plugin does not send group membership from a federated (LDAP) provider. See [`ldap-federation-support.md`](ldap-federation-support.md). |
 
 ### User identity mapping
 
@@ -370,10 +389,9 @@ SCIM component in the realm.
   parent group, and roles inside composite roles. Realm roles and client
   roles both count. A role name appears once, even if two roles have the
   same name.
-- The plugin sends `roles` only in a PUT. A PUT replaces the whole user,
-  so a role that is removed in Keycloak is also removed on the server.
-  With `user-patchOp=true`, the plugin does not send `roles`. Keep
-  `user-patchOp=false` for a component that sends SCIM roles.
+- User creation, including recovery, sends `roles` in the POST. Subsequent
+  PUTs replace the entire user, including roles. User PATCH omits `roles`.
+  Keep `user-patchOp=false` to propagate changes to roles after creation.
 
 These changes send the user at once:
 
@@ -381,6 +399,12 @@ These changes send the user at once:
 - The user is added to or removed from a group that gives a marked role.
   The group can give the role directly, through a parent group, or
   through a composite role.
+
+On a role-bearing group addition, the user update runs before the membership
+write so that the group can use a newly provisioned ID. On removal the
+group write runs first and the user update cannot recover a missing mapping.
+A plain group addition never triggers user provisioning. See
+[group membership scenarios](missing-user-mappings.md#group-membership).
 
 These changes can affect many users. They do not send users in the admin
 request. They request a **role refresh** instead:
@@ -402,10 +426,10 @@ A role refresh works as follows:
   joins it. So many changes in a short time make one refresh.
 - It runs for each SCIM component with `enabled=true` and
   `propagation-user=true`. It runs even if `sync-refresh` is `false`.
-- It reads every mapped user of the component. It sends only the users
-  whose SCIM body changed since the last refresh. The plugin stores a
-  hash of the last body on the mapping of each user. It never creates a
-  user.
+- It skips unmapped users. It sends mapped users whose SCIM body changed
+  since the last refresh. The plugin stores a hash of the last body on the
+  mapping of each user. A mapped update can still recreate a remote
+  resource after HTTP 404.
 - An event that sends a user marks that user for the next role refresh.
   The next refresh sends that user again.
 - One thread on each node runs the refreshes for all components. The
@@ -876,6 +900,10 @@ has no settings of its own.** Its presence is the configuration: when
 attached, LDAP-imported users propagate to every SCIM provider
 component in the realm that has `propagation-user=true`.
 
+The mapper can provision users on first import. It never recovers missing
+mappings on re-import, including manual full sync. To provision existing
+users in bulk, see [LDAP imports and SCIM refresh](missing-user-mappings.md#ldap-imports-and-scim-refresh).
+
 This mapper also stamps the `ldap-federation-last-seen` attribute on
 every imported user. The reconciler uses this attribute.
 
@@ -892,7 +920,8 @@ including `scim` in `eventsListeners`.
 **It has no settings of its own.** When enabled, the listener catches
 admin-REST and self-service user, group, and membership events, and
 sends them to every configured SCIM provider component. It also catches
-role, role mapping, and client events. These events request a
+role, role mapping, and client events. Direct user role changes trigger
+an immediate update. Changes affecting many users can request a
 [role refresh](#scim-roles).
 
 User propagation does not depend on email verification. A user create

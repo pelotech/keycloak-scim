@@ -29,7 +29,7 @@ changed, who it affects, and how to keep the 1.8.0 behavior.
 ## After you upgrade
 
 1. Start one manual sync of each SCIM provider component, with
-   `sync-refresh=true`. This sends every user once with the new
+   `sync-refresh=true`. This sends eligible enabled users with the new
    [effective SCIM roles](#scim-roles-include-composites-and-parent-groups).
    Until a sync or a role change sends a user, the SCIM server keeps the
    roles that 1.8.0 sent for that user.
@@ -39,6 +39,23 @@ changed, who it affects, and how to keep the 1.8.0 behavior.
    [Sync behavior](configuration.md#sync-behavior).
 
 ## Changes in behavior
+
+### Missing user mappings and admin rollback
+
+`user-provision-on-update` defaults to off per destination. No mapping
+migration is required. Before enabling recovery, check whether unmapped
+users already exist remotely. The plugin will not adopt accounts by email
+or username. An eligible edit can create a disabled account. LDAP re-imports
+never use this setting. SCIM refresh can create eligible enabled users
+even when it is off.
+
+**Check these changes even if you leave recovery off.** Test an admin
+update against your rollback policy. Keycloak can now return HTTP 400
+where an explicit commit previously bypassed rollback. Verify that create
+responses include a nonblank ID. Ordinary creates skip duplicate mappings,
+including ambiguous deactivations. When a group addition requires a user
+update, expect the user write before the membership write. See the
+[scenario and rollback tables](missing-user-mappings.md#which-operations-can-provision-a-user).
 
 ### Keycloak version
 
@@ -92,7 +109,8 @@ PATCH for groups:
 - A group update (a rename or a `sync-refresh`) sends a PATCH that
   replaces `displayName` and `externalId`. It does not send the member
   list.
-- Each membership change sends one PATCH. An addition uses `op: add` on
+- With both mappings present, each membership change sends one PATCH.
+  An addition uses `op: add` on
   `members` with one member. A removal uses `op: remove` on the path
   `members[value eq "<id>"]`.
 - Group membership from a federated (LDAP) provider is now sent. In
@@ -199,7 +217,7 @@ plugin sends.
   `userName`, `displayName`, `name.givenName`, `name.familyName`,
   `emails`, `active`, and the extension mappings. In 1.8.0, it did not
   send `externalId`, `name`, or `emails`. An attribute with no value is
-  left out. `roles` is still sent only in a PUT. See
+  left out. User POST and PUT include `roles`. User PATCH omits them. See
   [SCIM roles](configuration.md#scim-roles).
 - **User PATCH takes `userName` from `username-source`.** In 1.8.0, a
   PATCH always used the Keycloak username, even with

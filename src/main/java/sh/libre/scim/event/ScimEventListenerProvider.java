@@ -139,17 +139,21 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             var groupId = matcher.group(2);
             LOGGER.infof("%s %s from %s", event.getOperationType(), userId, groupId);
             boolean isAdd = event.getOperationType() == OperationType.CREATE;
-            dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                    client -> client.patchGroupMembership(GroupAdapter::new, groupId, userId, isAdd));
-            // The user's SCIM resource has no groups field, so membership only
-            // affects it via roles — and roles are pushed only for scim-marked
-            // roles. So a membership change needs a user replace only when the
-            // group confers one; otherwise the replace re-sends an identical
-            // resource. If the group can't be resolved, replace to be safe.
+            // Only effective SCIM roles change the user payload. Keep the existing
+            // conservative user update when the group cannot be resolved.
             var group = getGroup(groupId);
-            if (group == null || groupConfersScimRole(group)) {
+            boolean updateUser = group == null || groupConfersScimRole(group);
+            if (isAdd && updateUser) {
+                // Both the membership PATCH and a full group PUT need the remote
+                // user id that an opted-in destination may establish here.
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
+            }
+            dispatcher.run(ScimDispatcher.SCOPE_GROUP,
+                    client -> client.patchGroupMembership(GroupAdapter::new, groupId, userId, isAdd));
+            if (!isAdd && updateUser) {
+                var user = getUser(userId);
+                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replaceWithoutRecovery(user));
             }
         }
         if (type == ResourceType.REALM_ROLE_MAPPING

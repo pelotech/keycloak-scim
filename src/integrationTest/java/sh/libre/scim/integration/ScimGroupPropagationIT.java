@@ -1,6 +1,13 @@
 package sh.libre.scim.integration;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.containing;
 import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor;
@@ -108,9 +115,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         String groupId = createGroup(r.realm(), "admins");
         awaitGroupPostFor("admins");
 
-        // Adding alice to admins fires GROUP_MEMBERSHIP/CREATE, which
-        // ScimEventListenerProvider expands into BOTH a group replace
-        // (PUT with the current member list) and a user replace.
+        // This plain group needs only a PUT with the current member list.
         r.realm().users().get(userId).joinGroup(groupId);
 
         await().atMost(20, SECONDS).untilAsserted(() -> {
@@ -168,13 +173,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         String groupId = createGroup(r.realm(), "role-group");
         awaitGroupPostFor("role-group");
 
-        // Mark a realm role scim=true and map it to the group.
-        var role = new org.keycloak.representations.idm.RoleRepresentation();
-        role.setName("scim-marked");
-        role.setAttributes(java.util.Map.of("scim", java.util.List.of("true")));
-        r.realm().roles().create(role);
-        var roleRep = r.realm().roles().get("scim-marked").toRepresentation();
-        r.realm().groups().group(groupId).roles().realmLevel().add(java.util.List.of(roleRep));
+        grantScimRole(r, groupId);
 
         int userPutsBefore = wireMock.countRequestsMatching(
             putRequestedFor(urlPathMatching("/Users/.*")).build()).getCount();
@@ -185,6 +184,120 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
             wireMock.countRequestsMatching(putRequestedFor(urlPathMatching("/Users/.*")).build())
                 .getCount() > userPutsBefore,
             "group confers a scim-marked role, so a user replace should fire"));
+    }
+
+    private void grantScimRole(TestRealm r, String groupId) {
+        // Mark a realm role scim=true and map it to the group.
+        var role = new org.keycloak.representations.idm.RoleRepresentation();
+        role.setName("scim-marked");
+        role.setAttributes(java.util.Map.of("scim", java.util.List.of("true")));
+        r.realm().roles().create(role);
+        var roleRep = r.realm().roles().get("scim-marked").toRepresentation();
+        r.realm().groups().group(groupId).roles().realmLevel().add(java.util.List.of(roleRep));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void membershipAddUsesRecoveredUserIdInGroupWrite(boolean patch) {
+        stubScimUserCreateOk("recovered-member");
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        stubScimGroupUpdateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("propagation-group", "true");
+            cfg.putSingle("group-patchOp", Boolean.toString(patch));
+            cfg.putSingle("user-provision-on-update", "true");
+        });
+        // Create the user before enabling the listener so only the group is mapped.
+        var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
+        enableScimEventListener(r.realm());
+        var groupId = createGroup(r.realm(), "role-group");
+        grantScimRole(r, groupId);
+        var user = r.realm().users().get(id);
+
+        user.joinGroup(groupId);
+
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users"))
+            .withRequestBody(containing("scim-marked")));
+        var groupPath = urlPathMatching("/Groups/.*");
+        if (patch) {
+            wireMock.verify(1, patchRequestedFor(groupPath)
+                .withRequestBody(containing("\"op\":\"add\""))
+                .withRequestBody(containing("recovered-member")));
+        } else {
+            wireMock.verify(1, putRequestedFor(groupPath)
+                .withRequestBody(matchingJsonPath("$.members[0].value", equalTo("recovered-member"))));
+        }
+
+        wireMock.resetRequests();
+        user.leaveGroup(groupId);
+        wireMock.verify(1, putRequestedFor(urlPathEqualTo("/Users/recovered-member")));
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/Users")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"plain", "disabled", "user-propagation-off", "conflict"})
+    void unmappedMembershipCannotSendAnInvalidPatchOrRecoverOnRemoval(String scenario) {
+        stubScimGroupCreateOk();
+        wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(409)));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("propagation-group", "true");
+            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("propagation-user", Boolean.toString(!scenario.equals("user-propagation-off")));
+            cfg.putSingle("user-provision-on-update", Boolean.toString(!scenario.equals("disabled")));
+        });
+        var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
+        enableScimEventListener(r.realm());
+        var groupId = createGroup(r.realm(), "membership");
+        if (!scenario.equals("plain")) grantScimRole(r, groupId);
+        var user = r.realm().users().get(id);
+
+        user.joinGroup(groupId);
+        wireMock.verify(scenario.equals("conflict") ? 1 : 0, postRequestedFor(urlPathEqualTo("/Users")));
+        wireMock.verify(0, patchRequestedFor(urlPathMatching("/Groups/.*")));
+
+        wireMock.resetRequests();
+        user.leaveGroup(groupId);
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/Users")));
+        wireMock.verify(0, patchRequestedFor(urlPathMatching("/Groups/.*")));
+    }
+
+    @Test
+    void recoveryCannotSupplyAnotherDestinationsMissingMemberId() {
+        stubScimGroupCreateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("propagation-group", "true");
+            cfg.putSingle("propagation-user", "false");
+            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("user-provision-on-update", "true");
+        });
+        var second = scimComponent(r.realm());
+        second.setId(null);
+        second.setName("users-only");
+        second.getConfig().putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port() + "/second");
+        second.getConfig().putSingle("propagation-user", "true");
+        second.getConfig().putSingle("propagation-group", "false");
+        try (var response = r.realm().components().add(second)) {
+            assertEquals(201, response.getStatus());
+        }
+        wireMock.stubFor(post(urlPathEqualTo("/second/Users")).willReturn(aResponse().withStatus(201)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas":["urn:ietf:params:scim:schemas:core:2.0:User"],"id":"second-id"}
+                """)));
+        var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
+        enableScimEventListener(r.realm());
+        var groupId = createGroup(r.realm(), "role-group");
+        grantScimRole(r, groupId);
+
+        r.realm().users().get(id).joinGroup(groupId);
+
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Groups")));
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/second/Groups")));
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo("/Users")));
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/second/Users")));
+        wireMock.verify(0, patchRequestedFor(urlPathMatching(".*/Groups/.*")));
     }
 
     private TestRealm setupRealmWithGroupPatchOp() {

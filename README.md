@@ -23,6 +23,12 @@ What's added relative to upstream:
   gap in upstream Keycloak (issue
   [#35235](https://github.com/keycloak/keycloak/issues/35235)). Users
   deleted from LDAP no longer linger on the SCIM server.
+- **Optional missing user mapping recovery.** Each destination can enable
+  `user-provision-on-update` for eligible interactive updates, including
+  edits to disabled users. It defaults to off. LDAP re-imports never
+  trigger recovery. For bulk provisioning use SCIM provider refresh.
+  See [what triggers recovery](docs/missing-user-mappings.md) and
+  [upgrade impact even with recovery off](docs/missing-user-mappings.md#upgrade-impact-even-with-recovery-off).
 - **Performance work for 10k+ user deployments.** Async dispatch on a
   worker pool raises full-sync throughput from about 22 users per
   second to about 245. Reconciler deletion rises from about 22 to
