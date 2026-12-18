@@ -1062,6 +1062,17 @@ public class ScimClient {
         }
 
         var adapter = getAdapter(factory);
+        // The PATCH below is built from the stored mapping, so check the group's
+        // exclusions (scim-skip, group-filter, group-subgroup-of) here. An
+        // excluded group has nothing to send and nothing to retry.
+        var group = session.groups().getGroupById(session.getContext().getRealm(), groupId);
+        if (group != null) {
+            adapter.applyForProvisioning(group);
+            if (Boolean.TRUE.equals(adapter.skip)) {
+                LOGGER.debugf("Skipping membership patch: group %s is excluded from propagation", groupId);
+                return true;
+            }
+        }
         try (var span = TRACING.startSpan(
                 isAdd ? "scim.group.member.add" : "scim.group.member.remove",
                 "Group", scimApplicationBaseUrl)) {
@@ -1123,7 +1134,8 @@ public class ScimClient {
      * path.
      *
      * <p>Returns whether the membership is now propagated: {@code true} when the
-     * member-add applied (or the group already had it), {@code false} when it
+     * member-add applied (or the group already had it), or the group is excluded
+     * from propagation (nothing to send, nothing to retry), {@code false} when it
      * could not be propagated this import — the local group is missing, or the
      * add hit the lazy-import lag (the user's SCIM mapping isn't committed yet).
      * The caller uses this to track the propagated-group set and to retry a

@@ -6,6 +6,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
+import org.keycloak.models.GroupModel;
+import org.keycloak.models.GroupProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 
@@ -32,9 +34,12 @@ class ScimStorageProviderFactoryValidationTest {
         return model;
     }
 
-    private void validate(ComponentModel model) {
+    private void validate(ComponentModel model, GroupModel... groups) {
         var session = mock(KeycloakSession.class);
         var realm = mock(RealmModel.class);
+        var groupProvider = mock(GroupProvider.class);
+        when(session.groups()).thenReturn(groupProvider);
+        when(groupProvider.getGroupsStream(realm)).thenAnswer(invocation -> Stream.of(groups));
         when(realm.getComponentsStream()).thenReturn(Stream.empty());
         new ScimStorageProviderFactory().validateConfiguration(session, realm, model);
     }
@@ -287,5 +292,227 @@ class ScimStorageProviderFactoryValidationTest {
             .filter(p -> ScimStorageProviderFactory.DELETE_MODE.equals(p.getName()))
             .findFirst().orElseThrow();
         assertThat(property.getDefaultValue()).isEqualTo("deactivate");
+    }
+
+    // --- group-filter validation ---
+
+    private GroupModel groupNamed(String name) {
+        var group = mock(GroupModel.class);
+        when(group.getName()).thenReturn(name);
+        return group;
+    }
+
+    private ComponentModel modelWithGroupFilter(String pattern) {
+        var model = modelWith(List.of());
+        if (pattern != null) {
+            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, pattern);
+        }
+        return model;
+    }
+
+    @Test
+    void groupFilterAbsent_passes() {
+        assertThatCode(() -> validate(modelWithGroupFilter(null)))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   "})
+    void groupFilterBlankOrWhitespace_passes(String blank) {
+        assertThatCode(() -> validate(modelWithGroupFilter(blank)))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void groupFilterValidRegex_passes() {
+        assertThatCode(() -> validate(modelWithGroupFilter("engineering.*"),
+            groupNamed("finance"), groupNamed("engineering-leads")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void groupFilterValidAlternation_passes() {
+        assertThatCode(() -> validate(modelWithGroupFilter("^(eng|ops).*"), groupNamed("ops-leads")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void groupFilterExactName_passes() {
+        assertThatCode(() -> validate(modelWithGroupFilter("engineering"), groupNamed("engineering")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void groupFilterSurroundingWhitespace_isTrimmed() {
+        assertThatCode(() -> validate(modelWithGroupFilter("  engineering  "), groupNamed("engineering")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void groupFilterMatchingNestedGroup_passes() {
+        var parent = groupNamed("departments");
+        var child = groupNamed("engineering");
+        when(child.getParent()).thenReturn(parent);
+
+        assertThatCode(() -> validate(modelWithGroupFilter("engineering"), parent, child))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"engineering", "engineering.*", "Engineering"})
+    void groupFilterNoMatchingGroup_throwsComponentValidationException(String pattern) {
+        assertThatThrownBy(() -> validate(modelWithGroupFilter(pattern), groupNamed("uk-engineering")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER)
+            .hasMessageContaining("does not match any existing group in this realm");
+    }
+
+    @Test
+    void groupFilterEmptyRealm_throwsComponentValidationException() {
+        assertThatThrownBy(() -> validate(modelWithGroupFilter("engineering.*")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("Create or import a matching group first");
+    }
+
+    @Test
+    void groupFilterInvalidRegex_throwsComponentValidationException() {
+        assertThatThrownBy(() -> validate(modelWithGroupFilter("[unclosed")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER);
+    }
+
+    @Test
+    void groupFilterInvalidRegex_messageContainsPatternSyntaxDetail() {
+        assertThatThrownBy(() -> validate(modelWithGroupFilter("(*invalid)")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("valid Java regular expression");
+    }
+
+    // --- group-subgroup-of validation ---
+
+    private ComponentModel modelWithSubgroupOf(String name) {
+        var model = modelWith(List.of());
+        if (name != null) {
+            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, name);
+        }
+        return model;
+    }
+
+    @Test
+    void subgroupOfAbsent_passes() {
+        assertThatCode(() -> validate(modelWithSubgroupOf(null)))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "   "})
+    void subgroupOfBlankOrWhitespace_passes(String blank) {
+        assertThatCode(() -> validate(modelWithSubgroupOf(blank)))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"engineering", "  engineering  "})
+    void subgroupOfExactName_passes(String name) {
+        assertThatCode(() -> validate(modelWithSubgroupOf(name), groupNamed("engineering")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void subgroupOfMatchingNestedGroup_passes() {
+        var parent = groupNamed("departments");
+        var child = groupNamed("engineering");
+        when(child.getParent()).thenReturn(parent);
+
+        assertThatCode(() -> validate(modelWithSubgroupOf("engineering"), parent, child))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"missing", "Engineering", "eng", "engineering.*"})
+    void subgroupOfNoExactMatch_throwsComponentValidationException(String name) {
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf(name), groupNamed("engineering")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining("does not match any existing group in this realm");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/customers/customer1", "  /customers/customer1  ", "/customers"})
+    void subgroupOfExactPath_passes(String path) {
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatCode(() -> validate(modelWithSubgroupOf(path), parent, container))
+            .doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/other/customer1", "/customer1", "/customers/customer", "/customers/customer10",
+        "/Customers/customer1", "/customers/customer1/", "/"})
+    void subgroupOfNonmatchingPath_throwsComponentValidationException(String path) {
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf(path), parent, container))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+    }
+
+    @Test
+    void subgroupOfPath_doesNotMatchNestedSuffix() {
+        var root = groupNamed("other");
+        var parent = groupNamed("customers");
+        var container = groupNamed("customer1");
+        when(parent.getParent()).thenReturn(root);
+        when(container.getParent()).thenReturn(parent);
+
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf("/customers/customer1"), root, parent, container))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+    }
+
+    @Test
+    void subgroupOfRegexCharacters_areLiteral() {
+        assertThatCode(() -> validate(modelWithSubgroupOf("[engineering]"), groupNamed("[engineering]")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void subgroupOfEmptyRealm_throwsComponentValidationException() {
+        assertThatThrownBy(() -> validate(modelWithSubgroupOf("engineering")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining("Create or import a matching group first");
+    }
+
+    @Test
+    void bothGroupFiltersMatching_passes() {
+        var model = modelWithSubgroupOf("departments");
+        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+
+        assertThatCode(() -> validate(model, groupNamed("departments"), groupNamed("engineering")))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void matchingGroupFilterDoesNotBypassMissingSubgroupOf() {
+        var model = modelWithSubgroupOf("departments");
+        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+
+        assertThatThrownBy(() -> validate(model, groupNamed("engineering")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+    }
+
+    @Test
+    void groupFilterPropertyIsRegistered() {
+        var property = new ScimStorageProviderFactory().getConfigProperties().stream()
+            .filter(p -> ScimStorageProviderFactory.GROUP_FILTER.equals(p.getName()))
+            .findFirst();
+        assertThat(property).isPresent();
+        assertThat(property.get().getType()).isEqualTo(org.keycloak.provider.ProviderConfigProperty.STRING_TYPE);
     }
 }

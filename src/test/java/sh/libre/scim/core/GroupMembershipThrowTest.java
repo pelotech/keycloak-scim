@@ -51,6 +51,8 @@ class GroupMembershipThrowTest {
         var realm = mock(RealmModel.class);
         when(session.getContext()).thenReturn(context);
         when(context.getRealm()).thenReturn(realm);
+        // No local group: the delta path skips the filter check.
+        when(session.groups()).thenReturn(mock(GroupProvider.class));
         return session;
     }
 
