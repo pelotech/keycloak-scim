@@ -59,7 +59,7 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
                 var u = workerSession.users().getUserById(workerSession.getContext().getRealm(), userId);
                 if (u != null) {
                     try {
-                        client.replaceFromLdap(u);
+                        client.replaceWithoutRecovery(u);
                     } catch (ScimPropagationException e) {
                         // Already async fail-open; classify the log by category
                         // instead of letting it hit the generic worker catch.

@@ -86,7 +86,7 @@ class ScimLdapStorageMapperTest {
 
         var client = mock(ScimClient.class);
         ((BiConsumer<ScimClient, KeycloakSession>) captor.getValue()).accept(client, workerSession);
-        verify(client).replaceFromLdap(user);
+        verify(client).replaceWithoutRecovery(user);
     }
 
     @Test

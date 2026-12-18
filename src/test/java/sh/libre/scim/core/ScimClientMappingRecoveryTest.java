@@ -123,7 +123,7 @@ class ScimClientMappingRecoveryTest {
     @ValueSource(booleans = {true, false})
     void ldapReimportSkipsRecoveryButUpdatesTheMappingCreatedByAnInteractiveEdit(boolean enabled) {
         when(user.isEnabled()).thenReturn(enabled);
-        assertThatThrownBy(() -> client.replaceFromLdap(user))
+        assertThatThrownBy(() -> client.replaceWithoutRecovery(user))
             .isInstanceOf(InconsistentScimMappingException.class);
         server.verify(0, postRequestedFor(urlEqualTo("/Users")));
         assertThat(mapping.get()).isNull();
@@ -131,7 +131,7 @@ class ScimClientMappingRecoveryTest {
         client.replace(UserAdapter::new, user);
         server.verify(1, postRequestedFor(urlEqualTo("/Users"))
             .withRequestBody(matchingJsonPath("$.active", equalTo(Boolean.toString(enabled)))));
-        client.replaceFromLdap(user);
+        client.replaceWithoutRecovery(user);
         server.verify(1, putRequestedFor(urlEqualTo("/Users/remote-1")));
         server.verify(1, postRequestedFor(urlEqualTo("/Users")));
     }
@@ -284,7 +284,7 @@ class ScimClientMappingRecoveryTest {
     @Test
     void ldapLookupFailureDoesNotEscapeWhenDestinationOptsIn() {
         doThrow(new QueryTimeoutException()).when(query).getSingleResult();
-        client.replaceFromLdap(user);
+        client.replaceWithoutRecovery(user);
         verify(query).getSingleResult();
         assertThat(server.getAllServeEvents()).isEmpty();
     }

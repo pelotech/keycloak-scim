@@ -658,8 +658,8 @@ public class ScimClient {
         }
     }
 
-    /** LDAP re-imports update mapped users. Bulk provisioning belongs to SCIM refresh. */
-    public void replaceFromLdap(UserModel user) {
+    /** LDAP re-imports and group removals must not provision users with missing mappings. */
+    public void replaceWithoutRecovery(UserModel user) {
         var adapter = getAdapter(UserAdapter::new);
         if (replaceBody(adapter, () -> adapter.apply(user), null, false)) {
             clearBodyHash(adapter);
