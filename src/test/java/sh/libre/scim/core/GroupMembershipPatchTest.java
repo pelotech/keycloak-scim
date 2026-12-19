@@ -3,8 +3,7 @@ package sh.libre.scim.core;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.ScimClientConfig;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -20,18 +19,16 @@ import org.mockito.quality.Strictness;
 import jakarta.persistence.EntityManager;
 
 /**
- * Pins the wire shape of the single-member delta PATCH built by
- * {@link GroupAdapter#toMembershipPatchBuilder}. {@code getResource()}
- * returns the serialized PATCH body, so we can assert the operation, path,
- * and member value without any HTTP. The end-to-end behaviours
- * (group-patchOp fallback to PUT, skip on missing mapping, PATCH actually
- * sent) are covered by {@code ScimGroupPropagationIT}.
+ * Pins the wire shape of the group PATCH bodies. The expected bodies are the
+ * ones the SCIM SDK's PatchBuilder sent before this plugin built them itself,
+ * less an empty trailing operation that the old builder chain added to each
+ * member change. The end-to-end behaviours (group-patchOp fallback to PUT,
+ * skip on missing mapping, PATCH actually sent) are covered by
+ * {@code ScimGroupPropagationIT}.
  */
 @ExtendWith(MockitoExtension.class)
 @MockitoSettings(strictness = Strictness.LENIENT)
 class GroupMembershipPatchTest {
-
-    private static final String GROUP_URL = "https://scim.example/scim/v2/Groups/grp-ext-1";
 
     @Mock KeycloakSession session;
     @Mock KeycloakContext context;
@@ -40,7 +37,6 @@ class GroupMembershipPatchTest {
     @Mock EntityManager entityManager;
 
     private GroupAdapter adapter;
-    private ScimRequestBuilder scimRequestBuilder;
 
     @BeforeEach
     void setUp() {
@@ -51,48 +47,39 @@ class GroupMembershipPatchTest {
         when(jpaConnectionProvider.getEntityManager()).thenReturn(entityManager);
 
         adapter = new GroupAdapter(session, "component-id");
-        scimRequestBuilder = new ScimRequestBuilder(
-            "https://scim.example/scim/v2", ScimClientConfig.builder().build());
+    }
+
+    private static void assertSameJson(Object actual, String expected) throws Exception {
+        var mapper = new ObjectMapper();
+        assertThat(mapper.readTree(actual.toString())).isEqualTo(mapper.readTree(expected));
     }
 
     @Test
-    void addBuildsSingleMemberAddOperation() {
-        var patch = adapter.toMembershipPatchBuilder(
-            scimRequestBuilder, GROUP_URL, "user-ext-9", true);
-
-        String body = patch.getResource();
-        assertThat(body).contains("\"op\":\"add\"");
-        assertThat(body).contains("\"path\":\"members\"");
-        assertThat(body).contains("user-ext-9");
+    void addBuildsSingleMemberAddOperation() throws Exception {
         // A delta add carries exactly one member value — no full-list re-send.
-        assertThat(body).doesNotContain("value eq");
+        assertSameJson(adapter.toMembershipPatch("user-ext-9", true), """
+            {"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations":[{"op":"add","value":[{"value":"user-ext-9"}],"path":"members"}]}""");
     }
 
     @Test
-    void removeBuildsFilteredRemoveOperation() {
-        var patch = adapter.toMembershipPatchBuilder(
-            scimRequestBuilder, GROUP_URL, "user-ext-9", false);
-
-        String body = patch.getResource();
-        assertThat(body).contains("\"op\":\"remove\"");
+    void removeBuildsFilteredRemoveOperation() throws Exception {
         // RFC 7644 filter path targets exactly this member.
-        assertThat(body).contains("members[value eq \\\"user-ext-9\\\"]");
+        assertSameJson(adapter.toMembershipPatch("user-ext-9", false), """
+            {"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations":[{"op":"remove","path":"members[value eq \\"user-ext-9\\"]"}]}""");
     }
 
     @Test
-    void groupUpdatePatchCarriesOnlyAttributesNotMembers() {
+    void groupUpdatePatchCarriesOnlyAttributesNotMembers() throws Exception {
         adapter.setId("kc-group-1");
         adapter.setDisplayName("Engineers");
 
-        var patch = adapter.toPatchBuilder(scimRequestBuilder, GROUP_URL);
-
-        String body = patch.getResource();
-        assertThat(body).contains("\"op\":\"replace\"");
-        assertThat(body).contains("\"path\":\"displayName\"");
-        assertThat(body).contains("Engineers");
-        assertThat(body).contains("\"path\":\"externalId\"");
-        // The point of #1: a group update (rename / refresh) must NOT re-send
-        // the member list — membership is maintained by the delta PATCHes.
-        assertThat(body).doesNotContain("\"members\"");
+        // A group update (rename / refresh) must NOT re-send the member list:
+        // membership is maintained by the delta PATCHes.
+        assertSameJson(adapter.toPatch(), """
+            {"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations":[{"op":"replace","value":"Engineers","path":"displayName"},
+                           {"op":"replace","value":"kc-group-1","path":"externalId"}]}""");
     }
 }

@@ -11,7 +11,6 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.NoResultException;
@@ -28,6 +27,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.storage.user.SynchronizationResult;
 import sh.libre.scim.jpa.ScimResource;
+import sh.libre.scim.wire.WireResult;
 
 /** The delete-mode gate: deactivate applies to Users only, and is the default. */
 class ScimClientDeactivateTest {
@@ -246,11 +246,9 @@ class ScimClientDeactivateTest {
         when(adapter.getType()).thenReturn("User");
         when(adapter.getId()).thenReturn("kc-new-id");
         when(adapter.getExternalId()).thenReturn("ext-stable-id");
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(true);
         var created = new User();
         created.setId("ext-stable-id");
-        when(response.getResource()).thenReturn(created);
+        WireResult<User> response = new WireResult.Ok<>(201, created);
 
         client.handleCreateResponse(adapter, response);
 

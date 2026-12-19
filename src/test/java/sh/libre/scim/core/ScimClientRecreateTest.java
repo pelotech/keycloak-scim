@@ -8,7 +8,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +22,7 @@ import org.mockito.ArgumentCaptor;
 
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.jpa.ScimResource;
+import sh.libre.scim.wire.WireResult;
 
 /** The re-create step: a 404 on update, then a successful create with a new remote id. */
 class ScimClientRecreateTest {
@@ -70,12 +70,8 @@ class ScimClientRecreateTest {
         adapter.apply(oldRow);
     }
 
-    @SuppressWarnings("unchecked")
-    private static ServerResponse<User> createResponse(User created) {
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(true);
-        when(response.getHttpStatus()).thenReturn(201);
-        when(response.getResource()).thenReturn(created);
+    private static WireResult<User> createResponse(User created) {
+        WireResult<User> response = new WireResult.Ok<>(201, created);
         return response;
     }
 

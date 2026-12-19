@@ -44,6 +44,7 @@ import static org.mockito.Mockito.*;
 /** Real HTTP requests and real adapters, with a controlled mapping store. */
 class ScimClientMappingRecoveryTest {
     private WireMockServer server;
+    private org.apache.http.impl.client.CloseableHttpClient http;
     private ScimClient client;
     private ComponentModel component;
     private KeycloakSession session;
@@ -88,6 +89,11 @@ class ScimClientMappingRecoveryTest {
         em = mock(EntityManager.class);
         when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpa);
         when(jpa.getEntityManager()).thenReturn(em);
+        http = org.apache.http.impl.client.HttpClients.createDefault();
+        var httpProvider = mock(org.keycloak.connections.httpclient.HttpClientProvider.class);
+        when(httpProvider.getHttpClient()).thenReturn(http);
+        when(httpProvider.getMaxConsumedResponseSize()).thenReturn(10_000_000L);
+        when(session.getProvider(org.keycloak.connections.httpclient.HttpClientProvider.class)).thenReturn(httpProvider);
         query = mock(TypedQuery.class, RETURNS_SELF);
         when(em.createNamedQuery("findById", ScimResource.class)).thenReturn(query);
         when(query.getSingleResult()).thenAnswer(inv -> {
@@ -117,6 +123,10 @@ class ScimClientMappingRecoveryTest {
     void tearDown() {
         client.close();
         server.stop();
+        try {
+            http.close();
+        } catch (java.io.IOException ignored) {
+        }
     }
 
     @ParameterizedTest

@@ -196,6 +196,8 @@ Each step is one PR. Each PR must not change what goes on the wire.
    10 s, lease 1 s); before, it had none.
 4. **Move create, replace, patch, delete, and get** in `ScimClient`.
    Change `Adapter.toPatchBuilder` to return a `PatchOpRequest`.
+   One wire change is deliberate: the SDK's builder chain added an empty
+   operation (`{}`) to each group member PATCH. The new body leaves it out.
 5. **Move bulk and the list import.** Add list paging.
 6. **Remove `scim-sdk-client`**, `KeepAliveConfigManipulator`, the
    `scim.http.maxConnPerRoute` and `scim.http.maxConnTotal` properties,

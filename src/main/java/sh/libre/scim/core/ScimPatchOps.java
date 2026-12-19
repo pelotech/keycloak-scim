@@ -21,8 +21,15 @@ final class ScimPatchOps {
 
     /** A REPLACE operation on {@code path} with {@code value} sent as is. */
     static PatchRequestOperation replace(String path, JsonNode value) {
-        var op = PatchRequestOperation.builder().path(path).op(PatchOp.REPLACE).build();
-        op.set(AttributeNames.RFC7643.VALUE, value);
+        return op(PatchOp.REPLACE, path, value);
+    }
+
+    /** An operation on {@code path}. A null {@code value} sends no value. */
+    static PatchRequestOperation op(PatchOp patchOp, String path, JsonNode value) {
+        var op = PatchRequestOperation.builder().path(path).op(patchOp).build();
+        if (value != null) {
+            op.set(AttributeNames.RFC7643.VALUE, value);
+        }
         return op;
     }
 }

@@ -88,7 +88,7 @@ class UserAdapterExtensionTest {
     }
 
     @Test
-    void toPatchBuilder_emitsTypedExtensionReplaceOps() throws Exception {
+    void toPatch_emitsTypedExtensionReplaceOps() throws Exception {
         var model = componentWithMappings(List.of(
             "kcDept   = " + ENT + ":department",
             "kcLabels = " + CUSTOM + ":labels ; multi",
@@ -108,13 +108,9 @@ class UserAdapterExtensionTest {
         var adapter = new UserAdapter(session, COMPONENT_ID);
         adapter.apply(user);
 
-        var requestBuilder = new de.captaingoldfish.scim.sdk.client.ScimRequestBuilder(
-            "https://example.test/scim/v2",
-            de.captaingoldfish.scim.sdk.client.ScimClientConfig.builder().build());
-        var patchBuilder = adapter.toPatchBuilder(requestBuilder, "Users/u1");
+        var patchBody = adapter.toPatch().toString();
 
-        // getResource() serializes all operations to a SCIM PatchOpRequest JSON document.
-        JsonNode patch = new com.fasterxml.jackson.databind.ObjectMapper().readTree(patchBuilder.getResource());
+        JsonNode patch = new com.fasterxml.jackson.databind.ObjectMapper().readTree(patchBody);
         JsonNode ops = patch.get("Operations");
         assertThat(ops).isNotNull();
 

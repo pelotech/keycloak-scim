@@ -6,7 +6,6 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.TypedQuery;
@@ -17,6 +16,7 @@ import org.keycloak.models.KeycloakSession;
 
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.wire.WireResult;
 
 /** ScimClient throws the exception taxonomy on final failure instead of swallowing. */
 class ScimClientThrowTest {
@@ -40,10 +40,7 @@ class ScimClientThrowTest {
         Adapter<?, User> adapter = mock(Adapter.class);
         when(adapter.getId()).thenReturn("user-1");
 
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(503);
-        when(response.getResponseBody()).thenReturn("unavailable");
+        WireResult<User> response = new WireResult.Rejected<>(503, null, "unavailable");
 
         var ex = catchThrowableOfType(
             () -> client.handleCreateResponse(adapter, response),
@@ -61,10 +58,7 @@ class ScimClientThrowTest {
         Adapter<?, User> adapter = mock(Adapter.class);
         when(adapter.getId()).thenReturn("user-1");
 
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(400);
-        when(response.getResponseBody()).thenReturn("bad request");
+        WireResult<User> response = new WireResult.Rejected<>(400, null, "bad request");
 
         var ex = catchThrowableOfType(
             () -> client.handleCreateResponse(adapter, response),
