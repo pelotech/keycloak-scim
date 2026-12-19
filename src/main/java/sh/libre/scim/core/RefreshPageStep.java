@@ -70,14 +70,20 @@ final class RefreshPageStep implements PageStep<String> {
     // rather than one string with an optional clause, because JPQL cannot bind
     // a parameter to null and still mean "no bound".
     //
-    // Enabled users only, as refresh has always done. Service accounts are
-    // excluded, unlike the SPI search refresh used to call: they are client
-    // credentials rather than people.
+    // Enabled users, and disabled users that this component already sent, so
+    // that a user disabled without an event gets active=false. A disabled user
+    // with no mapping is never created. Service accounts are excluded, unlike
+    // the SPI search refresh used to call: they are client credentials rather
+    // than people. The exists clause binds the first four columns of the
+    // SCIM_RESOURCE primary key.
     private static final String PAGE_FILTER = """
         select u.id, u.username from UserEntity u
          where u.realmId = :realmId
-           and u.enabled = true
-           and u.serviceAccountClientLink is null""";
+           and u.serviceAccountClientLink is null
+           and (u.enabled = true
+                or exists (select 1 from ScimResource r
+                            where r.id = u.id and r.realmId = :realmId
+                              and r.type = 'User' and r.componentId = :componentId))""";
 
     private static final String PAGE_ORDER = "\n order by u.username";
 
@@ -100,8 +106,8 @@ final class RefreshPageStep implements PageStep<String> {
     private final SyncErrorPolicy policy;
     private final BooleanSupplier leaseLost;
     private final Runnable progressReporter;
-    /** True for a role refresh. See {@link ScimClient#refreshOne}. */
-    private final boolean roleRefresh;
+    /** What the refresh sends. See {@link ScimClient#refreshOne}. */
+    private final RefreshMode mode;
     // The runner keeps one step for the whole run, so the count crosses pages.
     private final ThrottleStreak throttleStreak = new ThrottleStreak();
 
@@ -113,16 +119,13 @@ final class RefreshPageStep implements PageStep<String> {
      */
     RefreshPageStep(KeycloakSessionFactory sessionFactory, String realmId, ComponentModel model,
                     Duration pageBudget, Clock clock, BooleanSupplier leaseLost, Runnable progressReporter) {
-        this(sessionFactory, realmId, model, pageBudget, clock, leaseLost, progressReporter, false);
+        this(sessionFactory, realmId, model, pageBudget, clock, leaseLost, progressReporter, RefreshMode.FULL);
     }
 
-    /**
-     * @param roleRefresh true for a role refresh, which skips unmapped users and
-     *     users whose body hash is unchanged
-     */
+    /** @param mode what the refresh sends */
     RefreshPageStep(KeycloakSessionFactory sessionFactory, String realmId, ComponentModel model,
                     Duration pageBudget, Clock clock, BooleanSupplier leaseLost, Runnable progressReporter,
-                    boolean roleRefresh) {
+                    RefreshMode mode) {
         // Fail at wiring time. A missing argument must not surface inside the
         // first page transaction, after the run has already started.
         this.sessionFactory = Objects.requireNonNull(sessionFactory, "sessionFactory");
@@ -132,7 +135,7 @@ final class RefreshPageStep implements PageStep<String> {
         this.clock = Objects.requireNonNull(clock, "clock");
         this.leaseLost = Objects.requireNonNull(leaseLost, "leaseLost");
         this.progressReporter = Objects.requireNonNull(progressReporter, "progressReporter");
-        this.roleRefresh = roleRefresh;
+        this.mode = Objects.requireNonNull(mode, "mode");
         this.policy = SyncErrorPolicy.fromConfig(model.get("sync-on-error"));
     }
 
@@ -158,7 +161,7 @@ final class RefreshPageStep implements PageStep<String> {
             var client = ScimClient.forSyncPage(model, session);
             try {
                 var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
-                var page = new Page(after, size, queryRows(em, realmId, after, size));
+                var page = new Page(after, size, queryRows(em, realmId, model.getId(), after, size));
                 var counters = new SynchronizationResult();
                 var transaction = session.getTransactionManager();
                 var rowProgress = processRows(page, throttleStreak,
@@ -169,7 +172,7 @@ final class RefreshPageStep implements PageStep<String> {
                         // removing such users is the reconciler's job.
                         var user = session.users().getUserById(realm, row.id());
                         return refreshLoaded(row.id(), user, counters,
-                            u -> client.refreshOne(UserAdapter::new, u, counters, policy, roleRefresh));
+                            u -> client.refreshOne(UserAdapter::new, u, counters, policy, mode));
                     },
                     transaction::getRollbackOnly,
                     leaseLost,
@@ -193,9 +196,10 @@ final class RefreshPageStep implements PageStep<String> {
     }
 
     /** Reads up to {@code size} user rows after {@code after}, or from the start when it is null. */
-    static List<UserRow> queryRows(EntityManager em, String realmId, String after, int size) {
+    static List<UserRow> queryRows(EntityManager em, String realmId, String componentId, String after, int size) {
         var query = em.createQuery(after == null ? FIRST_PAGE : NEXT_PAGE, Object[].class)
             .setParameter("realmId", realmId)
+            .setParameter("componentId", componentId)
             .setMaxResults(size);
         if (after != null) {
             query.setParameter("after", after);

@@ -547,3 +547,23 @@ Measured after that fix, on Keycloak 26.0.8, on the same machine, one run:
 This row has a different Keycloak version and the connection fix, so do not
 compare it directly with the rows above. The event and import path still
 opens one connection for each user, because each task has its own client.
+
+### Disabled mapped users in the page query
+
+The user refresh pages now also read disabled users that have a mapping
+(see [Periodic sync and role refresh](configuration.md#periodic-sync-and-role-refresh)).
+The query gained an `exists` clause on `SCIM_RESOURCE`. A changed users
+sync with no change does the same work as a role refresh, so the role
+refresh measures it.
+
+Same command as above, Keycloak 26.0.8, the same machine, one run of each
+row. "Before" is `main` without the clause.
+
+| Users | Role refresh, before | Role refresh, after | Manual sync, before | Manual sync, after |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 1,553 ms | 1,732 ms | 3,874 ms | 4,449 ms |
+| 5,000 | 6,336 ms | 6,538 ms | 11,534 ms | 11,815 ms |
+
+All refreshes sent 0 PUT requests. The difference is 0.2 to 0.6 s in each
+row, and it does not grow with the user count. That matches the run-to-run
+noise of this rig (up to 0.6 s, above), not a cost per user.

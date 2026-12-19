@@ -237,14 +237,37 @@ bad value.
 
 #### Periodic sync and role refresh
 
-- Run a periodic sync of each SCIM component once a day, with
-  `sync-refresh=true`. It is the safety net for two kinds of change. One
-  kind is a role change that a node did not send before it stopped. The
-  other kind is a change that makes no admin event. See
+Keycloak has two periodic sync types for this component, under *User
+Federation → Periodic Sync*. With `sync-refresh=true` they do different
+work:
+
+| Sync type | What it sends | Suggested period |
+| --- | --- | --- |
+| *Full sync* | Every eligible user, then the import and group stages | Once a day |
+| *Changed users sync* | New users, and mapped users whose SCIM body changed. No import and no groups | Every 15 minutes |
+
+- The syncs are the safety net for changes that no event sends: a role
+  change that a node did not send before it stopped, a change by a
+  workflow step or another provider, or any change on Keycloak 26.0 to
+  26.3, where internal events do not name the user. See
   [SCIM roles](#scim-roles).
-- A periodic or manual refresh sends each eligible user. It can undo changes that
-  someone made directly on the SCIM server. It stores the hash of the
-  body for each user that it replaces.
+- The changed users sync compares each mapped user's SCIM body with a hash
+  of the last body sent. With no change, it sends nothing. When most
+  bodies change, for example after a change to `user-extension-mappings`
+  or a plugin upgrade, it costs the same as a full sync.
+- The changed users sync does not use Keycloak's last sync time. Keycloak
+  stores no modified time on a user, so the hash is the only way to find
+  changed users.
+- A full or manual sync sends each eligible user. It can undo changes that
+  someone made directly on the SCIM server. The changed users sync cannot,
+  because its hash still matches. It stores the hash of the body for each
+  user that it creates or replaces.
+- Both syncs and the role refresh read the enabled users, and the disabled
+  users that already have a mapping. So a user disabled without an event
+  gets `active: false` at the next sync. A disabled user with no mapping
+  is never created.
+- The changed users sync takes the same lease as a full sync. If another
+  run holds it, the changed users sync is skipped until its next period.
 - A role refresh holds the lease of the component while it runs. If it
   holds the lease when the periodic sync starts, Keycloak skips that
   periodic sync until its next period.
@@ -435,7 +458,9 @@ A role refresh works as follows:
 - One thread on each node runs the refreshes for all components. The
   refresh uses the same page settings, error handling, and lease as a
   periodic sync.
-- It skips disabled users, as a periodic sync does.
+- It skips disabled users that have no mapping, as a periodic sync does.
+  It sends a disabled mapped user with `active: false` when its body
+  changed.
 - A refresh that stops on an error does not try again on its own. The
   users it did not reach wait for the next role refresh or the next
   periodic sync.

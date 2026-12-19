@@ -69,12 +69,37 @@ public final class ScimSync {
         return run(sessionFactory, realmId, model, new JpaLeaseStore(sessionFactory), Clock.systemUTC());
     }
 
+    /**
+     * Runs one changed-users sync: the user refresh stage only, in
+     * {@link RefreshMode#CHANGED}. It sends new users and the mapped users
+     * whose body hash changed. It needs {@code sync-refresh=true}.
+     */
+    public static SynchronizationResult runChanged(KeycloakSessionFactory sessionFactory, String realmId,
+                                                   ComponentModel model) {
+        return run(sessionFactory, realmId, model, new JpaLeaseStore(sessionFactory), Clock.systemUTC(), true);
+    }
+
     // package-private so a test can pass a fake store
     static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
                                      ComponentModel model, LeaseStore store, Clock clock) {
+        return run(sessionFactory, realmId, model, store, clock, false);
+    }
+
+    /**
+     * @param changedOnly true for a changed-users sync, which runs only the
+     *     user refresh and skips unchanged users
+     */
+    // package-private so a test can pass a fake store
+    static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
+                                     ComponentModel model, LeaseStore store, Clock clock, boolean changedOnly) {
         var result = new SynchronizationResult();
-        boolean doImport = model.get("sync-import", false);
+        boolean doImport = !changedOnly && model.get("sync-import", false);
         boolean doRefresh = model.get("sync-refresh", false);
+        if (changedOnly && !doRefresh) {
+            LOGGER.infof("Changed-users sync requested for component %s but sync-refresh is disabled; "
+                + "nothing to do", model.getId());
+            return result;
+        }
         if (!doImport && !doRefresh) {
             // Both halves are off by default, so a sync triggered from the admin
             // console or the user-storage REST endpoint would otherwise return an
@@ -84,7 +109,8 @@ public final class ScimSync {
             return result;
         }
         boolean users = "true".equals(model.get("propagation-user"));
-        boolean groups = "true".equals(model.get("propagation-group"));
+        // A changed sync sends no groups. See RefreshMode.CHANGED.
+        boolean groups = !changedOnly && "true".equals(model.get("propagation-group"));
         if (!users && !groups) {
             // No stage would run, so there is nothing to hold a lease for.
             return result;
@@ -121,7 +147,7 @@ public final class ScimSync {
                 lease.startHeartbeat();
             }
             runStages(sessionFactory, realmId, model, clock, result, lease::reportProgress, lost,
-                doImport, doRefresh, users, groups);
+                doImport, doRefresh, users, groups, changedOnly ? RefreshMode.CHANGED : RefreshMode.FULL);
         } finally {
             if (!simulateCrash) {
                 lease.release();
@@ -168,7 +194,7 @@ public final class ScimSync {
             unlessLost(lost, "role refresh", result, () ->
                 runContained(model, "role refresh", result, () -> completed.set(
                     refreshUsers(sessionFactory, realmId, model, clock, result, lost,
-                        lease::reportProgress, true))));
+                        lease::reportProgress, RefreshMode.ROLE))));
         } finally {
             lease.release();
         }
@@ -188,6 +214,15 @@ public final class ScimSync {
     static void runStages(KeycloakSessionFactory sessionFactory, String realmId, ComponentModel model, Clock clock,
                           SynchronizationResult result, Runnable progress, BooleanSupplier lost,
                           boolean doImport, boolean doRefresh, boolean users, boolean groups) {
+        runStages(sessionFactory, realmId, model, clock, result, progress, lost, doImport, doRefresh, users, groups,
+            RefreshMode.FULL);
+    }
+
+    /** @param userMode what the user refresh stage sends */
+    static void runStages(KeycloakSessionFactory sessionFactory, String realmId, ComponentModel model, Clock clock,
+                          SynchronizationResult result, Runnable progress, BooleanSupplier lost,
+                          boolean doImport, boolean doRefresh, boolean users, boolean groups,
+                          RefreshMode userMode) {
         if (users) {
             if (doImport) {
                 unlessLost(lost, "user import", result, () ->
@@ -199,7 +234,8 @@ public final class ScimSync {
             if (doRefresh) {
                 unlessLost(lost, "user refresh", result, () ->
                     runContained(model, "user refresh", result,
-                        () -> refreshUsers(sessionFactory, realmId, model, clock, result, lost, progress, false)));
+                        () -> refreshUsers(sessionFactory, realmId, model, clock, result, lost, progress,
+                            userMode)));
             }
         }
         if (groups) {
@@ -252,7 +288,7 @@ public final class ScimSync {
      */
     private static boolean refreshUsers(KeycloakSessionFactory sessionFactory, String realmId,
                                         ComponentModel model, Clock clock, SynchronizationResult result,
-                                        BooleanSupplier lost, Runnable progress, boolean roleRefresh) {
+                                        BooleanSupplier lost, Runnable progress, RefreshMode mode) {
         progress.run();
         int pageSize = ScimStorageProviderFactory.positiveIntSetting(model,
             ScimStorageProviderFactory.SYNC_PAGE_SIZE,
@@ -261,9 +297,13 @@ public final class ScimSync {
             ScimStorageProviderFactory.SYNC_PAGE_MAX_SECONDS,
             ScimStorageProviderFactory.DEFAULT_SYNC_PAGE_MAX_SECONDS));
         // The run's clock, so the page budget and the lease read the same time.
-        var step = new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, lost, progress, roleRefresh);
+        var step = new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, lost, progress, mode);
         boolean completed;
-        try (var ignored = TRACING.startSpan(roleRefresh ? "scim.sync.roleRefresh" : "scim.sync.refresh",
+        try (var ignored = TRACING.startSpan(switch (mode) {
+                    case FULL -> "scim.sync.refresh";
+                    case CHANGED -> "scim.sync.changedRefresh";
+                    case ROLE -> "scim.sync.roleRefresh";
+                },
                 "User", model.get("endpoint"))) {
             var outcome = PagedSyncRunner.run(step, pageSize, result);
             completed = outcome.completed();
