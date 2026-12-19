@@ -50,6 +50,8 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
     private static final String CLIENT_SECRET = "broker-secret";
     private static final Pattern FORM_ACTION =
         Pattern.compile("<form[^>]*id=\"kc-form-login\"[^>]*action=\"([^\"]+)\"");
+    private static final Pattern REQUIRED_ACTION_FORM =
+        Pattern.compile("<form[^>]*action=\"([^\"]*required-action[^\"]*)\"");
 
     @Test
     void aFirstBrokeredLoginSendsTheUserWithItsMappedAttributeAndGroup() throws Exception {
@@ -154,6 +156,47 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         assertEquals(putsBefore + 1, userPutCount(), "a changed login sends the user once");
         wireMock.verify(putRequestedFor(urlPathMatching("/Users/.*"))
             .withRequestBody(matchingJsonPath("$.name.givenName", equalTo("Caroline"))));
+    }
+
+    /**
+     * A login that stops on a required action fires its LOGIN event later, in
+     * the request that completes the action. That event still names the
+     * identity provider, so the plugin still sends the changed user once.
+     */
+    @Test
+    void aLoginDelayedByARequiredActionStillSendsTheChangedUser() throws Exception {
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        String idpRealm = newIdentityProviderRealm("dave", "dave@test.local");
+        RealmResource realm = newBrokeringRealm(idpRealm);
+        String realmName = realm.toRepresentation().getRealm();
+        createGroup(realm, "brokered");
+        awaitGroupPostFor("brokered");
+        var terms = realm.flows().getRequiredAction("TERMS_AND_CONDITIONS");
+        terms.setEnabled(true);
+        realm.flows().updateRequiredAction("TERMS_AND_CONDITIONS", terms);
+
+        brokeredLogin(realmName, "dave", "password");
+        awaitUserPostFor("dave");
+        var brokered = realm.users().search("dave", true).get(0);
+        brokered.setRequiredActions(List.of("TERMS_AND_CONDITIONS"));
+        realm.users().get(brokered.getId()).update(brokered);
+        awaitScimIdle();
+        int putsBefore = userPutCount();
+
+        var users = admin().realm(idpRealm).users();
+        var idpUser = users.search("dave", true).get(0);
+        idpUser.setFirstName("David");
+        users.get(idpUser.getId()).update(idpUser);
+        brokeredLogin(realmName, "dave", "password", true);
+        awaitScimIdle();
+
+        assertEquals(putsBefore + 1, userPutCount(), "the delayed login sends the user once");
+        wireMock.verify(putRequestedFor(urlPathMatching("/Users/.*"))
+            .withRequestBody(matchingJsonPath("$.name.givenName", equalTo("David"))));
     }
 
     private int userPutCount() {
@@ -304,6 +347,16 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
      * provider's login form.
      */
     private void brokeredLogin(String realm, String username, String password) throws Exception {
+        brokeredLogin(realm, username, password, false);
+    }
+
+    /**
+     * Logs in as {@link #brokeredLogin(String, String, String)} does. With
+     * {@code acceptTerms}, the flow must stop on the terms page, and the test
+     * accepts the terms to finish the login.
+     */
+    private void brokeredLogin(String realm, String username, String password, boolean acceptTerms)
+            throws Exception {
         var http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
         var jar = new CookieJar();
         String redirectUri = "http://app.invalid/callback";
@@ -319,6 +372,11 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         String body = "username=" + URLEncoder.encode(username, StandardCharsets.UTF_8)
             + "&password=" + URLEncoder.encode(password, StandardCharsets.UTF_8);
         HttpResponse<String> end = follow(http, jar, URI.create(action), body, redirectUri);
+        if (acceptTerms) {
+            var terms = REQUIRED_ACTION_FORM.matcher(end.body());
+            assertTrue(terms.find(), "expected the terms page, got: " + snippet(end));
+            end = follow(http, jar, URI.create(terms.group(1).replace("&amp;", "&")), "accept=Accept", redirectUri);
+        }
         assertTrue(end.statusCode() == 302
                 && end.headers().firstValue("Location").orElse("").startsWith(redirectUri),
             "expected a redirect back to the client, got: " + snippet(end));
