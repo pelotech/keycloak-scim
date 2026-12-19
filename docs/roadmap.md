@@ -23,11 +23,12 @@ unchanged users. See [Upgrading from 1.9](upgrading-from-1.9.md).
   changes to one group in a short time each send one PATCH. A background
   flusher could send one change per group. It needs a plan for cluster
   coordination first.
-- **End-to-end tests for more paths.** Tests cover workflow
-  `set-user-attribute` and `grant-role` steps, admin deletes, and the
-  removal of an invalid LDAP user. Not yet covered: custom workflow
-  steps, the removal of a managed organization member, and role changes
-  from other providers.
+- **End-to-end tests for more paths.** Done. Tests cover workflow
+  `set-user-attribute`, `grant-role`, and `disable-user` steps, admin
+  deletes, the removal of an invalid LDAP user, the removal of a managed
+  organization member, and a role that an identity provider mapper
+  grants at login. A custom workflow step takes the same path as
+  `disable-user`, because neither fires an event of its own.
 
 ## Group propagation overhaul
 

@@ -17,8 +17,12 @@ import org.keycloak.representations.idm.ClientRepresentation;
 import org.keycloak.representations.idm.CredentialRepresentation;
 import org.keycloak.representations.idm.IdentityProviderMapperRepresentation;
 import org.keycloak.representations.idm.IdentityProviderRepresentation;
+import org.keycloak.representations.idm.MembershipType;
+import org.keycloak.representations.idm.OrganizationDomainRepresentation;
+import org.keycloak.representations.idm.OrganizationRepresentation;
 import org.keycloak.representations.idm.ProtocolMapperRepresentation;
 import org.keycloak.representations.idm.RealmRepresentation;
+import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 
 
@@ -197,6 +201,116 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         assertEquals(putsBefore + 1, userPutCount(), "the delayed login sends the user once");
         wireMock.verify(putRequestedFor(urlPathMatching("/Users/.*"))
             .withRequestBody(matchingJsonPath("$.name.givenName", equalTo("David"))));
+    }
+
+    /**
+     * An identity provider mapper grants a role at a returning login. The role
+     * event and the LOGIN event both record the user, and the plugin sends it
+     * once, with the role.
+     */
+    @Test
+    void aRoleThatAnIdpMapperGrantsAtLoginIsSentOnce() throws Exception {
+        assumeMembershipEventsNameTheUser();
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        String idpRealm = newIdentityProviderRealm("erin", "erin@test.local");
+        RealmResource realm = newBrokeringRealm(idpRealm);
+        String realmName = realm.toRepresentation().getRealm();
+        createGroup(realm, "brokered");
+        awaitGroupPostFor("brokered");
+        var role = new RoleRepresentation();
+        role.setName("scim-reviewer");
+        role.setAttributes(Map.of("scim", List.of("true")));
+        realm.roles().create(role);
+        addIdpMapper(realm, "reviewer", "oidc-role-idp-mapper", Map.of(
+            "claim", "team", "claim.value", "reviewers", "role", "scim-reviewer", "syncMode", "FORCE"));
+
+        brokeredLogin(realmName, "erin", "password");
+        awaitUserPostFor("erin");
+        awaitScimIdle();
+        int putsBefore = userPutCount();
+
+        setIdpUserAttribute(idpRealm, "erin", "team", "reviewers");
+        brokeredLogin(realmName, "erin", "password");
+        awaitScimIdle();
+
+        assertEquals(putsBefore + 1, userPutCount(), "the login sends the user once");
+        wireMock.verify(putRequestedFor(urlPathMatching("/Users/.*"))
+            .withRequestBody(matchingJsonPath("$.roles[0].value", equalTo("scim-reviewer"))));
+    }
+
+    /**
+     * Removing a managed member from an organization deletes the user. That
+     * delete fires no admin USER event, so it reaches the plugin only through
+     * Keycloak's internal user removal events.
+     */
+    @Test
+    void removingAManagedOrganizationMemberDeletesTheUser() throws Exception {
+        stubScimUserCreateOk();
+        stubScimUserDeleteOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        String idpRealm = newIdentityProviderRealm("frank", "frank@acme.test");
+        RealmResource realm = newBrokeringRealm(idpRealm);
+        String realmName = realm.toRepresentation().getRealm();
+        createGroup(realm, "brokered");
+        awaitGroupPostFor("brokered");
+        var scim = scimComponent(realm);
+        scim.getConfig().putSingle("delete-mode", "delete");
+        realm.components().component(scim.getId()).update(scim);
+        var realmRep = realm.toRepresentation();
+        realmRep.setOrganizationsEnabled(true);
+        realm.update(realmRep);
+        var org = new OrganizationRepresentation();
+        org.setName("acme");
+        org.addDomain(new OrganizationDomainRepresentation("acme.test"));
+        String orgId;
+        try (var created = realm.organizations().create(org)) {
+            assertEquals(201, created.getStatus(), "organization create");
+            String location = created.getLocation().toString();
+            orgId = location.substring(location.lastIndexOf('/') + 1);
+        }
+        try (var linked = realm.organizations().get(orgId).identityProviders().addIdentityProvider(IDP_ALIAS)) {
+            assertEquals(204, linked.getStatus(), "identity provider link");
+        }
+        makeLinkedMembersManaged(realmName, orgId);
+
+        brokeredLogin(realmName, "frank", "password");
+        awaitUserPostFor("frank");
+        awaitScimIdle();
+        String userId = realm.users().search("frank", true).get(0).getId();
+        var member = realm.organizations().get(orgId).members().member(userId);
+        assertEquals(MembershipType.MANAGED, member.toRepresentation().getMembershipType(),
+            "the brokered login makes a managed member");
+        int deletesBefore = userDeleteCount();
+
+        try (var removed = member.delete()) {
+            assertEquals(204, removed.getStatus(), "member removal");
+        }
+        assertTrue(realm.users().search("frank", true).isEmpty(), "Keycloak deleted the managed member");
+        await().atMost(20, SECONDS).untilAsserted(() ->
+            assertEquals(deletesBefore + 1, userDeleteCount(), "one SCIM delete"));
+    }
+
+    /**
+     * From some 26.x version, the link between an organization and an
+     * identity provider sets the membership type, and the default is
+     * unmanaged. Older versions have no such setting: a brokered member is
+     * always managed, and the endpoint answers 405.
+     */
+    private void makeLinkedMembersManaged(String realm, String orgId) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/" + realm
+                + "/organizations/" + orgId + "/identity-providers/" + IDP_ALIAS))
+            .header("Authorization", "Bearer " + masterAdminToken())
+            .header("Content-Type", "application/json")
+            .PUT(HttpRequest.BodyPublishers.ofString("{\"membershipType\": \"MANAGED\", \"autoMembership\": true}"))
+            .build();
+        int status = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+        assertTrue(status / 100 == 2 || status == 405, "organization link update: " + status);
     }
 
     private int userPutCount() {
