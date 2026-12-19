@@ -87,9 +87,10 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if (event.getOperationType() == OperationType.CREATE) {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
-                user.getGroupsStream().forEach(group -> {
-                    dispatcher.run(ScimDispatcher.SCOPE_GROUP, client -> client.replace(GroupAdapter::new, group));
-                });
+                // A group replace does not carry members with group-patchOp=true, so
+                // send each membership. With group-patchOp=false this is a full replace.
+                user.getGroupsStream().forEach(group -> dispatcher.run(ScimDispatcher.SCOPE_GROUP,
+                        client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true)));
             }
             if (event.getOperationType() == OperationType.UPDATE) {
                 var user = getUser(userId);
