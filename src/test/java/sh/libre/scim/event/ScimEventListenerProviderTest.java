@@ -1,6 +1,9 @@
 package sh.libre.scim.event;
 
 import org.junit.jupiter.api.Test;
+import org.keycloak.events.Details;
+import org.keycloak.events.Event;
+import org.keycloak.events.EventType;
 import org.keycloak.events.admin.AdminEvent;
 import org.keycloak.events.admin.OperationType;
 import org.keycloak.events.admin.ResourceType;
@@ -14,6 +17,7 @@ import sh.libre.scim.core.ScimClient;
 import sh.libre.scim.core.ScimDispatcher;
 
 import java.util.function.Consumer;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -238,5 +242,28 @@ class ScimEventListenerProviderTest {
         op.getValue().accept(client);
         verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
         verify(client, never()).replace(any(), any());
+    }
+
+    private static ScimDispatcher routedRegister(String method) {
+        var routing = new ScimEventListenerProvider(mock(KeycloakSession.class, RETURNS_DEEP_STUBS));
+        var dispatcher = mock(ScimDispatcher.class);
+        routing.dispatcher = dispatcher;
+        var e = new Event();
+        e.setType(EventType.REGISTER);
+        e.setUserId("u1");
+        e.setDetails(Map.of(Details.REGISTER_METHOD, method));
+        routing.onEvent(e);
+        return dispatcher;
+    }
+
+    @Test
+    void aBrokeredRegistrationSendsTheUser() {
+        var d = routedRegister("broker");
+        verify(d).run(eq(ScimDispatcher.SCOPE_USER), any());
+    }
+
+    @Test
+    void aFormRegistrationWaitsForEmailVerification() {
+        verifyNoInteractions(routedRegister("form"));
     }
 }

@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.regex.*;
 
 import org.jboss.logging.Logger;
+import org.keycloak.events.Details;
 import org.keycloak.events.Event;
 import org.keycloak.events.EventListenerProvider;
 import org.keycloak.events.EventType;
@@ -50,6 +51,13 @@ public class ScimEventListenerProvider implements EventListenerProvider {
 
     @Override
     public void onEvent(Event event) {
+        // An identity provider's first login creates the user without an
+        // admin event, after the IdP mappers have set its attributes and groups.
+        // Self-registration also sends REGISTER, but waits for VERIFY_EMAIL.
+        if (event.getType() == EventType.REGISTER && event.getDetails() != null
+                && "broker".equals(event.getDetails().get(Details.REGISTER_METHOD))) {
+            createUser(event.getUserId());
+        }
         if (event.getType() == EventType.VERIFY_EMAIL) {
             var user = getUser(event.getUserId());
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
@@ -61,6 +69,15 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         if (event.getType() == EventType.DELETE_ACCOUNT) {
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.delete(UserAdapter::new, event.getUserId()));
         }
+    }
+
+    private void createUser(String userId) {
+        var user = getUser(userId);
+        dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
+        // A group replace does not carry members with group-patchOp=true, so
+        // send each membership. With group-patchOp=false this is a full replace.
+        user.getGroupsStream().forEach(group -> dispatcher.run(ScimDispatcher.SCOPE_GROUP,
+                client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true)));
     }
 
     @Override
@@ -85,12 +102,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             var userId = matcher.group(1);
             LOGGER.infof("%s %s", userId, event.getOperationType());
             if (event.getOperationType() == OperationType.CREATE) {
-                var user = getUser(userId);
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
-                // A group replace does not carry members with group-patchOp=true, so
-                // send each membership. With group-patchOp=false this is a full replace.
-                user.getGroupsStream().forEach(group -> dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                        client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true)));
+                createUser(userId);
             }
             if (event.getOperationType() == OperationType.UPDATE) {
                 var user = getUser(userId);
