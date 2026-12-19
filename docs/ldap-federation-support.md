@@ -239,18 +239,16 @@ can still recreate the remote user.
 
 ### Deletion
 
-`LDAPStorageMapper` has **no** `onDelete` or `onRemove` hook. When an
-LDAP entry disappears and the Keycloak periodic sync detects it,
-Keycloak removes the local `UserModel`. That removal is an admin
-event, so in principle mitodl's existing `ScimEventListenerProvider`
-catches it through the admin `USER DELETE` event. **Check this
-directly during the investigation.** Removals from
-`LDAPStorageProvider.removeNonExistentUsers()` may go through a
-different code path that skips the admin event system. If they do,
-the mapper needs added logic to reconcile deletions. Either compare
-the SCIM server's resource list against the current Keycloak user set
-on a timer, or hook `syncDataFromFederationProviderToKeycloak` and
-compare before and after.
+`LDAPStorageMapper` has **no** `onDelete` or `onRemove` hook. Keycloak
+removes a local LDAP user in two ways:
+
+- When Keycloak reads a user whose LDAP entry is gone, and *Remove
+  invalid users* is on (the default), it removes the local copy. This
+  fires Keycloak's internal `UserRemovedEvent`, and the `scim` event
+  listener sends the delete. The test
+  `anInvalidLdapUserThatKeycloakRemovesIsDeleted` checks this.
+- An LDAP sync that removes users fires no event at all. The
+  reconciler covers this case.
 
 ### Prerequisites on the Keycloak side
 

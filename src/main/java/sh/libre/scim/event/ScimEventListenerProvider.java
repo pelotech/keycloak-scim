@@ -13,6 +13,7 @@ import org.keycloak.events.admin.OperationType;
 import org.keycloak.events.admin.ResourceType;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.RoleUtils;
 
@@ -73,8 +74,23 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             var user = getUser(event.getUserId());
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
         }
-        if (event.getType() == EventType.DELETE_ACCOUNT) {
-            dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.delete(UserAdapter::new, event.getUserId()));
+    }
+
+    /**
+     * Sends a user delete at once, inside the delete's transaction. Every
+     * delete path reaches this through {@link ScimInternalEvents}: the admin
+     * API, account deletion, workflows, and the user storage.
+     */
+    void deleteUser(RealmModel realm, String userId) {
+        // The dispatcher reads the realm from the context. A delete outside a
+        // request, for example from a workflow, may not have set it.
+        var context = session.getContext();
+        var previous = context.getRealm();
+        context.setRealm(realm);
+        try {
+            dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.delete(UserAdapter::new, userId));
+        } finally {
+            context.setRealm(previous);
         }
     }
 
@@ -119,15 +135,6 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if (event.getOperationType() == OperationType.UPDATE) {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
-            }
-            if (event.getOperationType() == OperationType.DELETE) {
-                // Events fire pre-commit, but the resource already flushed the
-                // delete, so getUser(userId) returns null here. Skip the lookup:
-                // if the user was ever synced its ScimResource mapping still exists
-                // and ScimClient.delete propagates; otherwise delete short-circuits
-                // on NoResultException. The mapping's existence is the signal that
-                // the user was propagated, so the emailVerified gate is moot here.
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.delete(UserAdapter::new, userId));
             }
         }
         if (type == ResourceType.GROUP) {

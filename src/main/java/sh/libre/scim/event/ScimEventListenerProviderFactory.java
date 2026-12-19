@@ -26,9 +26,8 @@ public class ScimEventListenerProviderFactory implements EventListenerProviderFa
     public void postInit(KeycloakSessionFactory factory) {
         // postInit, not init: a refresh needs the session factory.
         RoleRefreshScheduler.start(factory);
-        if (ScimInternalEvents.supported()) {
-            factory.register(ScimInternalEvents::onEvent);
-        } else {
+        factory.register(ScimInternalEvents::onEvent);
+        if (!ScimInternalEvents.supported()) {
             LOGGER.info("SCIM: this Keycloak version does not name the user in group membership events, "
                 + "so only admin API membership changes are sent");
         }
