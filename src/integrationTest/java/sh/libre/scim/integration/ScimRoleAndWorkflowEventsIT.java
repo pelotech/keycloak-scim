@@ -119,6 +119,31 @@ class ScimRoleAndWorkflowEventsIT extends IntegrationTestBase {
                 .build()).getCount()));
     }
 
+    /**
+     * A step that fires no event of its own reaches the plugin only through
+     * the workflow step event. A custom step provider takes the same path.
+     */
+    @Test
+    void aWorkflowStepWithoutItsOwnEventSendsTheUser() throws Exception {
+        assumeVersionAtLeast(26, 6, "the workflow step event");
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        var r = newRealm();
+        String userId = createAdminUser(r.realm(), "rw-disable", "rw-disable@test.local");
+        awaitUserPostFor("rw-disable");
+        awaitScimIdle();
+
+        runWorkflow(r.name(), userId, "disable", """
+            {"uses": "disable-user"}""");
+        await().atMost(20, SECONDS).untilAsserted(() -> assertEquals(1,
+            wireMock.countRequestsMatching(putRequestedFor(urlPathMatching("/Users/.*"))
+                .withRequestBody(matchingJsonPath("$.userName", equalTo("rw-disable")))
+                .withRequestBody(matchingJsonPath("$.active", equalTo("false")))
+                .build()).getCount()));
+        awaitScimIdle();
+        assertEquals(1, putsFor("rw-disable"), "the step sends the user once");
+    }
+
     private TestRealm newRealm() {
         var r = newRealmWithScimAndLdapAndConfig(cfg ->
             cfg.put("user-extension-mappings", List.of("kcDept = " + ENTERPRISE_URN + ":department")));
