@@ -25,8 +25,8 @@ it.
 | Reconcile endpoint auth | Own bearer-token check | `AdminRealmResourceProvider` | Could change |
 | Deprecated calls | 3 Keycloak APIs | 1 replacement works on 26.0.8 | Should change (small) |
 | Tracing spans | `GlobalOpenTelemetry` | `TracingProvider` (26.1+) | Keep for now |
-| Worker threads | Own executor with back pressure | `ExecutorsProvider` | Keep |
-| Sync lease | Own JPA lease with heartbeat | `ClusterProvider.executeIfNotExecuted` | Keep |
+| Worker threads | Own executor with back pressure | `ExecutorsProvider` (unbounded queue) | Keep; add a drain on shutdown |
+| Sync lease | Own JPA lease with heartbeat | `ClusterProvider.executeIfNotExecuted` (no renewal) | Keep |
 | Truststore | JVM default | `TruststoreProvider` | Keep (it already works) |
 
 ## Findings
@@ -148,15 +148,63 @@ Nothing that the plugin uses was removed in 26.8.2.
 
 ### Keep
 
-- **Worker threads.** `ExecutorsProvider` gives named pools, but the
-  plugin's executor has a bounded queue and a blocking policy. That
-  keeps memory bounded under load.
-- **Sync lease.** `ClusterProvider.executeIfNotExecuted` has a fixed
-  timeout. The plugin's JPA lease has a heartbeat, so a long sync keeps
-  its lease and a crashed node loses it.
-- **Internal SPIs.** Keycloak logs that the plugin implements internal
-  SPIs (`jpa-entity-provider`, `realm-restapi-extension`,
-  `ldap-mapper`, `eventsListener`). No public SPI does the same work.
+#### Worker threads
+
+`ExecutorsProvider.getExecutor(name)` returns a plain `ExecutorService`.
+`DefaultExecutorsProviderFactory` (26.8.2) builds it with
+`Executors.newFixedThreadPool`, or with a `ThreadPoolExecutor` on an
+unbounded `LinkedBlockingQueue`. The caller cannot set the queue or the
+policy for a full queue.
+
+The plugin's pool (`ScimDispatcher`) has a bounded `ArrayBlockingQueue`
+(`scim.dispatch.queueCapacity`, default 256) and a blocking policy. When
+a SCIM server is slow or down, the queue fills and callers wait, so
+memory stays bounded. On Keycloak's executor, tasks would pile up in
+the queue until the heap runs out.
+
+A semaphore in front of Keycloak's executor could bound the open tasks.
+That would give Keycloak's thread settings and its shutdown. But it
+splits one mechanism over two places, and Keycloak's shutdown only calls
+`shutdown()` while the session factory closes, so queued tasks would
+fail anyway.
+
+Keycloak's executor does have one thing the plugin's pool lacks: it
+stops on shutdown. The plugin's threads are daemon threads, and no
+`close()` stops or drains the pool. On a graceful stop, up to 256
+queued tasks are lost: LDAP mapper sends, commit-time sends
+(memberships, brokered logins, role changes), and bulk-lane creates.
+Deletes are not queued; they are sent inside the delete's transaction.
+A full sync repairs the lost work. A changed users sync repairs users
+but not memberships. The plugin can add a bounded drain itself; see the
+roadmap.
+
+#### Sync lease
+
+`ClusterProvider.executeIfNotExecuted(key, timeoutSeconds, task)` takes
+a lock that expires after `timeoutSeconds`, runs the task, and removes
+the lock (`InfinispanClusterProvider`, 26.8.2). Nothing renews the lock
+while the task runs. So:
+
+- a sync longer than the timeout loses the lock without notice, and a
+  second node can start the same sync;
+- a long timeout makes a crashed node block syncs for that whole time.
+
+26.8.2 also has `DatabaseAwareClusterProvider`, which has the same
+contract.
+
+The plugin's `SyncLease` handles both cases. A heartbeat renews it every
+30 seconds. Any node may take a lease whose last renewal is older than
+120 seconds. A holder that cannot renew for 90 seconds stops itself. A
+run that reports no progress for 10 minutes stops renewing. The lease
+belongs to a run, not to a node. Its state is a row in the plugin's
+table, so it works the same with or without Infinispan, on 26.0.8 and
+26.8.2.
+
+#### Internal SPIs
+
+Keycloak logs that the plugin implements internal SPIs
+(`jpa-entity-provider`, `realm-restapi-extension`, `ldap-mapper`,
+`eventsListener`). No public SPI does the same work.
 
 ## Open questions
 
