@@ -57,6 +57,8 @@ public class ScimStorageProviderFactory
     public static final String SYNC_PAGE_MAX_SECONDS = "sync-page-max-seconds";
     public static final int DEFAULT_SYNC_PAGE_SIZE = 50;
     public static final int DEFAULT_SYNC_PAGE_MAX_SECONDS = 45;
+    public static final String SYNC_IMPORT_PAGE_SIZE = "sync-import-page-size";
+    public static final int DEFAULT_SYNC_IMPORT_PAGE_SIZE = 100;
 
     /**
      * Reads a whole-number setting that must be greater than zero, and falls
@@ -279,6 +281,16 @@ public class ScimStorageProviderFactory
                 .defaultValue("CREATE_LOCAL")
                 .add()
                 .property()
+                .name(SYNC_IMPORT_PAGE_SIZE)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Import page size")
+                .helpText("Resources asked for in each page of the remote list during sync-import. "
+                    + "Set it at or below the SCIM server's page limit. A server may send fewer; "
+                    + "the import then reads on from where the page stopped. Default "
+                    + DEFAULT_SYNC_IMPORT_PAGE_SIZE + ".")
+                .defaultValue(String.valueOf(DEFAULT_SYNC_IMPORT_PAGE_SIZE))
+                .add()
+                .property()
                 .name("sync-refresh")
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Enable refresh during sync")
@@ -415,6 +427,7 @@ public class ScimStorageProviderFactory
 
         requirePositiveIntIfSet(model, SYNC_PAGE_SIZE);
         requirePositiveIntIfSet(model, SYNC_PAGE_MAX_SECONDS);
+        requirePositiveIntIfSet(model, SYNC_IMPORT_PAGE_SIZE);
 
         // The client reads any value other than "deactivate" as delete, so a
         // typo would hard-delete users. Accept only the exact option values.

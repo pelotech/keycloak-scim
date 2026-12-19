@@ -198,7 +198,13 @@ Each step is one PR. Each PR must not change what goes on the wire.
    Change `Adapter.toPatchBuilder` to return a `PatchOpRequest`.
    One wire change is deliberate: the SDK's builder chain added an empty
    operation (`{}`) to each group member PATCH. The new body leaves it out.
-5. **Move bulk and the list import.** Add list paging.
+5. **Move bulk and the list import.** Add list paging. The import asks for
+   pages of `sync-import-page-size` (default 100) and imports each page before it reads the next. A
+   `DELETE_REMOTE` removes resources from the remote list, so the next
+   start index moves back by the number of deletes on the page. Three
+   small behavior changes come with it: a list page now uses the retry
+   policy, a rejected page fails the import with a classified error, and a
+   rejected `DELETE_REMOTE` counts as a failure, not as a removal.
 6. **Remove `scim-sdk-client`**, `KeepAliveConfigManipulator`, the
    `scim.http.maxConnPerRoute` and `scim.http.maxConnTotal` properties,
    and the Bouncy Castle excludes in the build.

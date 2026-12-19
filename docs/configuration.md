@@ -210,11 +210,12 @@ The LDAP component controls that.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `sync-import` | bool | `false` | When true, the plugin fetches users and groups from the SCIM server during sync and acts on each one, per `sync-import-action`. |
+| `sync-import` | bool | `false` | When true, the plugin fetches users and groups from the SCIM server during sync and acts on each one, per `sync-import-action`. It reads the remote list in pages of `sync-import-page-size` (`startIndex` and `count`), and a server may send smaller pages. |
 | `sync-import-action` | enum | `CREATE_LOCAL` | What to do when a remote SCIM user or group has no local Keycloak counterpart. Options: `NOTHING` (log only), `CREATE_LOCAL` (add to Keycloak), `DELETE_REMOTE` (remove from SCIM). Choose `DELETE_REMOTE` only for one-way deployments where Keycloak is the source of truth. |
 | `sync-refresh` | bool | `false` | Push eligible local users and groups to the SCIM server. This can create unmapped enabled users regardless of `user-provision-on-update`. With `group-patchOp=true`, group refresh omits membership. Combine with `sync-import=false` for outbound-only sync. |
 | `sync-on-error` | enum | `auto` | How the plugin handles a per-record failure in the sync loop. `auto` (default): the plugin skips the record and continues on a bad mapping, malformed data, a non-throttling 4xx response, or a 429 throttling response. It stops the run on an unreachable server or a 5xx response, since every remaining record would fail the same way. `continue`: always skip the failed record and keep going. `stop`: abort on the first failure of any kind. Options: `auto`, `continue`, `stop`. Against a SCIM server that throttles persistently, `auto` retries and skips one record after another, instead of aborting early. This can make a sync take much longer to finish, instead of failing fast. |
 | `sync-page-size` | int (string) | `50` | Number of users the plugin reads and pushes per `sync-refresh` transaction. This also sets how many throttled users in a row stop the run. Must be a whole number greater than zero. |
+| `sync-import-page-size` | int (string) | `100` | Number of resources the plugin asks for in each page of the remote list during `sync-import`. Set it at or below the SCIM server's page limit. A server may send fewer, and the import then reads on from where the page stopped. Must be a whole number greater than zero. |
 | `sync-page-max-seconds` | int (string) | `45` | Wall-clock limit for one `sync-refresh` page, checked between users. If a page runs past this limit, the plugin commits the work it already did, and the next page continues. Must be a whole number greater than zero. |
 
 `sync-on-error` governs both the import half and the refresh half of a
@@ -228,12 +229,12 @@ does nothing and returns an empty result. The plugin logs a line to say
 so, because an empty result alone looks the same as a sync that ran and
 found no work.
 
-The plugin rejects a bad `sync-page-size` or `sync-page-max-seconds` when
-you save the component, through the admin console or the REST API. A
-realm imported from a file skips this check, so a stored value can still
-be unusable. At sync time, the plugin falls back to the default for an
-unusable stored value, and logs a warning naming the component and the
-bad value.
+The plugin rejects a bad `sync-page-size`, `sync-page-max-seconds`, or
+`sync-import-page-size` when you save the component, through the admin
+console or the REST API. A realm imported from a file skips this check,
+so a stored value can still be unusable. At sync time, the plugin falls
+back to the default for an unusable stored value, and logs a warning
+naming the component and the bad value.
 
 #### Periodic sync and role refresh
 
@@ -1104,8 +1105,8 @@ runtime. Set them with `-D…` JVM flags on the Keycloak process.
 | `scim.dispatch.blockWarnMs` | `10000` | `ScimDispatcher` / bulk lane | How long a producer may stay blocked on a full queue before the plugin logs a back-pressure WARN and bumps a counter. A rising count signals a slow or wedged SCIM server that is throttling syncs. |
 | `scim.dispatch.bulkBatchSize` | `20` | bulk lane | Maximum number of SCIM operations the plugin combines into one `/Bulk` request (K). Must be at most the SCIM server's advertised `maxOperations`. An oversize batch draws a whole-request `413` or `400`, and that batch's creates are lost for that round. Set K conservatively. The plugin does not auto-discover this limit. Only relevant when a component has `bulk-enabled=true`. |
 | `scim.roles.refreshDelaySeconds` | `60` | `RoleRefreshScheduler` | Seconds between a role-structure change and the role refresh it requests. Several changes within this time make one refresh. |
-| `scim.http.maxConcurrent` | `32` | `KeycloakWireTransport` | The most SCIM requests that can be open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a transient fault and is retried. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy mappings, the truststore, and the hostname verification policy for these requests. Applies to create, replace, PATCH, delete, and get. |
-| `scim.tls.insecureHostnameVerification` | `false` | `ScimClient` | Applies only to `/Bulk` requests and the list import. Other SCIM requests use Keycloak's HTTP client and its hostname verification policy. A later release removes this property. When `true`, disables TLS hostname verification on those requests. The plugin then accepts any certificate the SCIM server presents, regardless of CN/SAN. Use this only as an escape hatch for development environments, internal CAs with CN drift, or explicitly-trusted self-signed setups. **Leave `false` in production.** With verification off, an attacker can position itself between the plugin and the SCIM server. It can then present a valid certificate for any domain, impersonate the SCIM server, and harvest bearer tokens. |
+| `scim.http.maxConcurrent` | `32` | `KeycloakWireTransport` | The most SCIM requests that can be open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a transient fault and is retried. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy mappings, the truststore, and the hostname verification policy for these requests. Applies to every SCIM request. |
+| `scim.tls.insecureHostnameVerification` | none | none | Has no effect. All SCIM requests use Keycloak's HTTP client and its hostname verification policy. A later release removes this property. |
 | `scim.sync.lease.simulateCrash` | `false` | `ScimSync` | Test aid. When `true`, a sync run takes its lease and then behaves as a crashed holder: no heartbeat, no release. Later syncs of that component are refused for 120 seconds, and a run longer than that can overlap the next one. The plugin logs a warning on every sync while it is set. Leave it unset in production. |
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.0.8` | integration tests | Overrides the Keycloak container image the test harness uses. The CI matrix uses this to verify both the minimum and the latest tested 26.x release. Not relevant to production. |
