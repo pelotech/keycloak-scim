@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.10.0](https://github.com/pelotech/keycloak-scim/compare/v1.9.0...v1.10.0) (2026-12-19)
+
+
+### Features
+
+* add group-filter and group-subgroup-of settings to limit group propagation ([#84](https://github.com/pelotech/keycloak-scim/issues/84)) ([7348705](https://github.com/pelotech/keycloak-scim/commit/7348705212a1b288fd9d8d5cf7d5a4902c025b39))
+* add optional user-provision-on-update setting ([#75](https://github.com/pelotech/keycloak-scim/issues/75)) ([626d7cb](https://github.com/pelotech/keycloak-scim/commit/626d7cbdf659cf6030035543f066635bcc752fba))
+* changed-users sync sends only users whose SCIM body changed ([#91](https://github.com/pelotech/keycloak-scim/issues/91)) ([d06aef0](https://github.com/pelotech/keycloak-scim/commit/d06aef01801aeb1de539997b49bb0c6220e1d62b))
+* push users created by an identity provider's first login ([#85](https://github.com/pelotech/keycloak-scim/issues/85)) ([11e004b](https://github.com/pelotech/keycloak-scim/commit/11e004b065c67494d820bcea6be3637bc056a9ba))
+* send a user changed by an identity provider at login ([#89](https://github.com/pelotech/keycloak-scim/issues/89)) ([a0b0672](https://github.com/pelotech/keycloak-scim/commit/a0b06727d9fb3484084705129ad62a011f38f713))
+* send group memberships that change inside Keycloak ([#88](https://github.com/pelotech/keycloak-scim/issues/88)) ([12e871d](https://github.com/pelotech/keycloak-scim/commit/12e871db791db02a254e1aa066ac25b82a3c82a7))
+* send user deletes from every Keycloak path ([#90](https://github.com/pelotech/keycloak-scim/issues/90)) ([c7b19fd](https://github.com/pelotech/keycloak-scim/commit/c7b19fda927f44b8a4ef70c2e6cf69097bde7fd6))
+* send users changed by role grants and workflow steps ([#92](https://github.com/pelotech/keycloak-scim/issues/92)) ([793c54a](https://github.com/pelotech/keycloak-scim/commit/793c54aa37190b5cb6235f616ec6741648510f59))
+
+
+### Bug fixes
+
+* bound how long an admin waits on a failing SCIM server ([#73](https://github.com/pelotech/keycloak-scim/issues/73)) ([96d3cae](https://github.com/pelotech/keycloak-scim/commit/96d3caec1313edd5914dc06145f576137522ba0b))
+* LDAP sync no longer pushes a stale cached user state to SCIM ([#95](https://github.com/pelotech/keycloak-scim/issues/95)) ([0bfb79e](https://github.com/pelotech/keycloak-scim/commit/0bfb79eb902bd4116cca1652ee5ce1ca72cdfeb6))
+* send a new user's group memberships when group-patchOp is on ([#86](https://github.com/pelotech/keycloak-scim/issues/86)) ([1b259ab](https://github.com/pelotech/keycloak-scim/commit/1b259ab2d06e7ec70935b592a3d9b47b90920e45))
+
+
+### Tests
+
+* backdate the simulated crash so the stale-lease test runs in 18 s ([#80](https://github.com/pelotech/keycloak-scim/issues/80)) ([6b4509e](https://github.com/pelotech/keycloak-scim/commit/6b4509e8de6a30ec0502ccbf3919833704fcaa79))
+* cover the brokered login that a required action delays ([#94](https://github.com/pelotech/keycloak-scim/issues/94)) ([c0ce5ec](https://github.com/pelotech/keycloak-scim/commit/c0ce5ecac3c1ee244a8bec9f9c2b5cbe2c9ac2bd))
+* keep one Keycloak per test fork across integration classes ([#82](https://github.com/pelotech/keycloak-scim/issues/82)) ([8ceb1ef](https://github.com/pelotech/keycloak-scim/commit/8ceb1ef906719d58e2f826c5de2bafac8ff0b1b9))
+* run integration classes in parallel and skip retry backoff in unit tests ([#78](https://github.com/pelotech/keycloak-scim/issues/78)) ([e9d88d7](https://github.com/pelotech/keycloak-scim/commit/e9d88d7ad673e077aeadd599bc382c1b7fddd000))
+* wait for idle SCIM work instead of fixed settle sleeps ([#81](https://github.com/pelotech/keycloak-scim/issues/81)) ([10f842f](https://github.com/pelotech/keycloak-scim/commit/10f842f2a3534c465be5bc3529002b579b26f46e))
+
+
+### Documentation
+
+* add a contributing guide that explains signed commits ([#83](https://github.com/pelotech/keycloak-scim/issues/83)) ([84df791](https://github.com/pelotech/keycloak-scim/commit/84df79191cbd57d1b07907b3f0fd8e5be07af4cc))
+* upgrade notes for 1.10 and a current roadmap ([#93](https://github.com/pelotech/keycloak-scim/issues/93)) ([095a574](https://github.com/pelotech/keycloak-scim/commit/095a5746ee74428208afc690ff6fe881459d560f))
+
 ## [1.9.0](https://github.com/pelotech/keycloak-scim/compare/v1.8.0...v1.9.0) (2026-11-11)
 
 
