@@ -21,6 +21,10 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * mapper or a workflow step) only record what changed. After the session's
  * transaction commits, the plugin sends each change once, on the worker pool.
  *
+ * <p>A brokered login records the user too, because the identity provider's
+ * data can change the user without any event. That send is skipped when the
+ * user's SCIM body did not change since the last send.
+ *
  * <p>Admin events still send at once, inside the request, so that
  * {@code rollback-strategy} works. They mark what they sent, and this class
  * then skips it. The LDAP mapper marks the users it handles, because it
@@ -33,6 +37,17 @@ public final class PendingChanges implements KeycloakTransaction {
     private static final Logger LOGGER = Logger.getLogger(PendingChanges.class);
     private static final String ATTRIBUTE = PendingChanges.class.getName() + ".";
     private static final String LDAP_ATTRIBUTE = ATTRIBUTE + "ldap.";
+    private static final String SENT_ATTRIBUTE = ATTRIBUTE + "sent.";
+
+    /** How to send a user. A stronger mode wins when one user is recorded twice. */
+    enum Send {
+        /** Only when the SCIM body changed since the last send. Creates nothing. */
+        IF_CHANGED,
+        /** Always, but do not create a user whose mapping is missing. */
+        NO_RECOVERY,
+        /** Always, and create the user again if its mapping is missing. */
+        RECOVERY
+    }
 
     /** One membership change. A later opposite change to the same pair cancels it. */
     record Membership(String groupId, String userId, boolean isAdd) {}
@@ -42,8 +57,7 @@ public final class PendingChanges implements KeycloakTransaction {
     /** Read when the first change is recorded, so the commit needs no database access. */
     private final List<String> componentIds;
     private final Map<String, Membership> memberships = new LinkedHashMap<>();
-    /** User id to whether a missing user mapping may be recovered (an add, not a remove). */
-    private final Map<String, Boolean> users = new LinkedHashMap<>();
+    private final Map<String, Send> users = new LinkedHashMap<>();
     private boolean done;
 
     private PendingChanges(KeycloakSession session, RealmModel realm) {
@@ -89,8 +103,24 @@ public final class PendingChanges implements KeycloakTransaction {
             pending.memberships.put(key, new Membership(groupId, userId, isAdd));
         }
         if (userChanges) {
-            pending.users.merge(userId, isAdd, Boolean::logicalOr);
+            pending.users.merge(userId, isAdd ? Send.RECOVERY : Send.NO_RECOVERY, PendingChanges::stronger);
         }
+    }
+
+    /**
+     * Records a login through an identity provider. The identity provider's
+     * data can change the user's attributes without an event. A user that
+     * this session already sent is not recorded.
+     */
+    public static void brokeredLogin(KeycloakSession session, RealmModel realm, String userId) {
+        if (marked(session, SENT_ATTRIBUTE + realm.getId()).contains(userId)) {
+            return;
+        }
+        of(session, realm).users.merge(userId, Send.IF_CHANGED, PendingChanges::stronger);
+    }
+
+    private static Send stronger(Send a, Send b) {
+        return a.compareTo(b) >= 0 ? a : b;
     }
 
     /** The admin path sent this membership change. */
@@ -103,6 +133,7 @@ public final class PendingChanges implements KeycloakTransaction {
 
     /** The admin path sent this user. */
     public static void userSent(KeycloakSession session, RealmModel realm, String userId) {
+        mark(session, SENT_ATTRIBUTE + realm.getId(), userId);
         var pending = existing(session, realm);
         if (pending != null) {
             pending.users.remove(userId);
@@ -114,9 +145,16 @@ public final class PendingChanges implements KeycloakTransaction {
      * session set, so that an LDAP import that fires no internal event costs
      * nothing more.
      */
-    @SuppressWarnings("unchecked")
     public static void handledByLdap(KeycloakSession session, RealmModel realm, String userId) {
-        String key = LDAP_ATTRIBUTE + realm.getId();
+        mark(session, LDAP_ATTRIBUTE + realm.getId(), userId);
+    }
+
+    private Set<String> handledByLdap() {
+        return marked(session, LDAP_ATTRIBUTE + realmId);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void mark(KeycloakSession session, String key, String userId) {
         var ids = (Set<String>) session.getAttribute(key);
         if (ids == null) {
             ids = new HashSet<>();
@@ -126,8 +164,8 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     @SuppressWarnings("unchecked")
-    private Set<String> handledByLdap() {
-        var ids = (Set<String>) session.getAttribute(LDAP_ATTRIBUTE + realmId);
+    private static Set<String> marked(KeycloakSession session, String key) {
+        var ids = (Set<String>) session.getAttribute(key);
         return ids == null ? Set.of() : ids;
     }
 
@@ -138,7 +176,7 @@ public final class PendingChanges implements KeycloakTransaction {
             .toList();
     }
 
-    Map<String, Boolean> users() {
+    Map<String, Send> users() {
         var result = new LinkedHashMap<>(users);
         result.keySet().removeAll(handledByLdap());
         return result;
@@ -163,21 +201,21 @@ public final class PendingChanges implements KeycloakTransaction {
      * Sends the users first, so that a recovered user has a mapping before its
      * membership PATCH. Each failure is logged and the rest still go out.
      */
-    static void send(ScimClient client, KeycloakSession workerSession, Map<String, Boolean> users,
+    static void send(ScimClient client, KeycloakSession workerSession, Map<String, Send> users,
             List<Membership> memberships) {
         var realm = workerSession.getContext().getRealm();
         var component = realm.getComponent(client.getComponentId());
         if (component.get("propagation-user", false)) {
-            users.forEach((userId, allowRecovery) -> {
+            users.forEach((userId, mode) -> {
                 var user = workerSession.users().getUserById(realm, userId);
                 if (user == null) {
                     return;
                 }
                 try {
-                    if (allowRecovery) {
-                        client.replace(UserAdapter::new, user);
-                    } else {
-                        client.replaceWithoutRecovery(user);
+                    switch (mode) {
+                        case RECOVERY -> client.replace(UserAdapter::new, user);
+                        case NO_RECOVERY -> client.replaceWithoutRecovery(user);
+                        case IF_CHANGED -> client.replaceIfChanged(user);
                     }
                 } catch (ScimPropagationException e) {
                     LOGGER.warnf(e, "SCIM: user %s update after an internal change failed", userId);

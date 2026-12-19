@@ -25,7 +25,9 @@ import org.keycloak.representations.idm.UserRepresentation;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -111,6 +113,51 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
 
         assertEquals(addsBefore + 1, memberAddPatchCount(), "one membership add, for beta");
         assertEquals(removesBefore + 1, memberRemovePatchCount(), "one membership remove, for alpha");
+    }
+
+    /**
+     * Every brokered login can change the user, because the identity provider
+     * syncs in FORCE mode. The plugin sends the user only when its SCIM body
+     * changed, so an unchanged login sends nothing.
+     */
+    @Test
+    void aReturningLoginSendsTheUserOnlyWhenItChanged() throws Exception {
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        String idpRealm = newIdentityProviderRealm("carol", "carol@test.local");
+        RealmResource realm = newBrokeringRealm(idpRealm);
+        String realmName = realm.toRepresentation().getRealm();
+        createGroup(realm, "brokered");
+        awaitGroupPostFor("brokered");
+
+        brokeredLogin(realmName, "carol", "password");
+        awaitUserPostFor("carol");
+        // The create stores no body hash. The first returning login sends the
+        // user once and stores the hash.
+        brokeredLogin(realmName, "carol", "password");
+        awaitScimIdle();
+        int putsBefore = userPutCount();
+
+        brokeredLogin(realmName, "carol", "password");
+        awaitScimIdle();
+        assertEquals(putsBefore, userPutCount(), "an unchanged login sends nothing");
+
+        var users = admin().realm(idpRealm).users();
+        var idpUser = users.search("carol", true).get(0);
+        idpUser.setFirstName("Caroline");
+        users.get(idpUser.getId()).update(idpUser);
+        brokeredLogin(realmName, "carol", "password");
+        awaitScimIdle();
+        assertEquals(putsBefore + 1, userPutCount(), "a changed login sends the user once");
+        wireMock.verify(putRequestedFor(urlPathMatching("/Users/.*"))
+            .withRequestBody(matchingJsonPath("$.name.givenName", equalTo("Caroline"))));
+    }
+
+    private int userPutCount() {
+        return wireMock.countRequestsMatching(putRequestedFor(urlPathMatching("/Users/.*")).build()).getCount();
     }
 
     /** Membership events name the user from Keycloak 26.4. Older versions skip the test. */

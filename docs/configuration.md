@@ -447,7 +447,8 @@ These changes make no admin event:
 
 - LDAP mappers
 - identity provider mappers (group memberships are sent on Keycloak 26.4
-  and later, see [scim event listener](#scim-event-listener))
+  and later, and a brokered login sends a changed user, see
+  [scim event listener](#scim-event-listener))
 - a client deleted through dynamic client registration
 - realm imports and partial imports
 - direct database edits
@@ -946,6 +947,24 @@ the user. The realm must use the `scim` listener.
   `sync-refresh=true` sends the full member list and corrects it. With
   `group-patchOp=true` (the default), a sync does not send members, so
   the membership stays wrong until it changes again.
+
+**Brokered logins.** At each login through an identity provider, the
+identity provider's data can change the user without an event. Examples:
+the identity provider's sync mode `FORCE`, or an attribute mapper in
+`FORCE` mode. So the listener records the user at each `LOGIN` event that
+names an identity provider. After the commit, the plugin compares the
+user's SCIM body with a hash of the last body it sent. It sends the user
+only when the body changed, so most logins send nothing. This works on
+all supported Keycloak versions.
+
+- The plugin does not create a user at login. An unmapped, deactivated,
+  or excluded user is skipped.
+- The first login of a new user does not send the user a second time.
+- The hash is not stored when a user is created, and an admin or account
+  change clears it. So the next brokered login after one of these sends
+  the user once and stores the hash.
+- A failure is logged as a warning and not retried. The next login sends
+  the user again, because the hash did not change.
 
 User propagation does not depend on email verification. A user create
 or update propagates to SCIM whether or not the email is confirmed.

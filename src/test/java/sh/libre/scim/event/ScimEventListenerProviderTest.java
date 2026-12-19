@@ -1,5 +1,7 @@
 package sh.libre.scim.event;
 
+import sh.libre.scim.core.PendingChanges;
+import static org.mockito.ArgumentMatchers.anyString;
 import org.junit.jupiter.api.Test;
 import org.keycloak.events.Details;
 import org.keycloak.events.Event;
@@ -265,5 +267,33 @@ class ScimEventListenerProviderTest {
     @Test
     void aFormRegistrationWaitsForEmailVerification() {
         verifyNoInteractions(routedRegister("form"));
+    }
+
+    private static KeycloakSession routedLogin(Map<String, String> details) {
+        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
+        when(session.getAttribute(anyString(), any())).thenReturn(null);
+        when(session.getContext().getRealm().getId()).thenReturn("realm-1");
+        when(session.getContext().getRealm().getComponentsStream()).thenAnswer(i -> Stream.empty());
+        var routing = new ScimEventListenerProvider(session);
+        routing.dispatcher = mock(ScimDispatcher.class);
+        var e = new Event();
+        e.setType(EventType.LOGIN);
+        e.setUserId("u1");
+        e.setDetails(details);
+        routing.onEvent(e);
+        verifyNoInteractions(routing.dispatcher);
+        return session;
+    }
+
+    @Test
+    void aBrokeredLoginRecordsTheUserForACommitTimeSend() {
+        var session = routedLogin(Map.of(Details.IDENTITY_PROVIDER, "upstream"));
+        verify(session.getTransactionManager()).enlistAfterCompletion(any(PendingChanges.class));
+    }
+
+    @Test
+    void aPasswordLoginRecordsNothing() {
+        var session = routedLogin(Map.of(Details.USERNAME, "alice"));
+        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
     }
 }

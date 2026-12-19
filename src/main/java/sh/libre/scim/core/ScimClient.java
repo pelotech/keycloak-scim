@@ -675,6 +675,38 @@ public class ScimClient {
     }
 
     /**
+     * Replaces a user only when its SCIM body differs from the last body sent.
+     * A brokered login calls this on every login, so most calls send nothing.
+     * Creates nothing: a user without a mapping, a deactivated mapping, or an
+     * excluded user is skipped. After a send, stores the new body hash.
+     *
+     * @throws ScimPropagationException if the push failed
+     */
+    public void replaceIfChanged(UserModel user) {
+        var adapter = getAdapter(UserAdapter::new);
+        adapter.apply(user);
+        if (Boolean.TRUE.equals(adapter.skip)) {
+            return;
+        }
+        var mapping = adapter.getMapping();
+        if (mapping == null || mapping.getDeactivatedAt() != null) {
+            LOGGER.debugf("Login of %s: no active mapping, nothing to update", adapter.getId());
+            return;
+        }
+        String hash = bodyHashOf(adapter);
+        if (hash.equals(mapping.getBodyHash())) {
+            LOGGER.debugf("Login of %s: SCIM body unchanged", adapter.getId());
+            return;
+        }
+        String externalIdBefore = mapping.getExternalId();
+        String hashBefore = mapping.getBodyHash();
+        if (replaceApplied(adapter, mapping)
+                && Objects.equals(externalIdBefore, adapter.getExternalId())) {
+            writeBodyHash(mapping, externalIdBefore, hashBefore, hash);
+        }
+    }
+
+    /**
      * Clears a user's body hash after an event sent that user. The event's
      * body may differ from the one the hash describes. The hash becomes a
      * fresh value that never equals a real hash, so the next role refresh
