@@ -22,10 +22,12 @@ import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.KeycloakTransactionManager;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
+import org.keycloak.models.cache.UserCache;
 
 import sh.libre.scim.core.PendingChanges.Membership;
 import sh.libre.scim.core.PendingChanges.Send;
@@ -55,6 +57,26 @@ class PendingChangesTest {
 
     private PendingChanges pending() {
         return PendingChanges.of(session, realm);
+    }
+
+    /**
+     * The send must run after the user cache invalidation. Otherwise a worker
+     * can read a stale cached user. The user cache session enlists its
+     * invalidation when it is created, so the send creates it first.
+     */
+    @Test
+    void theSendIsEnlistedAfterTheUserCacheInvalidation() {
+        var invalidation = mock(KeycloakTransaction.class);
+        when(session.getProvider(UserCache.class)).thenAnswer(i -> {
+            session.getTransactionManager().enlistAfterCompletion(invalidation);
+            return mock(UserCache.class);
+        });
+
+        PendingChanges.membership(session, realm, "g1", "u1", true, false);
+
+        var order = inOrder(session.getTransactionManager());
+        order.verify(session.getTransactionManager()).enlistAfterCompletion(invalidation);
+        order.verify(session.getTransactionManager()).enlistAfterCompletion(pending());
     }
 
     @Test

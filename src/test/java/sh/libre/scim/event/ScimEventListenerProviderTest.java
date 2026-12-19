@@ -275,6 +275,7 @@ class ScimEventListenerProviderTest {
         when(session.getAttribute(anyString(), any())).thenReturn(null);
         when(session.getContext().getRealm().getId()).thenReturn("realm-1");
         when(session.getContext().getRealm().getComponentsStream()).thenAnswer(i -> Stream.empty());
+        org.mockito.Mockito.doReturn(null).when(session).getProvider(org.keycloak.models.cache.UserCache.class);
         var routing = new ScimEventListenerProvider(session);
         routing.dispatcher = mock(ScimDispatcher.class);
         var e = new Event();
