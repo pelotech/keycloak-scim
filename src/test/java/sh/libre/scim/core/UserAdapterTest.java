@@ -2,8 +2,6 @@ package sh.libre.scim.core;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import de.captaingoldfish.scim.sdk.client.ScimClientConfig;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -188,9 +186,7 @@ class UserAdapterTest {
 
     /** Index the PATCH body's operations by path. */
     private Map<String, JsonNode> patchOpsByPath() throws Exception {
-        var requestBuilder = new ScimRequestBuilder(
-            "https://scim.example/scim/v2", ScimClientConfig.builder().build());
-        var body = adapter.toPatchBuilder(requestBuilder, "Users/ext-1").getResource();
+        var body = adapter.toPatch().toString();
         var byPath = new HashMap<String, JsonNode>();
         for (JsonNode op : new ObjectMapper().readTree(body).get("Operations")) {
             byPath.put(op.get("path").asText(), op);

@@ -11,8 +11,8 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.NoResultException;
 
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.builder.PatchBuilder;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.constants.enums.PatchOp;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import de.captaingoldfish.scim.sdk.common.resources.multicomplex.Member;
@@ -269,54 +269,34 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
     }
 
     @Override
-    public PatchBuilder<Group> toPatchBuilder(ScimRequestBuilder scimRequestBuilder, String url) {
+    public PatchOpRequest toPatch() {
         // A group UPDATE (rename / sync-refresh) carries only the group's own
         // attributes — never the member list. Membership is maintained
         // independently by single-member GROUP_MEMBERSHIP delta PATCHes and the
         // federated-import diff, so re-asserting the whole member list here (a
         // per-member external-id lookup plus a full-list re-send on every rename)
         // is both wasteful and unnecessary.
-        PatchBuilder<Group> patchBuilder = scimRequestBuilder.patch(url, Group.class);
-        patchBuilder.addOperation()
-            .path("displayName")
-            .op(PatchOp.REPLACE)
-            .value(displayName)
-            .next()
-            .op(PatchOp.REPLACE)
-            .path("externalId")
-            .value(id)
-            .build();
-        return patchBuilder;
+        var nodes = JsonNodeFactory.instance;
+        return new PatchOpRequest(List.of(
+            ScimPatchOps.replace("displayName", nodes.textNode(displayName)),
+            ScimPatchOps.replace("externalId", nodes.textNode(id))));
     }
 
     /**
      * Builds a minimal single-member PATCH for a {@code GROUP_MEMBERSHIP}
      * change — one ADD or one REMOVE — rather than re-sending the full member
-     * list as {@link #toPatchBuilder} does. This is the delta path: a user
-     * joining or leaving a 10k-member group produces a one-member request.
+     * list. This is the delta path: a user joining or leaving a 10k-member
+     * group produces a one-member request.
      */
-    public PatchBuilder<Group> toMembershipPatchBuilder(
-            ScimRequestBuilder scimRequestBuilder,
-            String url,
-            String userExternalId,
-            boolean isAdd) {
-        var patchBuilder = scimRequestBuilder.patch(url, Group.class);
+    public PatchOpRequest toMembershipPatch(String userExternalId, boolean isAdd) {
         if (isAdd) {
-            patchBuilder.addOperation()
-                .path("members")
-                .op(PatchOp.ADD)
-                .valueNodes(List.of(Member.builder().value(userExternalId).build()))
-                .next()
-                .build();
-        } else {
-            // RFC 7644 §3.5.2.2: filter path targets exactly this member.
-            patchBuilder.addOperation()
-                .path("members[value eq \"" + userExternalId + "\"]")
-                .op(PatchOp.REMOVE)
-                .next()
-                .build();
+            var members = JsonNodeFactory.instance.arrayNode()
+                .add(Member.builder().value(userExternalId).build());
+            return new PatchOpRequest(List.of(ScimPatchOps.op(PatchOp.ADD, "members", members)));
         }
-        return patchBuilder;
+        // RFC 7644 §3.5.2.2: filter path targets exactly this member.
+        return new PatchOpRequest(List.of(
+            ScimPatchOps.op(PatchOp.REMOVE, "members[value eq \"" + userExternalId + "\"]", null)));
     }
 
 }

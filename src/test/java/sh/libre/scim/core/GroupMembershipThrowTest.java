@@ -10,8 +10,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.builder.PatchBuilder;
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
+import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import jakarta.persistence.NoResultException;
 import jakarta.persistence.TypedQuery;
@@ -26,6 +25,8 @@ import org.keycloak.models.RealmModel;
 
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.jpa.ScimResource;
+import sh.libre.scim.wire.WireIOException;
+import sh.libre.scim.wire.WireResponse;
 
 /**
  * {@code patchGroupMembership} throws on hard failure (non-2xx or transport),
@@ -58,7 +59,7 @@ class GroupMembershipThrowTest {
 
     /** Adapter mock wired so {@code patchGroupMembership} reaches the PATCH send. */
     @SuppressWarnings("unchecked")
-    private GroupAdapter adapterSending(ServerResponse<Group> response) {
+    private GroupAdapter adapterSending() {
         var adapter = mock(GroupAdapter.class);
         adapter.skip = false;
         when(adapter.getType()).thenReturn("Group");
@@ -80,10 +81,7 @@ class GroupMembershipThrowTest {
         when(userQuery.getSingleResult()).thenReturn(userMapping);
         when(adapter.query("findById", "user-1", "User")).thenReturn(userQuery);
 
-        PatchBuilder<Group> patchBuilder = mock(PatchBuilder.class);
-        when(adapter.toMembershipPatchBuilder(any(), anyString(), anyString(), anyBoolean()))
-            .thenReturn(patchBuilder);
-        when(patchBuilder.sendRequest()).thenReturn(response);
+        when(adapter.toMembershipPatch(anyString(), anyBoolean())).thenReturn(new PatchOpRequest());
 
         return adapter;
     }
@@ -91,14 +89,10 @@ class GroupMembershipThrowTest {
     @Test
     @SuppressWarnings("unchecked")
     void hardHttpFailure_500_throwsTransient() {
-        ServerResponse<Group> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(500);
-        when(response.getResponseBody()).thenReturn("server error");
-
-        var adapter = adapterSending(response);
+        var adapter = adapterSending();
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
         var client = ScimClient.withoutBackoff(model(), session());
+        client.transport = (request, timeouts) -> new WireResponse(500, "server error");
 
         var ex = catchThrowableOfType(
             () -> client.patchGroupMembership(factory, "grp-1", "user-1", true),
@@ -162,14 +156,13 @@ class GroupMembershipThrowTest {
         when(userQuery.getSingleResult()).thenReturn(userMapping);
         when(adapter.query("findById", "user-1", "User")).thenReturn(userQuery);
 
-        PatchBuilder<Group> patchBuilder = mock(PatchBuilder.class);
-        when(adapter.toMembershipPatchBuilder(any(), anyString(), anyString(), anyBoolean()))
-            .thenReturn(patchBuilder);
-        when(patchBuilder.sendRequest())
-            .thenThrow(new jakarta.ws.rs.ProcessingException("connection refused"));
+        when(adapter.toMembershipPatch(anyString(), anyBoolean())).thenReturn(new PatchOpRequest());
 
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
         var client = ScimClient.withoutBackoff(model(), session());
+        client.transport = (request, timeouts) -> {
+            throw new WireIOException(WireIOException.Reason.OTHER, "connection refused", null);
+        };
 
         var ex = catchThrowableOfType(
             () -> client.patchGroupMembership(factory, "grp-1", "user-1", true),
@@ -183,12 +176,7 @@ class GroupMembershipThrowTest {
     @Test
     @SuppressWarnings("unchecked")
     void ensureGroupMembership_propagatesThrowOnHardFailure() {
-        ServerResponse<Group> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(500);
-        when(response.getResponseBody()).thenReturn("server error");
-
-        var adapter = adapterSending(response);
+        var adapter = adapterSending();
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
 
         var model = model();
@@ -203,6 +191,7 @@ class GroupMembershipThrowTest {
         when(groups.getGroupById(realm, "grp-1")).thenReturn(group);
 
         var client = ScimClient.withoutBackoff(model, session);
+        client.transport = (request, timeouts) -> new WireResponse(500, "server error");
 
         assertThatThrownBy(() -> client.ensureGroupMembership(factory, "grp-1", "user-1"))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);

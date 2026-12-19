@@ -8,7 +8,6 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import org.junit.jupiter.api.Test;
 import org.keycloak.common.util.MultivaluedHashMap;
@@ -16,6 +15,7 @@ import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
 
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.wire.WireResult;
 
 class ScimClientCreateResponseTest {
 
@@ -43,11 +43,7 @@ class ScimClientCreateResponseTest {
         Adapter<?, User> adapter = mock(Adapter.class);
         when(adapter.getId()).thenReturn("user-1");
 
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(400);
-        when(response.getResponseBody()).thenReturn("");
-        when(response.getResource()).thenReturn(null);
+        WireResult<User> response = new WireResult.Rejected<>(400, null, "");
 
         assertThatThrownBy(() -> client.handleCreateResponse(adapter, response))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);
@@ -65,9 +61,7 @@ class ScimClientCreateResponseTest {
         var created = new User();
         created.setId("remote-1");
 
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(true);
-        when(response.getResource()).thenReturn(created);
+        WireResult<User> response = new WireResult.Ok<>(201, created);
 
         boolean applied = client.handleCreateResponse(adapter, response);
 
@@ -81,8 +75,7 @@ class ScimClientCreateResponseTest {
     void successfulResponseWithoutResource_doesNotSaveMapping() {
         var client = newClient();
         Adapter<?, User> adapter = mock(Adapter.class);
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(true);
+        WireResult<User> response = new WireResult.Ok<>(201, null);
         assertThatThrownBy(() -> client.handleCreateResponse(adapter, response))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);
         verify(adapter, never()).saveMapping();
@@ -97,9 +90,7 @@ class ScimClientCreateResponseTest {
         Adapter<?, User> adapter = mock(Adapter.class);
         var created = new User();
         if (id != null) created.setId(id);
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(true);
-        when(response.getResource()).thenReturn(created);
+        WireResult<User> response = new WireResult.Ok<>(201, created);
         assertThatThrownBy(() -> client.handleCreateResponse(adapter, response))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);
         verify(adapter, never()).saveMapping();

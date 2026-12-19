@@ -14,8 +14,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleMapperModel;
 import sh.libre.scim.jpa.ScimResource;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.builder.PatchBuilder;
+import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.resources.ResourceNode;
 
 public abstract class Adapter<M extends RoleMapperModel, S extends ResourceNode> {
@@ -136,7 +135,7 @@ public abstract class Adapter<M extends RoleMapperModel, S extends ResourceNode>
 
     public abstract S toSCIM(Boolean addMeta);
 
-    public abstract PatchBuilder<S> toPatchBuilder(ScimRequestBuilder scimRequestBuilder, String url);
+    public abstract PatchOpRequest toPatch();
 
     public abstract Boolean entityExists();
 

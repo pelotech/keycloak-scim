@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
@@ -41,6 +42,7 @@ import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.SynchronizationResult;
 
 import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
 
@@ -51,6 +53,12 @@ import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimProvisionLock;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
+import sh.libre.scim.wire.KeycloakWireTransport;
+import sh.libre.scim.wire.ScimWire;
+import sh.libre.scim.wire.WireIOException;
+import sh.libre.scim.wire.WireRequest;
+import sh.libre.scim.wire.WireResult;
+import sh.libre.scim.wire.WireTransport;
 
 
 public class ScimClient {
@@ -88,6 +96,10 @@ public class ScimClient {
     private final int requestTimeoutSeconds;
     private final int connectTimeoutSeconds;
     private final int socketTimeoutSeconds;
+    private final WireTransport.Timeouts timeouts;
+    // Built on first use, so a test with a mock session needs no HTTP client.
+    // Package-private so a test can set a fake.
+    WireTransport transport;
 
     public ScimClient(ComponentModel model, KeycloakSession session) {
         this(model, session, new ScimAuthHeaders(model), defaultRetryConfig(),
@@ -118,6 +130,8 @@ public class ScimClient {
         this.requestTimeoutSeconds = requestTimeoutSeconds;
         this.connectTimeoutSeconds = connectTimeoutSeconds;
         this.socketTimeoutSeconds = socketTimeoutSeconds;
+        this.timeouts = new WireTransport.Timeouts(
+            connectTimeoutSeconds * 1000, socketTimeoutSeconds * 1000, requestTimeoutSeconds * 1000);
 
         scimRequestBuilder = new ScimRequestBuilder(scimApplicationBaseUrl, genScimClientConfig());
         registry = RetryRegistry.of(retryConfig);
@@ -244,9 +258,12 @@ public class ScimClient {
             // with isSuccess()=false. The result predicate below retries the
             // transient ones (429 + any 5xx — see isRetryableStatus). See
             // ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds.
-            .retryExceptions(ProcessingException.class, IORuntimeException.class)
+            // WireIOException is the same for requests on the Keycloak HTTP
+            // client: every I/O fault, a timeout included, retries.
+            .retryExceptions(ProcessingException.class, IORuntimeException.class, WireIOException.class)
             .retryOnResult(result ->
-                result instanceof ServerResponse<?> resp && isRetryableStatus(resp.getHttpStatus()))
+                result instanceof ServerResponse<?> resp && isRetryableStatus(resp.getHttpStatus())
+                    || result instanceof WireResult<?> wire && isRetryableStatus(wire.status()))
             .build();
     }
 
@@ -350,6 +367,29 @@ public class ScimClient {
             return classified;
         }
         return InvalidResponseFromScimEndpointException.transport(op, e);
+    }
+
+    private WireTransport transport() {
+        if (transport == null) {
+            transport = new KeycloakWireTransport(session, scimApplicationBaseUrl, auth.headers());
+        }
+        return transport;
+    }
+
+    /** Sends one request, with no retry and no token refresh. */
+    private <T extends ResourceNode> WireResult<T> send(WireRequest request, Class<T> type) {
+        return ScimWire.parse(request, transport().send(request, timeouts), type);
+    }
+
+    /**
+     * Sends a request with {@code retry}, inside the token refresh. The
+     * request is built again for each attempt, so a fault while it is built
+     * is handled the same way as a fault while it is sent.
+     */
+    private <T extends ResourceNode> WireResult<T> sendRetried(
+            Retry retry, Supplier<WireRequest> request, Class<T> type) {
+        return auth.sendWithAuthRefresh(
+            () -> retry.executeSupplier(() -> send(request.get(), type)), WireResult::status);
     }
 
     /**
@@ -476,7 +516,7 @@ public class ScimClient {
     // and provisionGroupForMembership() (which persists in a nested transaction
     // under a lock). Does NOT touch the mapping table — persistence is the
     // caller's concern.
-    private <S extends ResourceNode> ServerResponse<S> postResource(Adapter<?, S> adapter) {
+    private <S extends ResourceNode> WireResult<S> postResource(Adapter<?, S> adapter) {
         // Fixed retry name (was "create-" + adapter.getId()). With ScimClient
         // instances now cached across many calls in ScimDispatcher, per-id
         // names would let the RetryRegistry accumulate Retry instances
@@ -485,23 +525,16 @@ public class ScimClient {
         var retry = registry.retry("create");
 
         try (var span = TRACING.startSpan("scim.create", adapter.getType(), scimApplicationBaseUrl)) {
-            ServerResponse<S> response;
+            WireResult<S> response;
             try {
-                response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() -> {
-                    try {
-                        return scimRequestBuilder
-                        .create(adapter.getResourceClass(), ("/" + adapter.getSCIMEndpoint()).formatted())
-                        .setResource(adapter.toSCIM(false))
-                        .sendRequest();
-                    } catch (ResponseException e) {
-                        throw new RuntimeException(e);
-                    }
-                }));
+                response = sendRetried(retry,
+                    () -> ScimWire.create(adapter.getSCIMEndpoint(), adapter.toSCIM(false)),
+                    adapter.getResourceClass());
             } catch (RuntimeException e) {
                 span.recordError(e);
                 throw classifyCrudFailure("create " + adapter.getId(), e);
             }
-            span.setHttpStatus(response.getHttpStatus());
+            span.setHttpStatus(response.status());
             return response;
         }
     }
@@ -544,13 +577,13 @@ public class ScimClient {
         if (adapter.query("findById", adapter.getId()).getResultList().size() != 0) {
             return; // a concurrent worker provisioned + committed while we waited
         }
-        ServerResponse<Group> response = postResource(adapter);
-        if (!response.isSuccess()) {
+        WireResult<Group> response = postResource(adapter);
+        if (!response.isOk()) {
             LOGGER.warnf("Failed to provision group %s: HTTP %d %s",
-                    adapter.getId(), response.getHttpStatus(), response.getResponseBody());
+                    adapter.getId(), response.status(), response.detail());
             return;
         }
-        adapter.apply(response.getResource()); // captures the server-assigned external id
+        adapter.apply(response.resource()); // captures the server-assigned external id
         adapter.saveMapping(); // in this worker's own transaction; commits with it, releasing the lock
     }
 
@@ -597,18 +630,18 @@ public class ScimClient {
      *     or its successful response has no usable id.
      */
     // package-private for tests
-    <S extends ResourceNode> boolean handleCreateResponse(Adapter<?, S> adapter, ServerResponse<S> response) {
-        if (!response.isSuccess()) {
+    <S extends ResourceNode> boolean handleCreateResponse(Adapter<?, S> adapter, WireResult<S> response) {
+        if (!response.isOk()) {
             throw new InvalidResponseFromScimEndpointException(
-                response.getHttpStatus(),
-                "create " + adapter.getId() + ": " + response.getResponseBody());
+                response.status(),
+                "create " + adapter.getId() + ": " + response.detail());
         }
 
-        var created = response.getResource();
+        var created = response.resource();
         var remoteId = created == null ? null : created.getId().orElse(null);
         if (remoteId == null || remoteId.isBlank()) {
             throw new InvalidResponseFromScimEndpointException(
-                response.getHttpStatus(), "create " + adapter.getId() + ": the response has no id");
+                response.status(), "create " + adapter.getId() + ": the response has no id");
         }
 
         long t0 = System.nanoTime();
@@ -790,12 +823,12 @@ public class ScimClient {
      */
     // package-private for tests
     <S extends ResourceNode> void applyRecreate(
-            Adapter<?, S> adapter, ScimResource oldRow, ServerResponse<S> createResponse) {
-        var created = createResponse.getResource();
+            Adapter<?, S> adapter, ScimResource oldRow, WireResult<S> createResponse) {
+        var created = createResponse.resource();
         var newId = created == null ? null : created.getId().orElse(null);
         if (newId == null || newId.isBlank()) {
             throw new InvalidResponseFromScimEndpointException(
-                createResponse.getHttpStatus(),
+                createResponse.status(),
                 "re-create " + adapter.getId() + ": the response has no id");
         }
         var oldId = adapter.getExternalId();
@@ -849,56 +882,44 @@ public class ScimClient {
                     resource = outcome.mapping();
                 }
                 adapter.apply(resource);
-                String url = genScimUrl(adapter.getSCIMEndpoint(), adapter.getExternalId());
+                String endpoint = adapter.getSCIMEndpoint();
+                String externalId = adapter.getExternalId();
+                Class<S> type = adapter.getResourceClass();
                 var retry = registry.retry("replace");
-                ServerResponse<S> response;
+                WireResult<S> response;
                 boolean recreated = false;
                 try {
-                    response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() -> {
-                        try {
-                            if (usesPatch(this.model, adapter.getType())) {
-                                return adapter.toPatchBuilder(scimRequestBuilder, url)
-                                              .sendRequest();
-                            }
-                            else {
-                                return scimRequestBuilder
-                                    .update(url, adapter.getResourceClass())
-                                    .setResource(adapter.toSCIM(false))
-                                    .sendRequest();
-                            }
-                        } catch (ResponseException e) {
-                            throw new RuntimeException(e);
-                        }
-                    }));
+                    response = sendRetried(retry, () -> usesPatch(this.model, adapter.getType())
+                            ? ScimWire.patch(endpoint, externalId, adapter.toPatch())
+                            : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)),
+                        type);
                 } catch (RuntimeException e) {
                     span.recordError(e);
                     throw classifyCrudFailure("replace " + adapter.getId(), e);
                 }
-                if (!response.isSuccess()) {
-                    int statusCode = response.getHttpStatus();
+                if (!response.isOk()) {
+                    int statusCode = response.status();
                     if (statusCode == 405 && "Group".equals(adapter.getType()) && !usesPatch(this.model, "Group")) {
                         LOGGER.infof("PUT not supported (405) for group %s, falling back to PATCH", adapter.getId());
-                        response = adapter.toPatchBuilder(scimRequestBuilder, url).sendRequest();
+                        response = send(ScimWire.patch(endpoint, externalId, adapter.toPatch()), type);
                     }
-                    if (!response.isSuccess()) {
-                        int currentStatus = response.getHttpStatus();
+                    if (!response.isOk()) {
+                        int currentStatus = response.status();
                         if (recreatesAfterFailedReplace(currentStatus)) {
                             LOGGER.infof("Remote resource %s not found (%d), re-creating", adapter.getId(), currentStatus);
-                            ServerResponse<S> createResponse = scimRequestBuilder
-                                .create(adapter.getResourceClass(), ("/" + adapter.getSCIMEndpoint()).formatted())
-                                .setResource(adapter.toSCIM(false))
-                                .sendRequest();
-                            if (createResponse.isSuccess()) {
+                            WireResult<S> createResponse =
+                                send(ScimWire.create(endpoint, adapter.toSCIM(false)), type);
+                            if (createResponse.isOk()) {
                                 applyRecreate(adapter, resource, createResponse);
                                 recreated = true;
                             }
                             response = createResponse;
                         }
                     }
-                    if (!response.isSuccess()) {
+                    if (!response.isOk()) {
                         throw new InvalidResponseFromScimEndpointException(
-                            response.getHttpStatus(),
-                            "replace " + adapter.getId() + ": " + response.getResponseBody());
+                            response.status(),
+                            "replace " + adapter.getId() + ": " + response.detail());
                     }
                 }
                 // A re-create removed the old row. The new row has no flag.
@@ -909,7 +930,7 @@ public class ScimClient {
                     resource.setDeactivatedAt(null);
                     LOGGER.infof("Cleared deactivation flag for %s %s", adapter.getType(), adapter.getId());
                 }
-                span.setHttpStatus(response.getHttpStatus());
+                span.setHttpStatus(response.status());
                 return true;
             } catch (ScimPropagationException e) {
                 // Already classified (e.g. the final-failure throw above) — must
@@ -1027,27 +1048,21 @@ public class ScimClient {
 
                 var retry = registry.retry("delete");
 
-                ServerResponse<S> response;
+                WireResult<S> response;
                 try {
-                    response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() -> {
-                        try {
-                            return scimRequestBuilder.delete(genScimUrl(adapter.getSCIMEndpoint(), adapter.getExternalId()),
-                                                                        adapter.getResourceClass())
-                                                     .sendRequest();
-                        } catch (ResponseException e) {
-                            throw new RuntimeException(e);
-                        }
-                    }));
+                    response = sendRetried(retry,
+                        () -> ScimWire.delete(adapter.getSCIMEndpoint(), adapter.getExternalId()),
+                        adapter.getResourceClass());
                 } catch (RuntimeException e) {
                     span.recordError(e);
                     throw classifyCrudFailure("delete " + id, e);
                 }
 
-                span.setHttpStatus(response.getHttpStatus());
-                if (!response.isSuccess()) {
+                span.setHttpStatus(response.status());
+                if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
-                        response.getHttpStatus(),
-                        "delete " + id + ": " + response.getResponseBody());
+                        response.status(),
+                        "delete " + id + ": " + response.detail());
                 }
 
                 getEM().remove(resource);
@@ -1082,71 +1097,51 @@ public class ScimClient {
                     return;
                 }
                 adapter.apply(mapping);
-                String url = genScimUrl(adapter.getSCIMEndpoint(), adapter.getExternalId());
+                String endpoint = adapter.getSCIMEndpoint();
+                String externalId = adapter.getExternalId();
                 var retry = registry.retry("deactivate");
 
-                ServerResponse<User> response;
+                WireResult<User> response;
                 try {
                     if (usesPatch(this.model, "User")) {
-                        response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() -> {
-                            try {
-                                return scimRequestBuilder.patch(url, User.class)
-                                    .setPatchResource(deactivatePatch())
-                                    .sendRequest();
-                            } catch (ResponseException e) {
-                                throw new RuntimeException(e);
-                            }
-                        }));
+                        response = sendRetried(retry,
+                            () -> ScimWire.patch(endpoint, externalId, deactivatePatch()), User.class);
                     } else {
-                        ServerResponse<User> getResponse = auth.sendWithAuthRefresh(
-                            () -> retry.executeSupplier(() -> {
-                                try {
-                                    return scimRequestBuilder.get(url, User.class).sendRequest();
-                                } catch (ResponseException e) {
-                                    throw new RuntimeException(e);
-                                }
-                            }));
-                        span.setHttpStatus(getResponse.getHttpStatus());
-                        if (getResponse.getHttpStatus() == 404) {
+                        WireResult<User> getResponse = sendRetried(retry,
+                            () -> ScimWire.get(endpoint, externalId), User.class);
+                        span.setHttpStatus(getResponse.status());
+                        if (getResponse.status() == 404) {
                             markDeactivated(mapping, adapter.getId(), "remote already gone (404)");
                             return;
                         }
-                        if (!getResponse.isSuccess()) {
+                        if (!getResponse.isOk()) {
                             throw new InvalidResponseFromScimEndpointException(
-                                getResponse.getHttpStatus(),
-                                "deactivate (get) " + adapter.getId() + ": " + getResponse.getResponseBody());
+                                getResponse.status(),
+                                "deactivate (get) " + adapter.getId() + ": " + getResponse.detail());
                         }
-                        User remote = getResponse.getResource();
+                        User remote = getResponse.resource();
                         if (!remote.isActive().orElse(true)) {
                             markDeactivated(mapping, adapter.getId(), "remote already inactive");
                             return;
                         }
                         remote.setActive(false);
-                        response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() -> {
-                            try {
-                                return scimRequestBuilder
-                                    .update(url, User.class)
-                                    .setResource(remote)
-                                    .sendRequest();
-                            } catch (ResponseException e) {
-                                throw new RuntimeException(e);
-                            }
-                        }));
+                        response = sendRetried(retry,
+                            () -> ScimWire.replace(endpoint, externalId, remote), User.class);
                     }
                 } catch (RuntimeException e) {
                     span.recordError(e);
                     throw classifyCrudFailure("deactivate " + adapter.getId(), e);
                 }
 
-                span.setHttpStatus(response.getHttpStatus());
-                if (response.getHttpStatus() == 404) {
+                span.setHttpStatus(response.status());
+                if (response.status() == 404) {
                     markDeactivated(mapping, adapter.getId(), "remote already gone (404)");
                     return;
                 }
-                if (!response.isSuccess()) {
+                if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
-                        response.getHttpStatus(),
-                        "deactivate " + adapter.getId() + ": " + response.getResponseBody());
+                        response.status(),
+                        "deactivate " + adapter.getId() + ": " + response.detail());
                 }
                 markDeactivated(mapping, adapter.getId(), "set active:false");
             } catch (NoResultException e) {
@@ -1240,21 +1235,15 @@ public class ScimClient {
 
                 var userMapping = adapter.query("findById", userId, "User").getSingleResult();
                 String userExternalId = userMapping.getExternalId();
-                String url = genScimUrl(adapter.getSCIMEndpoint(), adapter.getExternalId());
+                String endpoint = adapter.getSCIMEndpoint();
+                String groupExternalId = adapter.getExternalId();
 
                 var retry = registry.retry("patchMembership");
-                ServerResponse<Group> response;
+                WireResult<Group> response;
                 try {
-                    response = auth.sendWithAuthRefresh(
-                        () -> retry.executeSupplier(() -> {
-                            try {
-                                return adapter.toMembershipPatchBuilder(
-                                        scimRequestBuilder, url, userExternalId, isAdd)
-                                    .sendRequest();
-                            } catch (ResponseException e) {
-                                throw new RuntimeException(e);
-                            }
-                        }));
+                    response = sendRetried(retry, () -> ScimWire.patch(
+                            endpoint, groupExternalId, adapter.toMembershipPatch(userExternalId, isAdd)),
+                        Group.class);
                 } catch (RuntimeException e) {
                     // Scopes ONLY the send, so the non-2xx throw below (a sibling
                     // statement) is not caught and re-classified here, and the
@@ -1264,12 +1253,12 @@ public class ScimClient {
                     throw classifyCrudFailure("patch membership " + groupId + "/" + userId, e);
                 }
 
-                span.setHttpStatus(response.getHttpStatus());
-                if (!response.isSuccess()) {
+                span.setHttpStatus(response.status());
+                if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
-                        response.getHttpStatus(),
+                        response.status(),
                         "PATCH membership group " + groupId + " / user " + userId
-                            + ": " + response.getResponseBody());
+                            + ": " + response.detail());
                 }
                 return true;
             } catch (NoResultException e) {

@@ -3,6 +3,7 @@ package sh.libre.scim.core;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
+import java.util.function.ToIntFunction;
 
 import de.captaingoldfish.scim.sdk.client.http.BasicAuth;
 import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
@@ -92,12 +93,17 @@ class ScimAuthHeaders {
     }
 
     <S extends ScimObjectNode> ServerResponse<S> sendWithAuthRefresh(Supplier<ServerResponse<S>> op) {
+        return sendWithAuthRefresh(op, ServerResponse::getHttpStatus);
+    }
+
+    /** Runs {@code op}. On a 401 or 403, gets a new token and runs it once more. */
+    <R> R sendWithAuthRefresh(Supplier<R> op, ToIntFunction<R> statusOf) {
         if (tokenSource == null) {
             return op.get();
         }
         refreshAuthHeader();
-        ServerResponse<S> r = op.get();
-        int status = r.getHttpStatus();
+        R r = op.get();
+        int status = statusOf.applyAsInt(r);
         if (status == 401 || status == 403) {
             tokenSource.invalidate();
             refreshAuthHeader();

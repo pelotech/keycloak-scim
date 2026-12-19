@@ -51,7 +51,9 @@ public final class KeycloakWireTransport implements WireTransport {
      * @param baseUrl the component's endpoint
      * @param headers headers for every request, for example auth and
      *     Content-Type. Without a Content-Type, requests send
-     *     {@code application/scim+json}.
+     *     {@code application/scim+json}. The transport reads this map on
+     *     each request, so a change to it applies to the next request. A null
+     *     value sends no header.
      */
     public KeycloakWireTransport(KeycloakSession session, String baseUrl, Map<String, String> headers) {
         this(session.getProvider(HttpClientProvider.class), baseUrl, headers, PERMITS);
@@ -62,7 +64,8 @@ public final class KeycloakWireTransport implements WireTransport {
         this.client = provider.getHttpClient();
         this.maxBodyBytes = provider.getMaxConsumedResponseSize();
         this.baseUrl = baseUrl;
-        this.headers = Map.copyOf(headers);
+        // Not a copy: the caller replaces the auth header when it re-mints a token.
+        this.headers = headers;
         this.permits = permits;
     }
 
@@ -100,7 +103,11 @@ public final class KeycloakWireTransport implements WireTransport {
                 .setConnectionRequestTimeout(timeouts.leaseMillis())
                 .build())
             .setHeader("Content-Type", SCIM_JSON);
-        headers.forEach(builder::setHeader);
+        headers.forEach((name, value) -> {
+            if (value != null) {
+                builder.setHeader(name, value);
+            }
+        });
         if (request.body() != null) {
             builder.setEntity(new StringEntity(request.body(), StandardCharsets.UTF_8));
         }

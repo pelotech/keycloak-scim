@@ -88,6 +88,23 @@ class KeycloakWireTransportTest {
     }
 
     @Test
+    void aHeaderChangedAfterConstructionIsSentAndANullValueIsNot() {
+        server.stubFor(any(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(201)));
+        var headers = new java.util.HashMap<String, String>();
+        headers.put("Authorization", "Bearer old");
+        headers.put("Content-Type", null);
+        var transport = transport(headers, new Semaphore(1));
+
+        // A token refresh replaces the header in the same map.
+        headers.put("Authorization", "Bearer new");
+        transport.send(new WireRequest(WireOp.CREATE, "/Users", "{}"), TIMEOUTS);
+
+        server.verify(postRequestedFor(urlEqualTo("/Users"))
+            .withHeader("Authorization", equalTo("Bearer new"))
+            .withHeader("Content-Type", equalTo("application/scim+json")));
+    }
+
+    @Test
     void aResponseWithoutABodyHasANullBody() {
         server.stubFor(any(urlPathEqualTo("/Users/r1")).willReturn(aResponse().withStatus(204)));
 

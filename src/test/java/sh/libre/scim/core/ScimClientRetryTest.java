@@ -1,6 +1,7 @@
 package sh.libre.scim.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -16,11 +17,12 @@ import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
 
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import io.github.resilience4j.core.IntervalFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
+import sh.libre.scim.wire.WireIOException;
+import sh.libre.scim.wire.WireResult;
 
 class ScimClientRetryTest {
 
@@ -82,14 +84,27 @@ class ScimClientRetryTest {
         var retry = Retry.of("sync-page-test", fastConfig);
         var calls = new AtomicInteger();
 
-        ServerResponse<User> response = mock(ServerResponse.class);
-        when(response.isSuccess()).thenReturn(false);
-        when(response.getHttpStatus()).thenReturn(503);
+        WireResult<User> response = new WireResult.Rejected<>(503, null, "");
 
         retry.executeSupplier(() -> {
             calls.incrementAndGet();
             return response;
         });
+
+        assertThat(calls.get()).isEqualTo(3);
+    }
+
+    @Test
+    void aWireTransportFaultIsRetried() {
+        var retry = Retry.of("wire-fault-test", RetryConfig.from(ScimClient.syncRetryConfig())
+            .intervalFunction(IntervalFunction.of(1))
+            .build());
+        var calls = new AtomicInteger();
+
+        catchThrowable(() -> retry.executeSupplier(() -> {
+            calls.incrementAndGet();
+            throw new WireIOException(WireIOException.Reason.READ_TIMEOUT, "read timed out", null);
+        }));
 
         assertThat(calls.get()).isEqualTo(3);
     }

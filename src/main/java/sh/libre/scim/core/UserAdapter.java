@@ -8,8 +8,6 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.builder.PatchBuilder;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.request.PatchRequestOperation;
 import de.captaingoldfish.scim.sdk.common.resources.User;
@@ -286,7 +284,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
      * server.
      */
     @Override
-    public PatchBuilder<User> toPatchBuilder(ScimRequestBuilder scimRequestBuilder, String url) {
+    public PatchOpRequest toPatch() {
         var user = toSCIM(false);
         var nodes = JsonNodeFactory.instance;
         var ops = new ArrayList<PatchRequestOperation>();
@@ -310,6 +308,6 @@ public class UserAdapter extends Adapter<UserModel, User> {
             }
         }
 
-        return scimRequestBuilder.patch(url, User.class).setPatchResource(new PatchOpRequest(ops));
+        return new PatchOpRequest(ops);
     }
 }
