@@ -3,7 +3,6 @@ package sh.libre.scim.core;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.NoResultException;
-import jakarta.ws.rs.ProcessingException;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -14,14 +13,7 @@ import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-
-import de.captaingoldfish.scim.sdk.client.ScimClientConfig;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.exceptions.IORuntimeException;
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.constants.enums.HttpMethod;
-import de.captaingoldfish.scim.sdk.common.exceptions.ResponseException;
 import de.captaingoldfish.scim.sdk.common.request.BulkRequest;
 import de.captaingoldfish.scim.sdk.common.request.BulkRequestOperation;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
@@ -75,7 +67,7 @@ public class ScimClient {
     private static final int DEFAULT_CONNECT_TIMEOUT_SECONDS = 30;
     private static final int DEFAULT_SOCKET_TIMEOUT_SECONDS = 30;
 
-    // Pool lease wait: time to get a free pooled connection. This never
+    // Lease wait: time to get a free request slot and pooled connection. This never
     // touches the network, so 1 second is ample.
     private static final int SYNC_PAGE_REQUEST_TIMEOUT_SECONDS = 1;
     // TCP connect. A same-region connect takes under 50ms, so 3 seconds
@@ -87,17 +79,14 @@ public class ScimClient {
 
     // Static so the static helpers below can log too.
     protected static final Logger LOGGER = Logger.getLogger(ScimClient.class);
-    final protected ScimRequestBuilder scimRequestBuilder;
     final protected RetryRegistry registry;
     final protected KeycloakSession session;
     final protected ComponentModel model;
     final protected String scimApplicationBaseUrl;
     final protected ScimAuthHeaders auth;
 
-    private final int requestTimeoutSeconds;
-    private final int connectTimeoutSeconds;
-    private final int socketTimeoutSeconds;
-    private final WireTransport.Timeouts timeouts;
+    // package-private for tests
+    final WireTransport.Timeouts timeouts;
     // Built on first use, so a test with a mock session needs no HTTP client.
     // Package-private so a test can set a fake.
     WireTransport transport;
@@ -128,13 +117,8 @@ public class ScimClient {
         this.session = session;
         this.scimApplicationBaseUrl = model.get("endpoint");
         this.auth = auth;
-        this.requestTimeoutSeconds = requestTimeoutSeconds;
-        this.connectTimeoutSeconds = connectTimeoutSeconds;
-        this.socketTimeoutSeconds = socketTimeoutSeconds;
         this.timeouts = new WireTransport.Timeouts(
             connectTimeoutSeconds * 1000, socketTimeoutSeconds * 1000, requestTimeoutSeconds * 1000);
-
-        scimRequestBuilder = new ScimRequestBuilder(scimApplicationBaseUrl, genScimClientConfig());
         registry = RetryRegistry.of(retryConfig);
     }
 
@@ -211,19 +195,6 @@ public class ScimClient {
             DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
-    /**
-     * Closes {@code client} and keeps any failure out of the caller's
-     * transaction. A throw from close would roll the transaction back and
-     * discard the mappings for resources the endpoint has already accepted.
-     */
-    static void closeQuietly(ScimClient client) {
-        try {
-            client.close();
-        } catch (RuntimeException e) {
-            LOGGER.warnf(e, "SCIM sync: a client did not close cleanly");
-        }
-    }
-
     /** Retry policy for background calls, which no person waits for. */
     static RetryConfig defaultRetryConfig() {
         return retryConfig(10, IntervalFunction.ofExponentialBackoff());
@@ -247,24 +218,16 @@ public class ScimClient {
         return RetryConfig.custom()
             .maxAttempts(maxAttempts)
             .intervalFunction(interval)
-            // Retry on both JAX-RS-level network errors (ProcessingException)
-            // and the SCIM SDK's own network-error wrapper (IORuntimeException
-            // — what Captain Goldfish throws when Apache HttpClient surfaces
-            // SocketException, NoHttpResponseException, etc.). Without
-            // IORuntimeException here, the entire retry policy is effectively
-            // dead code for this client stack — every real-world transient
-            // failure surfaces as IORuntimeException and bypasses retry.
+            // The transport throws WireIOException for every I/O fault, a
+            // timeout included, and all of them retry.
             //
-            // HTTP error responses do NOT throw; they return a ServerResponse
-            // with isSuccess()=false. The result predicate below retries the
-            // transient ones (429 + any 5xx — see isRetryableStatus). See
+            // An HTTP error response does not throw; it comes back as a
+            // WireResult. The result predicate retries the transient ones
+            // (429 + any 5xx — see isRetryableStatus). See
             // ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds.
-            // WireIOException is the same for requests on the Keycloak HTTP
-            // client: every I/O fault, a timeout included, retries.
-            .retryExceptions(ProcessingException.class, IORuntimeException.class, WireIOException.class)
+            .retryExceptions(WireIOException.class)
             .retryOnResult(result ->
-                result instanceof ServerResponse<?> resp && isRetryableStatus(resp.getHttpStatus())
-                    || result instanceof WireResult<?> wire && isRetryableStatus(wire.status()))
+                result instanceof WireResult<?> wire && isRetryableStatus(wire.status()))
             .build();
     }
 
@@ -315,38 +278,6 @@ public class ScimClient {
             ScimPatchOps.replace("active", JsonNodeFactory.instance.booleanNode(false))));
     }
 
-    protected ScimClientConfig genScimClientConfig() {
-        var builder = ScimClientConfig.builder()
-        .httpHeaders(auth.headers())
-        .connectTimeout(connectTimeoutSeconds)
-        .requestTimeout(requestTimeoutSeconds)
-        .socketTimeout(socketTimeoutSeconds)
-        .expectedHttpResponseHeaders(auth.expectedResponseHeaders())
-        // Override the SDK's hardcoded "no TCP connection reuse" + tiny
-        // default pool. See KeepAliveConfigManipulator's javadoc for the
-        // background — without this, every SCIM call pays full TCP
-        // handshake + teardown cost (~43 ms on localhost in our perf
-        // measurements).
-        .configManipulator(new KeepAliveConfigManipulator());
-
-        if (tlsHostnameVerificationDisabled()) {
-            // Operator-opted-out via -Dscim.tls.insecureHostnameVerification=true.
-            // Default is strict verification (the SDK / Apache HttpClient
-            // falls back to its default verifier when none is set). Use
-            // the escape hatch only for dev, internal-CA-with-CN-drift, or
-            // explicitly-trusted self-signed scenarios; production should
-            // leave it off.
-            builder = builder.hostnameVerifier((s, sslSession) -> true);
-        }
-
-        return builder.build();
-    }
-
-    // package-private for tests
-    static boolean tlsHostnameVerificationDisabled() {
-        return Boolean.getBoolean("scim.tls.insecureHostnameVerification");
-    }
-
     // 429 (rate-limited) + any 5xx are transient; retry with backoff.
     // 401/403 are deliberately excluded — sendWithAuthRefresh handles those
     // (token re-mint + one retry), and this retry runs inside that wrapper.
@@ -359,8 +290,7 @@ public class ScimClient {
      * Classifies an exception that escaped a CRUD retry supplier once the retry
      * budget was exhausted. An already-classified {@link ScimPropagationException}
      * (e.g. the non-2xx {@link InvalidResponseFromScimEndpointException}) passes
-     * through; anything else is a transport failure (a {@link ProcessingException},
-     * the SDK's {@link IORuntimeException}, or a wrapped {@link ResponseException})
+     * through; anything else is a transport failure (a {@link WireIOException})
      * and becomes a transient endpoint error. Package-private static as a test seam.
      */
     static ScimPropagationException classifyCrudFailure(String op, RuntimeException e) {
@@ -1829,9 +1759,5 @@ public class ScimClient {
         }
         ScimClientMetrics.CREATE_COUNT.add(created);
         return new BulkResult(created, skipped, failed);
-    }
-
-    public void close() {
-        scimRequestBuilder.close();
     }
 }

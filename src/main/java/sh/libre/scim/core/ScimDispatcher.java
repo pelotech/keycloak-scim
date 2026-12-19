@@ -320,12 +320,7 @@ public class ScimDispatcher implements AutoCloseable {
                             LOGGER.debugf("scim async: component %s gone", componentId);
                             return;
                         }
-                        var workerClient = new ScimClient(component, workerSession);
-                        try {
-                            op.accept(workerClient, workerSession);
-                        } finally {
-                            workerClient.close();
-                        }
+                        op.accept(new ScimClient(component, workerSession), workerSession);
                     });
                 } catch (RuntimeException e) {
                     LOGGER.errorf(e, "scim async dispatch failed for component %s", componentId);
@@ -396,8 +391,7 @@ public class ScimDispatcher implements AutoCloseable {
                                     || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) return;
                                 var u = ws.users().getUserById(wr, userId);
                                 if (u == null) return;
-                                var client = new ScimClient(component, ws);
-                                try { client.create(UserAdapter::new, u); } finally { client.close(); }
+                                new ScimClient(component, ws).create(UserAdapter::new, u);
                             });
                         } catch (RuntimeException e) {
                             LOGGER.errorf(e, "scim dispatchUserCreate failed for component %s", componentId);
@@ -489,13 +483,6 @@ public class ScimDispatcher implements AutoCloseable {
 
     @Override
     public void close() {
-        for (var c : clients.values()) {
-            try {
-                c.close();
-            } catch (RuntimeException e) {
-                LOGGER.warnf(e, "error closing ScimClient");
-            }
-        }
         clients.clear();
     }
 }

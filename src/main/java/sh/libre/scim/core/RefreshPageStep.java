@@ -159,30 +159,26 @@ final class RefreshPageStep implements PageStep<String> {
             // a separate piece of work. A sync is one long job, so its
             // configuration must stay the same from the first page to the last.
             var client = ScimClient.forSyncPage(model, session);
-            try {
-                var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
-                var page = new Page(after, size, queryRows(em, realmId, model.getId(), after, size));
-                var counters = new SynchronizationResult();
-                var transaction = session.getTransactionManager();
-                var rowProgress = processRows(page, throttleStreak,
-                    row -> {
-                        // A cache miss validates a federated user against its
-                        // directory and returns null if the entry is gone. A
-                        // cache hit returns the cached copy without that check;
-                        // removing such users is the reconciler's job.
-                        var user = session.users().getUserById(realm, row.id());
-                        return refreshLoaded(row.id(), user, counters,
-                            u -> client.refreshOne(UserAdapter::new, u, counters, policy, mode));
-                    },
-                    transaction::getRollbackOnly,
-                    leaseLost,
-                    () -> overBudget(start, clock.instant(), pageBudget),
-                    progressReporter);
-                return new PageOutcome<>(rowProgress.cursor(), rowProgress.progressed(),
-                    rowProgress.exhausted(), counters, rowProgress.stopReason());
-            } finally {
-                ScimClient.closeQuietly(client);
-            }
+            var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+            var page = new Page(after, size, queryRows(em, realmId, model.getId(), after, size));
+            var counters = new SynchronizationResult();
+            var transaction = session.getTransactionManager();
+            var rowProgress = processRows(page, throttleStreak,
+                row -> {
+                    // A cache miss validates a federated user against its
+                    // directory and returns null if the entry is gone. A
+                    // cache hit returns the cached copy without that check;
+                    // removing such users is the reconciler's job.
+                    var user = session.users().getUserById(realm, row.id());
+                    return refreshLoaded(row.id(), user, counters,
+                        u -> client.refreshOne(UserAdapter::new, u, counters, policy, mode));
+                },
+                transaction::getRollbackOnly,
+                leaseLost,
+                () -> overBudget(start, clock.instant(), pageBudget),
+                progressReporter);
+            return new PageOutcome<>(rowProgress.cursor(), rowProgress.progressed(),
+                rowProgress.exhausted(), counters, rowProgress.stopReason());
         });
     }
 

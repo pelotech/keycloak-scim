@@ -15,11 +15,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * inspects the artifact — but lives in this source set because that is where
  * the built JAR's path is wired in, via the keycloak.plugin.jar property.
  *
- * The rule so far is that BouncyCastle stays out. scim-sdk-client declares
- * bcprov/bcpkix for keystore-based mTLS, which we never configure, so
- * build.gradle.kts excludes them; bundling them puts org.bouncycastle.* in the
- * same packages as bc-fips on FIPS Keycloak images. A scim-sdk bump that starts
- * using BouncyCastle for real would otherwise reintroduce that on upgrade.
+ * Two rules. BouncyCastle stays out: bundling it puts org.bouncycastle.* in the
+ * same packages as bc-fips on FIPS Keycloak images. And the JAR ships no HTTP
+ * client: SCIM requests use Keycloak's own Apache HttpClient, so a bundled
+ * copy would only duplicate Keycloak's classes.
  *
  * To run: ./gradlew integrationTest
  */
@@ -47,12 +46,24 @@ class ShadedJarContentsIT {
     }
 
     @Test
-    void shadedJarStillBundlesTheScimSdk() throws Exception {
-        // Without this, an empty or mis-built JAR would satisfy the exclusion
-        // assertion above.
+    void shadedJarBundlesNoHttpClient() throws Exception {
+        List<String> offenders = jarEntryNames(name -> name.startsWith("org/apache/http/")
+            || name.startsWith("de/captaingoldfish/scim/sdk/client/"));
+
         assertTrue(
-            !jarEntryNames(name -> name.startsWith("de/captaingoldfish/scim/sdk/client/")).isEmpty(),
-            "shaded JAR should still bundle scim-sdk-client"
+            offenders.isEmpty(),
+            "shaded JAR must not bundle an HTTP client (Keycloak provides one); found "
+                + offenders.size() + " entries, e.g. " + offenders.subList(0, Math.min(5, offenders.size()))
+        );
+    }
+
+    @Test
+    void shadedJarStillBundlesTheScimSdkCommon() throws Exception {
+        // Without this, an empty or mis-built JAR would satisfy the exclusion
+        // assertions above.
+        assertTrue(
+            !jarEntryNames(name -> name.startsWith("de/captaingoldfish/scim/sdk/common/")).isEmpty(),
+            "shaded JAR should still bundle scim-sdk-common"
         );
     }
 

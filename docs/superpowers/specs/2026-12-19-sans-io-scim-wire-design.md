@@ -208,6 +208,9 @@ Each step is one PR. Each PR must not change what goes on the wire.
 6. **Remove `scim-sdk-client`**, `KeepAliveConfigManipulator`, the
    `scim.http.maxConnPerRoute` and `scim.http.maxConnTotal` properties,
    and the Bouncy Castle excludes in the build.
+   `ScimClient.close()` goes too, because the client now holds nothing to
+   release. The plugin JAR stops shipping Apache HttpClient, httpcore,
+   commons-codec, and commons-logging; Keycloak provides them.
 
 ### Changes that users see
 

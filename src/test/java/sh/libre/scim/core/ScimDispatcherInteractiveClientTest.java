@@ -29,7 +29,7 @@ class ScimDispatcherInteractiveClientTest {
 
             assertThat(received.get()).isNotNull();
             assertThat(received.get().registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
-            assertThat(received.get().genScimClientConfig().getSocketTimeout()).isEqualTo(10);
+            assertThat(received.get().timeouts.socketMillis()).isEqualTo(10_000);
         } finally {
             dispatcher.close();
         }

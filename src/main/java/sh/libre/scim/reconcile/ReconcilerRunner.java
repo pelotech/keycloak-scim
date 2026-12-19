@@ -142,12 +142,7 @@ public class ReconcilerRunner {
                             || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                             return;
                         }
-                        var workerClient = new ScimClient(component, workerSession);
-                        try {
-                            workerClient.delete(UserAdapter::new, userId);
-                        } finally {
-                            workerClient.close();
-                        }
+                        new ScimClient(component, workerSession).delete(UserAdapter::new, userId);
                     });
                 }));
             }
@@ -263,12 +258,7 @@ public class ReconcilerRunner {
                     || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                     return;
                 }
-                var workerClient = new ScimClient(component, workerSession);
-                try {
-                    workerClient.delete(GroupAdapter::new, groupId);
-                } finally {
-                    workerClient.close();
-                }
+                new ScimClient(component, workerSession).delete(GroupAdapter::new, groupId);
             }));
     }
 }

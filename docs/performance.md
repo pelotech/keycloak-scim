@@ -132,7 +132,7 @@ teardown on every call, paying the 30+ ms TCP cost each time.
 
 The SDK calls a registered `ConfigManipulator`'s
 `modifyHttpClientConfig` *after* that line, so the plugin can flip it
-back. This is implemented in `KeepAliveConfigManipulator`:
+back. This was implemented in `KeepAliveConfigManipulator`:
 
 - Restore `DefaultConnectionReuseStrategy.INSTANCE`. This honors
   server Keep-Alive headers, with default-keepalive HTTP/1.1.
@@ -160,6 +160,11 @@ Lazy import sees a bigger per-request improvement (−37%), because its
 concurrent request count is lower. Each `users().search()` is a
 separate admin REST round-trip, which gives keepalive more time to
 pay off between calls.
+
+Later, the plugin stopped using the SDK's HTTP client. SCIM requests now
+use Keycloak's HTTP client, which keeps connections alive. Keycloak's
+`spi-connections-http-client-default-*` options set its pool.
+`KeepAliveConfigManipulator` is gone.
 
 ### Where the residual ~30 ms comes from: it's the test rig
 
@@ -204,6 +209,11 @@ Run it yourself:
 ```sh
 ./gradlew performanceTest --tests sh.libre.scim.perf.HttpLayerBenchmark
 ```
+
+The third path now times the plugin's own send path, `ScimWire` on
+`KeycloakWireTransport`, in place of the SDK. One run on the same machine
+after that change: JDK 0.46 ms, Apache 0.23 ms, the plugin's path
+0.33 ms. The plugin's layer still costs a fraction of a millisecond.
 
 #### What this means for production
 

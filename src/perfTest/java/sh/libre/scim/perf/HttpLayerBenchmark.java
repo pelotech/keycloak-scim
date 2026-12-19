@@ -1,9 +1,6 @@
 package sh.libre.scim.perf;
 
 import com.github.tomakehurst.wiremock.WireMockServer;
-import de.captaingoldfish.scim.sdk.client.ScimClientConfig;
-import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import de.captaingoldfish.scim.sdk.common.resources.complex.Name;
 import de.captaingoldfish.scim.sdk.common.resources.multicomplex.Email;
@@ -22,7 +19,12 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import sh.libre.scim.core.KeepAliveConfigManipulator;
+import org.keycloak.connections.httpclient.HttpClientProvider;
+import org.keycloak.models.KeycloakSession;
+
+import sh.libre.scim.wire.KeycloakWireTransport;
+import sh.libre.scim.wire.ScimWire;
+import sh.libre.scim.wire.WireTransport;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,7 +33,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
@@ -54,13 +60,13 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options
  *   <li><strong>JDK HttpClient</strong> ({@code java.net.http.HttpClient}) —
  *       the JVM's built-in HTTP/1.1 client with default keepalive. Establishes
  *       a JDK-level floor for the platform.</li>
- *   <li><strong>Apache HttpClient + our keepalive config</strong> — the same
- *       knobs {@link KeepAliveConfigManipulator} applies (keepalive on,
- *       maxPerRoute=32). This is what the SCIM SDK uses underneath.</li>
- *   <li><strong>SCIM SDK ScimRequestBuilder.create</strong> — the full
- *       send-a-User code path used by {@code ScimClient.create}: SCIM
- *       resource serialization, JSON marshal, HTTP round-trip, response
- *       deserialize.</li>
+ *   <li><strong>Apache HttpClient 4</strong> with keepalive and a pool of 32
+ *       per route: the client library Keycloak's {@code HttpClientProvider}
+ *       hands the plugin.</li>
+ *   <li><strong>The plugin's send path</strong>: {@code ScimWire.create} and
+ *       {@code ScimWire.parse} on {@code KeycloakWireTransport}, over the
+ *       client from (B). This is the path {@code ScimClient.create} takes:
+ *       SCIM resource serialization, HTTP round-trip, response parse.</li>
  * </ol>
  *
  * <p>Reading the output:
@@ -68,7 +74,7 @@ import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options
  *   <li>(A) ≈ a few ms ⇒ TCP loopback is fine; the perf test's 30 ms floor
  *       is environmental (container hop / SSH tunnel).</li>
  *   <li>(B) − (A) ⇒ Apache HttpClient overhead.</li>
- *   <li>(C) − (B) ⇒ SCIM SDK overhead (serialization + resource construction).</li>
+ *   <li>(C) − (B) ⇒ plugin overhead (serialization, headers, parse).</li>
  * </ul>
  *
  * <p>Not part of {@code check}; invoke as
@@ -114,19 +120,19 @@ public class HttpLayerBenchmark {
 
         long jdkAvgUs = runJdkHttpClient();
         long apacheAvgUs = runApacheHttpClient();
-        long sdkAvgUs = runScimSdk();
+        long wireAvgUs = runWireTransport();
 
         System.out.println("[perf] HttpLayerBenchmark summary (avg per request):");
         System.out.printf("  JDK   HttpClient                : %6d µs (%.2f ms)%n",
             jdkAvgUs, jdkAvgUs / 1000.0);
-        System.out.printf("  Apache HttpClient + our config : %6d µs (%.2f ms)%n",
+        System.out.printf("  Apache HttpClient              : %6d µs (%.2f ms)%n",
             apacheAvgUs, apacheAvgUs / 1000.0);
-        System.out.printf("  SCIM SDK ScimRequestBuilder    : %6d µs (%.2f ms)%n",
-            sdkAvgUs, sdkAvgUs / 1000.0);
+        System.out.printf("  ScimWire + transport           : %6d µs (%.2f ms)%n",
+            wireAvgUs, wireAvgUs / 1000.0);
         System.out.printf("  Apache - JDK (Apache overhead) : %6d µs%n",
             apacheAvgUs - jdkAvgUs);
-        System.out.printf("  SDK    - Apache (SDK overhead) : %6d µs%n",
-            sdkAvgUs - apacheAvgUs);
+        System.out.printf("  Wire   - Apache (plugin cost)  : %6d µs%n",
+            wireAvgUs - apacheAvgUs);
     }
 
     private long runJdkHttpClient() throws Exception {
@@ -151,20 +157,7 @@ public class HttpLayerBenchmark {
     }
 
     private long runApacheHttpClient() throws Exception {
-        // Same knobs KeepAliveConfigManipulator applies in production: honor
-        // keepalive headers, default-keepalive duration, raise pool size.
-        HttpClientBuilder builder = HttpClients.custom()
-            .setConnectionReuseStrategy(DefaultConnectionReuseStrategy.INSTANCE)
-            .setKeepAliveStrategy(DefaultConnectionKeepAliveStrategy.INSTANCE)
-            .setMaxConnPerRoute(32)
-            .setMaxConnTotal(64)
-            .setDefaultRequestConfig(RequestConfig.custom()
-                .setConnectTimeout(5_000)
-                .setSocketTimeout(5_000)
-                .setConnectionRequestTimeout(5_000)
-                .build());
-
-        try (CloseableHttpClient client = builder.build()) {
+        try (CloseableHttpClient client = apacheClient()) {
             String body = "{\"userName\":\"x\",\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"]}";
 
             for (int i = 0; i < WARMUP; i++) {
@@ -190,46 +183,53 @@ public class HttpLayerBenchmark {
         }
     }
 
-    private long runScimSdk() {
-        ScimClientConfig cfg = ScimClientConfig.builder()
-            .connectTimeout(5)
-            .requestTimeout(5)
-            .socketTimeout(5)
-            .hostnameVerifier((s, sslSession) -> true)
-            .configManipulator(new KeepAliveConfigManipulator())
-            .build();
-
-        ScimRequestBuilder builder = new ScimRequestBuilder(baseUrl, cfg);
-
-        // Construct a User once; reuse the resource definition. .setResource
-        // mutates per-call but the builder pattern doesn't reuse a User
-        // instance across calls (each .create() returns a fresh builder).
-        for (int i = 0; i < WARMUP; i++) {
-            sendOneScimUser(builder, "warmup-" + i);
-        }
-        long start = System.nanoTime();
-        for (int i = 0; i < N; i++) {
-            sendOneScimUser(builder, "u-" + i);
-        }
-        return ((System.nanoTime() - start) / 1000) / N;
+    // Keepalive on, pool of 32 per route: close to the client Keycloak builds.
+    private static CloseableHttpClient apacheClient() {
+        HttpClientBuilder builder = HttpClients.custom()
+            .setConnectionReuseStrategy(DefaultConnectionReuseStrategy.INSTANCE)
+            .setKeepAliveStrategy(DefaultConnectionKeepAliveStrategy.INSTANCE)
+            .setMaxConnPerRoute(32)
+            .setMaxConnTotal(64)
+            .setDefaultRequestConfig(RequestConfig.custom()
+                .setConnectTimeout(5_000)
+                .setSocketTimeout(5_000)
+                .setConnectionRequestTimeout(5_000)
+                .build());
+        return builder.build();
     }
 
-    private void sendOneScimUser(ScimRequestBuilder builder, String userName) {
+    private long runWireTransport() throws Exception {
+        try (CloseableHttpClient client = apacheClient()) {
+            var provider = mock(HttpClientProvider.class);
+            when(provider.getHttpClient()).thenReturn(client);
+            when(provider.getMaxConsumedResponseSize()).thenReturn(10_000_000L);
+            var session = mock(KeycloakSession.class);
+            when(session.getProvider(HttpClientProvider.class)).thenReturn(provider);
+            var transport = new KeycloakWireTransport(session, baseUrl, Map.of());
+            var timeouts = new WireTransport.Timeouts(5_000, 5_000, 5_000);
+
+            for (int i = 0; i < WARMUP; i++) {
+                sendOneScimUser(transport, timeouts, "warmup-" + i);
+            }
+            long start = System.nanoTime();
+            for (int i = 0; i < N; i++) {
+                sendOneScimUser(transport, timeouts, "u-" + i);
+            }
+            return ((System.nanoTime() - start) / 1000) / N;
+        }
+    }
+
+    private static void sendOneScimUser(KeycloakWireTransport transport, WireTransport.Timeouts timeouts,
+            String userName) {
         User user = User.builder()
             .userName(userName)
             .name(Name.builder().givenName("g").familyName("f").build())
             .emails(List.of(Email.builder().value(userName + "@example.com").build()))
             .build();
-        try {
-            ServerResponse<User> resp = builder
-                .create(User.class, "/Users")
-                .setResource(user)
-                .sendRequest();
-            if (!resp.isSuccess()) {
-                throw new IllegalStateException("scim create failed: " + resp.getHttpStatus());
-            }
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        var request = ScimWire.create("Users", user);
+        var result = ScimWire.parse(request, transport.send(request, timeouts), User.class);
+        if (!result.isOk()) {
+            throw new IllegalStateException("scim create failed: " + result.status());
         }
     }
 }

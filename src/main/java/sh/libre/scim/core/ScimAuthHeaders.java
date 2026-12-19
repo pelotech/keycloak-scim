@@ -1,13 +1,11 @@
 package sh.libre.scim.core;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import java.util.function.ToIntFunction;
-
-import de.captaingoldfish.scim.sdk.client.http.BasicAuth;
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
-import de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode;
 
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.httpclient.HttpClientProvider;
@@ -16,20 +14,19 @@ import org.keycloak.models.KeycloakSession;
 import com.google.common.net.HttpHeaders;
 
 /**
- * Owns the outbound-auth concern for a {@link ScimClient}: the HTTP header maps
- * handed to the SCIM SDK request builder, and the token-refresh-on-401/403 retry
- * for {@code CLIENT_CREDENTIALS} mode.
+ * Owns the outbound-auth concern for a {@link ScimClient}: the HTTP headers
+ * for each SCIM request, and the token-refresh-on-401/403 retry for
+ * {@code CLIENT_CREDENTIALS} mode.
  *
- * <p>{@link #headers()} returns the live map instance (NOT a copy): it is shared
- * by reference with the SDK request builder via {@code ScimClient.genScimClientConfig},
- * and {@link #refreshAuthHeader()} mutates that same instance so a re-minted token
- * is picked up on the retry. Returning a defensive copy here would silently break
- * token refresh.
+ * <p>{@link #headers()} returns the live map instance (NOT a copy): the
+ * client's {@code KeycloakWireTransport} reads it on each request, and
+ * {@link #refreshAuthHeader()} mutates that same instance so a re-minted token
+ * is picked up on the retry. Returning a defensive copy here would silently
+ * break token refresh.
  */
 class ScimAuthHeaders {
 
     private final Map<String, String> defaultHeaders = new HashMap<>();
-    private final Map<String, String> expectedResponseHeaders = new HashMap<>();
     final OAuthClientCredentialsTokenSource tokenSource;
 
     ScimAuthHeaders(ComponentModel model, KeycloakSession session) {
@@ -75,16 +72,10 @@ class ScimAuthHeaders {
         return defaultHeaders;
     }
 
-    Map<String, String> expectedResponseHeaders() {
-        return expectedResponseHeaders;
-    }
-
+    // The same value the SCIM SDK sent: user:password in UTF-8, Base64.
     protected String BasicAuthentication(String username, String password) {
-        return BasicAuth.builder()
-            .username(username)
-            .password(password)
-            .build()
-            .getAuthorizationHeaderValue();
+        return "Basic " + Base64.getEncoder()
+            .encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
     }
 
     protected String BearerAuthentication(String token) {
@@ -94,10 +85,6 @@ class ScimAuthHeaders {
     private void refreshAuthHeader() {
         assert tokenSource != null;
         defaultHeaders.put(HttpHeaders.AUTHORIZATION, tokenSource.currentAuthorizationHeader());
-    }
-
-    <S extends ScimObjectNode> ServerResponse<S> sendWithAuthRefresh(Supplier<ServerResponse<S>> op) {
-        return sendWithAuthRefresh(op, ServerResponse::getHttpStatus);
     }
 
     /** Runs {@code op}. On a 401 or 403, gets a new token and runs it once more. */
