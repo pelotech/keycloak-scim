@@ -90,14 +90,14 @@ public class ScimClient {
     private final int socketTimeoutSeconds;
 
     public ScimClient(ComponentModel model, KeycloakSession session) {
-        this(model, session, new ScimAuthHeaders(model), defaultRetryConfig(),
+        this(model, session, new ScimAuthHeaders(model, session), defaultRetryConfig(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
     // package-private for tests: the default retry policy with 1 ms waits, so
     // a test of a failure that exhausts the retries does not wait ~37 s.
     static ScimClient withoutBackoff(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session),
             RetryConfig.from(defaultRetryConfig()).intervalFunction(IntervalFunction.of(1)).build(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
@@ -153,7 +153,7 @@ public class ScimClient {
      * </ul>
      */
     static ScimClient forSyncPage(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
             SYNC_PAGE_REQUEST_TIMEOUT_SECONDS, SYNC_PAGE_CONNECT_TIMEOUT_SECONDS,
             SYNC_PAGE_SOCKET_TIMEOUT_SECONDS);
     }
@@ -176,7 +176,7 @@ public class ScimClient {
      * rolls the person's change back.
      */
     static ScimClient forInteractive(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
             SYNC_PAGE_REQUEST_TIMEOUT_SECONDS, SYNC_PAGE_CONNECT_TIMEOUT_SECONDS,
             SYNC_PAGE_SOCKET_TIMEOUT_SECONDS);
     }
@@ -191,7 +191,7 @@ public class ScimClient {
      * list, and that one response can take far longer than a push.
      */
     static ScimClient forBatchSync(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS,
             DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }

@@ -9,6 +9,8 @@ import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode;
 
 import org.keycloak.component.ComponentModel;
+import org.keycloak.connections.httpclient.HttpClientProvider;
+import org.keycloak.models.KeycloakSession;
 
 import com.google.common.net.HttpHeaders;
 
@@ -29,8 +31,8 @@ class ScimAuthHeaders {
     private final Map<String, String> expectedResponseHeaders = new HashMap<>();
     final OAuthClientCredentialsTokenSource tokenSource;
 
-    ScimAuthHeaders(ComponentModel model) {
-        this(model, buildTokenSourceFromModel(model));
+    ScimAuthHeaders(ComponentModel model, KeycloakSession session) {
+        this(model, buildTokenSourceFromModel(model, session));
     }
 
     // package-private for tests: inject an explicit token source (stub minter)
@@ -56,12 +58,14 @@ class ScimAuthHeaders {
         defaultHeaders.put(HttpHeaders.CONTENT_TYPE, model.get("content-type"));
     }
 
-    private static OAuthClientCredentialsTokenSource buildTokenSourceFromModel(ComponentModel model) {
+    private static OAuthClientCredentialsTokenSource buildTokenSourceFromModel(ComponentModel model,
+            KeycloakSession session) {
         if ("CLIENT_CREDENTIALS".equals(model.get("auth-mode"))) {
             return new OAuthClientCredentialsTokenSource(
                 model.getId(),
                 OAuthConfig.from(model),
-                new OAuthClientCredentialsTokenSource.HttpTokenMinter(model.getId()));
+                new OAuthClientCredentialsTokenSource.HttpTokenMinter(model.getId(),
+                    () -> session.getProvider(HttpClientProvider.class).getHttpClient()));
         }
         return null;
     }

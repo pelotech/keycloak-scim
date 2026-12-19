@@ -11,6 +11,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantLock;
 import org.apache.http.HttpEntity;
 import org.apache.http.client.methods.CloseableHttpResponse;
@@ -18,7 +19,9 @@ import org.apache.http.client.methods.HttpPost;
 import org.apache.http.util.EntityUtils;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
+import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.methods.Configurable;
+import sh.libre.scim.wire.WireTransport;
 import org.jboss.logging.Logger;
 
 public final class OAuthClientCredentialsTokenSource {
@@ -199,49 +202,72 @@ public final class OAuthClientCredentialsTokenSource {
         }
     }
 
-    /** Produces OAuth {@code client_credentials} tokens via HTTP. */
+    /**
+     * Produces OAuth {@code client_credentials} tokens with Keycloak's HTTP
+     * client, so the request follows Keycloak's truststore, client keystore,
+     * and proxy mappings. Keycloak owns the client; this class never closes
+     * it.
+     */
     public static final class HttpTokenMinter implements TokenMinter {
-        private final String componentId;
+        /** The admin-request budget: a mint runs under a lock that SCIM sends wait on. */
+        static final WireTransport.Timeouts DEFAULT_TIMEOUTS = new WireTransport.Timeouts(3_000, 10_000, 1_000);
 
-        public HttpTokenMinter(String componentId) {
+        private final String componentId;
+        private final Supplier<CloseableHttpClient> client;
+        private final WireTransport.Timeouts timeouts;
+
+        /** @param client looked up only when a mint runs, so a cached token needs no client */
+        public HttpTokenMinter(String componentId, Supplier<CloseableHttpClient> client) {
+            this(componentId, client, DEFAULT_TIMEOUTS);
+        }
+
+        HttpTokenMinter(String componentId, Supplier<CloseableHttpClient> client, WireTransport.Timeouts timeouts) {
             this.componentId = componentId;
+            this.client = client;
+            this.timeouts = timeouts;
         }
 
         @Override
         public MintResult mint(OAuthConfig cfg) {
-            try (CloseableHttpClient client = HttpClients.createDefault()) {
-                HttpPost post = new HttpPost(cfg.tokenEndpoint());
-                post.setHeader("Authorization", basicAuthHeader(cfg.clientId(), cfg.clientSecret()));
-                post.setHeader("Content-Type", "application/x-www-form-urlencoded");
-                post.setHeader("Accept", "application/json");
-                post.setEntity(new StringEntity(formBody(cfg.scope()), StandardCharsets.UTF_8));
-
-                try (CloseableHttpResponse resp = client.execute(post)) {
-                    int status = resp.getStatusLine().getStatusCode();
-                    HttpEntity entity = resp.getEntity();
-                    String body = entity == null
-                        ? ""
-                        : EntityUtils.toString(entity, StandardCharsets.UTF_8);
-                    if (status < 200 || status >= 300) {
-                        String truncated = truncate(body, 200);
-                        // Retryable (5xx/429) → WARN: a retry may recover it.
-                        // Fatal 4xx (e.g. invalid_client) → ERROR: config problem.
-                        if (ScimClient.isRetryableStatus(status)) {
-                            LOG.warnf("OAuth token endpoint returned %d for component %s: %s",
-                                status, componentId, truncated);
-                        } else {
-                            LOG.errorf("OAuth token endpoint returned %d for component %s: %s",
-                                status, componentId, truncated);
-                        }
-                        throw TokenEndpointException.http(status,
-                            "token endpoint returned " + status + ": " + truncated);
+            CloseableHttpClient client = this.client.get();
+            HttpPost post = new HttpPost(cfg.tokenEndpoint());
+            // Start from the client's defaults, so only the timeouts change.
+            var config = client instanceof Configurable c && c.getConfig() != null
+                ? RequestConfig.copy(c.getConfig()) : RequestConfig.custom();
+            post.setConfig(config
+                .setConnectTimeout(timeouts.connectMillis())
+                .setSocketTimeout(timeouts.socketMillis())
+                .setConnectionRequestTimeout(timeouts.leaseMillis())
+                .build());
+            post.setHeader("Authorization", basicAuthHeader(cfg.clientId(), cfg.clientSecret()));
+            post.setHeader("Content-Type", "application/x-www-form-urlencoded");
+            post.setHeader("Accept", "application/json");
+            post.setEntity(new StringEntity(formBody(cfg.scope()), StandardCharsets.UTF_8));
+            try (CloseableHttpResponse resp = client.execute(post)) {
+                int status = resp.getStatusLine().getStatusCode();
+                HttpEntity entity = resp.getEntity();
+                String body = entity == null
+                    ? ""
+                    : EntityUtils.toString(entity, StandardCharsets.UTF_8);
+                if (status < 200 || status >= 300) {
+                    String truncated = truncate(body, 200);
+                    // Retryable (5xx/429) → WARN: a retry may recover it.
+                    // Fatal 4xx (e.g. invalid_client) → ERROR: config problem.
+                    if (ScimClient.isRetryableStatus(status)) {
+                        LOG.warnf("OAuth token endpoint returned %d for component %s: %s",
+                            status, componentId, truncated);
+                    } else {
+                        LOG.errorf("OAuth token endpoint returned %d for component %s: %s",
+                            status, componentId, truncated);
                     }
-                    ParsedToken parsed = parseTokenResponse(body);
-                    maybeWarnNoExpiresIn(componentId, parsed.hadExpiresIn());
-                    LOG.debugf("OAuth token minted for component %s (expires_in=%ds)",
-                        componentId, parsed.result().expiresInSeconds());
-                    return parsed.result();
+                    throw TokenEndpointException.http(status,
+                        "token endpoint returned " + status + ": " + truncated);
                 }
+                ParsedToken parsed = parseTokenResponse(body);
+                maybeWarnNoExpiresIn(componentId, parsed.hadExpiresIn());
+                LOG.debugf("OAuth token minted for component %s (expires_in=%ds)",
+                    componentId, parsed.result().expiresInSeconds());
+                return parsed.result();
             } catch (IOException e) {
                 LOG.warnf("OAuth token endpoint request failed for component %s: %s",
                     componentId, e.getMessage());
