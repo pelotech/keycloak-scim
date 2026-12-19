@@ -86,6 +86,7 @@ the behavior in the column immediately to the left.
 | Admin edits an unmapped user who remains disabled | Missing-mapping error | Attempt creation with `active: false` |
 | Account emits `UPDATE_PROFILE` or `UPDATE_EMAIL` for an unmapped user | Missing-mapping error | Attempt creation |
 | Direct realm or client role grant or removal triggers an unmapped user update | Missing-mapping error | Attempt creation |
+| Login through an identity provider | Update a mapped user only if its SCIM body changed; never create | Same |
 | Mapped user update | Update the mapped ID by PUT or PATCH | Same |
 | Mapped replacement returns HTTP 404 | Attempt to recreate the remote resource | Same |
 | User propagation disabled, `scim-skip=true`, or required propagation role absent | Skip user propagation | Same |

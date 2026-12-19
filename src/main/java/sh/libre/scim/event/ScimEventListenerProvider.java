@@ -59,6 +59,12 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 && "broker".equals(event.getDetails().get(Details.REGISTER_METHOD))) {
             createUser(event.getUserId());
         }
+        // The identity provider's data can change the user at each login,
+        // without an event. Send the user after commit, only if it changed.
+        if (event.getType() == EventType.LOGIN && event.getDetails() != null
+                && event.getDetails().get(Details.IDENTITY_PROVIDER) != null) {
+            PendingChanges.brokeredLogin(session, session.getContext().getRealm(), event.getUserId());
+        }
         if (event.getType() == EventType.VERIFY_EMAIL) {
             var user = getUser(event.getUserId());
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));

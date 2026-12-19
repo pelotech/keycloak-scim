@@ -272,4 +272,48 @@ class ScimClientRoleRefreshTest {
         assertThat(row.getBodyHash()).isEqualTo("a".repeat(64));
         verify(adapter, never()).query(anyString(), anyString());
     }
+
+    @Test
+    void aLoginSkipsAnUnchangedUser() {
+        var client = client();
+        mapping(currentHash());
+
+        client.replaceIfChanged(user);
+
+        verify(client, never()).replaceApplied(any(), any());
+    }
+
+    @Test
+    void aLoginSendsAChangedUserAndStoresTheHash() {
+        var client = client();
+        var expectedHash = currentHash();
+        var m = mapping("cleared-x");
+
+        client.replaceIfChanged(user);
+
+        verify(client).replaceApplied(any(), eq(m));
+        verify(client).writeBodyHash(m, "ext-1", "cleared-x", expectedHash);
+    }
+
+    @Test
+    void aLoginNeverCreates() {
+        var client = client();
+        when(findById.getResultList()).thenReturn(List.of());
+        when(findById.getSingleResult()).thenThrow(new jakarta.persistence.NoResultException());
+
+        client.replaceIfChanged(user);
+
+        verify(client, never()).createApplied(any());
+        verify(client, never()).replaceApplied(any(), any());
+    }
+
+    @Test
+    void aLoginSkipsADeactivatedUser() {
+        var client = client();
+        mapping(null).setDeactivatedAt(System.currentTimeMillis());
+
+        client.replaceIfChanged(user);
+
+        verify(client, never()).replaceApplied(any(), any());
+    }
 }

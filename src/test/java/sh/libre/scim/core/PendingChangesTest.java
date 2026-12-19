@@ -28,6 +28,7 @@ import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 
 import sh.libre.scim.core.PendingChanges.Membership;
+import sh.libre.scim.core.PendingChanges.Send;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 
 class PendingChangesTest {
@@ -109,7 +110,25 @@ class PendingChangesTest {
         PendingChanges.membership(session, realm, "g2", "u2", false, true);
         PendingChanges.membership(session, realm, "g3", "u2", true, true);
 
-        assertThat(pending().users()).containsExactly(Map.entry("u1", false), Map.entry("u2", true));
+        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.NO_RECOVERY), Map.entry("u2", Send.RECOVERY));
+    }
+
+    @Test
+    void aBrokeredLoginSendsOnlyIfChangedAndAStrongerChangeWins() {
+        PendingChanges.brokeredLogin(session, realm, "u1");
+        PendingChanges.brokeredLogin(session, realm, "u2");
+        PendingChanges.membership(session, realm, "g1", "u2", true, true);
+        PendingChanges.brokeredLogin(session, realm, "u2");
+
+        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.IF_CHANGED), Map.entry("u2", Send.RECOVERY));
+    }
+
+    @Test
+    void aBrokeredLoginAfterTheUserWasSentRecordsNothing() {
+        PendingChanges.userSent(session, realm, "u1");
+        PendingChanges.brokeredLogin(session, realm, "u1");
+
+        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
     }
 
     @Test
@@ -122,7 +141,7 @@ class PendingChangesTest {
         doThrow(new InvalidResponseFromScimEndpointException(500, "boom"))
             .when(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
 
-        PendingChanges.send(client, workerSession, linked("u1", true, "u2", false),
+        PendingChanges.send(client, workerSession, linked("u1", Send.RECOVERY, "u2", Send.NO_RECOVERY),
             List.of(new Membership("g1", "u1", true), new Membership("g2", "u2", false)));
 
         var order = inOrder(client);
@@ -138,15 +157,28 @@ class PendingChangesTest {
         when(client.getComponentId()).thenReturn("c1");
         var workerSession = workerSession(component(false, true), "u1");
 
-        PendingChanges.send(client, workerSession, linked("u1", true, null, null),
+        PendingChanges.send(client, workerSession, linked("u1", Send.RECOVERY, null, null),
             List.of(new Membership("g1", "u1", true)));
 
         verify(client, never()).replace(any(), any());
         verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
     }
 
-    private static Map<String, Boolean> linked(String k1, Boolean v1, String k2, Boolean v2) {
-        var map = new java.util.LinkedHashMap<String, Boolean>();
+    @Test
+    void sendUpdatesABrokeredLoginOnlyIfChanged() {
+        var client = mock(ScimClient.class);
+        when(client.getComponentId()).thenReturn("c1");
+        var workerSession = workerSession(component(true, false), "u1");
+        var u1 = workerSession.users().getUserById(realm, "u1");
+
+        PendingChanges.send(client, workerSession, linked("u1", Send.IF_CHANGED, null, null), List.of());
+
+        verify(client).replaceIfChanged(u1);
+        verify(client, never()).replace(any(), any());
+    }
+
+    private static Map<String, Send> linked(String k1, Send v1, String k2, Send v2) {
+        var map = new java.util.LinkedHashMap<String, Send>();
         map.put(k1, v1);
         if (k2 != null) {
             map.put(k2, v2);
