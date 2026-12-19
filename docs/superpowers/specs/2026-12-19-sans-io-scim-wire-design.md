@@ -199,7 +199,7 @@ Each step is one PR. Each PR must not change what goes on the wire.
    One wire change is deliberate: the SDK's builder chain added an empty
    operation (`{}`) to each group member PATCH. The new body leaves it out.
 5. **Move bulk and the list import.** Add list paging. The import asks for
-   pages of 100 and imports each page before it reads the next. A
+   pages of `sync-import-page-size` (default 100) and imports each page before it reads the next. A
    `DELETE_REMOTE` removes resources from the remote list, so the next
    start index moves back by the number of deletes on the page. Three
    small behavior changes come with it: a list page now uses the retry

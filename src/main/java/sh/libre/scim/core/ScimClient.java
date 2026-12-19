@@ -67,10 +67,6 @@ public class ScimClient {
     private static final String GROUP_PATCH_OP_KEY = "group-patchOp";
     private static final String USER_PATCH_OP_KEY = "user-patchOp";
 
-    // Resources asked for in each page of a sync import. A server may send
-    // fewer; the import then asks for the next page from where it stopped.
-    static final int LIST_PAGE_SIZE = 100;
-
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
     // page to fit inside. A call inside a person's request uses
@@ -1582,10 +1578,13 @@ public class ScimClient {
             String endpoint = adapter.getSCIMEndpoint();
             Class<S> resourceClass = adapter.getResourceClass();
             var retry = registry.retry("list");
+            int pageSize = ScimStorageProviderFactory.positiveIntSetting(model,
+                ScimStorageProviderFactory.SYNC_IMPORT_PAGE_SIZE,
+                ScimStorageProviderFactory.DEFAULT_SYNC_IMPORT_PAGE_SIZE);
             long startIndex = 1;
             while (true) {
                 long start = startIndex;
-                var request = ScimWire.list(endpoint, start, LIST_PAGE_SIZE);
+                var request = ScimWire.list(endpoint, start, pageSize);
                 WireResult<ListResponse<S>> response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
                     () -> ScimWire.parseList(request, transport().send(request, timeouts), resourceClass)),
                     WireResult::status);

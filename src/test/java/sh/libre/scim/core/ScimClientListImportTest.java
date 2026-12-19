@@ -67,11 +67,19 @@ class ScimClientListImportTest {
 
     @SuppressWarnings("unchecked")
     private ScimClient client(FakeServer server, Predicate<List<User>> importPage) {
+        return client(server, importPage, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    private ScimClient client(FakeServer server, Predicate<List<User>> importPage, String pageSize) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
         config.putSingle("auth-mode", "NONE");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
+        if (pageSize != null) {
+            config.putSingle("sync-import-page-size", pageSize);
+        }
         model.setConfig(config);
         model.setId("comp-list");
         var client = spy(new ScimClient(model, mock(KeycloakSession.class)));
@@ -110,6 +118,16 @@ class ScimClientListImportTest {
         client(server, page -> true).importResources(factory(), new SynchronizationResult());
 
         assertThat(server.startIndexes).containsExactly(1L, 51L, 101L);
+        assertThat(imported).containsExactlyElementsOf(server.ids);
+    }
+
+    @Test
+    void theImportPageSizeSettingSetsTheCount() {
+        var server = new FakeServer(25, Integer.MAX_VALUE);
+
+        client(server, page -> true, "10").importResources(factory(), new SynchronizationResult());
+
+        assertThat(server.startIndexes).containsExactly(1L, 11L, 21L);
         assertThat(imported).containsExactlyElementsOf(server.ids);
     }
 

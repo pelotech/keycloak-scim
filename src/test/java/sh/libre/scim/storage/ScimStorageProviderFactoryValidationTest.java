@@ -156,6 +156,25 @@ class ScimStorageProviderFactoryValidationTest {
     }
 
     @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "abc", "2.5"})
+    void importPageSize_notAPositiveWholeNumber_isRejected(String value) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle("sync-import-page-size", value);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("sync-import-page-size");
+    }
+
+    @Test
+    void importPageSize_positive_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle("sync-import-page-size", "25");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"", "  ", "0", "-1", "abc", " 5", "2.5", "1_000", "50\n", "99999999999999999999"})
     void pageSize_notAPositiveWholeNumber_isRejected(String value) {
         assertThatThrownBy(() -> validate(modelWithPaging(value, null)))

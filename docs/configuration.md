@@ -210,11 +210,12 @@ The LDAP component controls that.
 
 | Name | Type | Default | Description |
 | --- | --- | --- | --- |
-| `sync-import` | bool | `false` | When true, the plugin fetches users and groups from the SCIM server during sync and acts on each one, per `sync-import-action`. It reads the remote list in pages of 100 (`startIndex` and `count`), and a server may send smaller pages. |
+| `sync-import` | bool | `false` | When true, the plugin fetches users and groups from the SCIM server during sync and acts on each one, per `sync-import-action`. It reads the remote list in pages of `sync-import-page-size` (`startIndex` and `count`), and a server may send smaller pages. |
 | `sync-import-action` | enum | `CREATE_LOCAL` | What to do when a remote SCIM user or group has no local Keycloak counterpart. Options: `NOTHING` (log only), `CREATE_LOCAL` (add to Keycloak), `DELETE_REMOTE` (remove from SCIM). Choose `DELETE_REMOTE` only for one-way deployments where Keycloak is the source of truth. |
 | `sync-refresh` | bool | `false` | Push eligible local users and groups to the SCIM server. This can create unmapped enabled users regardless of `user-provision-on-update`. With `group-patchOp=true`, group refresh omits membership. Combine with `sync-import=false` for outbound-only sync. |
 | `sync-on-error` | enum | `auto` | How the plugin handles a per-record failure in the sync loop. `auto` (default): the plugin skips the record and continues on a bad mapping, malformed data, a non-throttling 4xx response, or a 429 throttling response. It stops the run on an unreachable server or a 5xx response, since every remaining record would fail the same way. `continue`: always skip the failed record and keep going. `stop`: abort on the first failure of any kind. Options: `auto`, `continue`, `stop`. Against a SCIM server that throttles persistently, `auto` retries and skips one record after another, instead of aborting early. This can make a sync take much longer to finish, instead of failing fast. |
 | `sync-page-size` | int (string) | `50` | Number of users the plugin reads and pushes per `sync-refresh` transaction. This also sets how many throttled users in a row stop the run. Must be a whole number greater than zero. |
+| `sync-import-page-size` | int (string) | `100` | Number of resources the plugin asks for in each page of the remote list during `sync-import`. Set it at or below the SCIM server's page limit. A server may send fewer, and the import then reads on from where the page stopped. Must be a whole number greater than zero. |
 | `sync-page-max-seconds` | int (string) | `45` | Wall-clock limit for one `sync-refresh` page, checked between users. If a page runs past this limit, the plugin commits the work it already did, and the next page continues. Must be a whole number greater than zero. |
 
 `sync-on-error` governs both the import half and the refresh half of a
@@ -228,12 +229,12 @@ does nothing and returns an empty result. The plugin logs a line to say
 so, because an empty result alone looks the same as a sync that ran and
 found no work.
 
-The plugin rejects a bad `sync-page-size` or `sync-page-max-seconds` when
-you save the component, through the admin console or the REST API. A
-realm imported from a file skips this check, so a stored value can still
-be unusable. At sync time, the plugin falls back to the default for an
-unusable stored value, and logs a warning naming the component and the
-bad value.
+The plugin rejects a bad `sync-page-size`, `sync-page-max-seconds`, or
+`sync-import-page-size` when you save the component, through the admin
+console or the REST API. A realm imported from a file skips this check,
+so a stored value can still be unusable. At sync time, the plugin falls
+back to the default for an unusable stored value, and logs a warning
+naming the component and the bad value.
 
 #### Periodic sync and role refresh
 
