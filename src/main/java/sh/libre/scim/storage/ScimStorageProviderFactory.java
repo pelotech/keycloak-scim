@@ -563,7 +563,11 @@ public class ScimStorageProviderFactory
     @Override
     public SynchronizationResult syncSince(Date lastSync, KeycloakSessionFactory sessionFactory, String realmId,
             UserStorageProviderModel model) {
-        return this.sync(sessionFactory, realmId, model);
+        // The body hash tells which users changed. lastSync cannot: Keycloak
+        // stores no modified time on a user.
+        LOGGER.infof("SCIM changed-users sync requested for component %s (%s) in realm %s",
+            model.getId(), model.getName(), realmId);
+        return ScimSync.runChanged(sessionFactory, realmId, model);
     }
 
     @Override

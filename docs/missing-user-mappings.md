@@ -32,9 +32,9 @@ ordinary operation as well as a migration:
   configured propagation role can make a previously excluded user eligible.
   If that user was never provisioned to the destination, there is no mapping
   for the next update to use.
-- **A disabled user was skipped by refresh.** Full refresh excludes disabled
-  users. A user skipped during initial refresh can therefore still be unmapped
-  when later enabled. An eligible edit while the user remains disabled can
+- **A disabled user was skipped by refresh.** Refresh never creates a
+  disabled user. A user skipped during initial refresh can therefore still
+  be unmapped when later enabled. An eligible edit while the user remains disabled can
   also encounter this condition.
 - **Mapping data is lost or restored inconsistently.** The Keycloak mapping
   store and remote SCIM resources can become inconsistent after data loss or
@@ -109,6 +109,7 @@ or replacing locally prepared values. User PATCH omits roles. Keep
 | Lazy LDAP re-import of an unmapped user | No recovery POST | Same |
 | LDAP re-import with a mapping | Update the mapped resource | Same |
 | Manual or scheduled SCIM provider sync with `sync-refresh=true` | Provision eligible unmapped users and update mapped users | Same |
+| Scheduled *changed users sync* with `sync-refresh=true` | Provision eligible unmapped users; update mapped users only if their SCIM body changed | Same |
 | Background role refresh | Skip unmapped users | Same |
 
 An LDAP re-import can log a missing-mapping error. Repeating the LDAP
@@ -119,8 +120,9 @@ update rules above.
 To provision existing users in bulk, enable `sync-refresh` on the **SCIM
 provider** and run its sync. For outbound-only operation leave `sync-import`
 off. Refresh scans eligible local users across the realm, including those
-already imported from LDAP. It skips disabled users, service accounts and
-mappings retained after deactivation. It can overwrite downstream edits.
+already imported from LDAP. It skips disabled users with no mapping,
+service accounts, and mappings retained after deactivation. A disabled user
+with a mapping is sent with `active: false`. It can overwrite downstream edits.
 Review [sync settings](configuration.md#sync-behavior) and the destination's
 duplicate handling before running it.
 

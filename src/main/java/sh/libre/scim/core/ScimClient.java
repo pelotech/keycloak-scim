@@ -1396,19 +1396,18 @@ public class ScimClient {
     // package-private: shared by the paged user path and the unpaged group path
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> RefreshOutcome refreshOne(
             AdapterFactory<M, S, A> factory, M resource, SynchronizationResult syncRes, SyncErrorPolicy policy) {
-        return refreshOne(factory, resource, syncRes, policy, false);
+        return refreshOne(factory, resource, syncRes, policy, RefreshMode.FULL);
     }
 
     /**
-     * Like the 4-argument form, with a role-refresh switch.
+     * Like the 4-argument form, with a refresh mode.
      *
-     * @param roleRefresh true for a role refresh: skip a resource with no
-     *     mapping, and skip a user whose body hash matches the stored one.
-     *     False for a periodic or manual sync, which sends every resource.
+     * @param mode what to send. See {@link RefreshMode}. Only a user has a body
+     *     hash, so a group is always sent when it has a mapping.
      */
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> RefreshOutcome refreshOne(
             AdapterFactory<M, S, A> factory, M resource, SynchronizationResult syncRes, SyncErrorPolicy policy,
-            boolean roleRefresh) {
+            RefreshMode mode) {
         var adapter = getAdapter(factory);
         try {
             // This timing covers the apply alone. The create entry point times
@@ -1437,8 +1436,9 @@ public class ScimClient {
             }
             boolean pushed;
             String branch;
+            String hash = bodyHashOf(adapter);
             if (mapping == null) {
-                if (roleRefresh) {
+                if (!mode.creates()) {
                     // A role refresh only updates users that were already
                     // sent. It never creates one.
                     return RefreshOutcome.CONTINUE;
@@ -1449,9 +1449,11 @@ public class ScimClient {
                 ScimClientMetrics.APPLY_MODEL_NANOS.add(applyNanos);
                 branch = "create";
                 pushed = createApplied(adapter);
+                if (pushed && hash != null) {
+                    storeHashOfNewMapping(adapter, hash);
+                }
             } else {
-                String hash = bodyHashOf(adapter);
-                if (roleRefresh && hash != null && hash.equals(mapping.getBodyHash())) {
+                if (mode.skipsUnchanged() && hash != null && hash.equals(mapping.getBodyHash())) {
                     LOGGER.debugf("Skipping unchanged resource %s", adapter.getId());
                     return RefreshOutcome.CONTINUE;
                 }
@@ -1502,6 +1504,20 @@ public class ScimClient {
                 return RefreshOutcome.STOP;
             }
             return e.isThrottled() ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
+        }
+    }
+
+    /**
+     * Stores the body hash on the mapping row that a create just added, so
+     * that the next changed sync does not send the new user again. The row is
+     * not committed yet, so {@link #writeBodyHash} cannot see it. This sets
+     * the hash on the managed row, and the page transaction commits it.
+     */
+    // package-private so a test can stub it
+    void storeHashOfNewMapping(Adapter<?, ?> adapter, String hash) {
+        var mapping = adapter.getMapping();
+        if (mapping != null) {
+            mapping.setBodyHash(hash);
         }
     }
 

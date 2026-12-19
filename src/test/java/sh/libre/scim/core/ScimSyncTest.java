@@ -88,6 +88,30 @@ class ScimSyncTest {
         assertNothingCounted(result);
     }
 
+    @Test
+    void aChangedSyncWithoutSyncRefreshTakesNoLease() {
+        var store = new FakeLeaseStore();
+        var sessionFactory = mock(KeycloakSessionFactory.class);
+
+        var result = ScimSync.run(sessionFactory, "realm-1",
+            model("sync-import", "true", "propagation-user", "true"), store, Clock.systemUTC(), true);
+
+        assertThat(store.rows).isEmpty();
+        verifyNoInteractions(sessionFactory);
+        assertNothingCounted(result);
+    }
+
+    @Test
+    void aChangedSyncOfAGroupsOnlyComponentTakesNoLease() {
+        var store = new FakeLeaseStore();
+
+        ScimSync.run(mock(KeycloakSessionFactory.class), "realm-1",
+            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true"),
+            store, Clock.systemUTC(), true);
+
+        assertThat(store.rows).isEmpty();
+    }
+
     // --- the lease around the run ---
 
     @Test

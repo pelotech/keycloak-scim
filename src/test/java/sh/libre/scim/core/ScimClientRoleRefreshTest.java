@@ -94,6 +94,7 @@ class ScimClientRoleRefreshTest {
         }).when(client).replaceApplied(any(), any());
         doReturn(true).when(client).createApplied(any());
         doNothing().when(client).writeBodyHash(any(), anyString(), any(), anyString());
+        doNothing().when(client).storeHashOfNewMapping(any(), anyString());
         return client;
     }
 
@@ -110,7 +111,7 @@ class ScimClientRoleRefreshTest {
         mapping(currentHash());
         var counters = new SynchronizationResult();
 
-        client.refreshOne(UserAdapter::new, user, counters, SyncErrorPolicy.fromConfig(null), true);
+        client.refreshOne(UserAdapter::new, user, counters, SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client, never()).replaceApplied(any(), any());
         verify(client, never()).writeBodyHash(any(), anyString(), any(), anyString());
@@ -125,7 +126,7 @@ class ScimClientRoleRefreshTest {
         var m = mapping("0".repeat(64));
 
         client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
-            SyncErrorPolicy.fromConfig(null), true);
+            SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client).replaceApplied(any(), eq(m));
         verify(client).writeBodyHash(m, "ext-1", "0".repeat(64), expectedHash);
@@ -137,7 +138,7 @@ class ScimClientRoleRefreshTest {
         mapping(null);
 
         client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
-            SyncErrorPolicy.fromConfig(null), true);
+            SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client).replaceApplied(any(), any());
     }
@@ -149,7 +150,7 @@ class ScimClientRoleRefreshTest {
         when(findById.getSingleResult()).thenThrow(new jakarta.persistence.NoResultException());
         var counters = new SynchronizationResult();
 
-        client.refreshOne(UserAdapter::new, user, counters, SyncErrorPolicy.fromConfig(null), true);
+        client.refreshOne(UserAdapter::new, user, counters, SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client, never()).createApplied(any());
         verify(client, never()).writeBodyHash(any(), anyString(), any(), anyString());
@@ -164,7 +165,7 @@ class ScimClientRoleRefreshTest {
         var m = mapping(before);
 
         client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
-            SyncErrorPolicy.fromConfig(null), false);
+            SyncErrorPolicy.fromConfig(null), RefreshMode.FULL);
 
         verify(client).replaceApplied(any(), eq(m));
         verify(client).writeBodyHash(eq(m), eq("ext-1"), eq(before), anyString());
@@ -177,7 +178,7 @@ class ScimClientRoleRefreshTest {
         doReturn(false).when(client).replaceApplied(any(), any());
 
         client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
-            SyncErrorPolicy.fromConfig(null), true);
+            SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client, never()).writeBodyHash(any(), anyString(), any(), anyString());
     }
@@ -199,7 +200,7 @@ class ScimClientRoleRefreshTest {
         }).when(client).replaceApplied(any(), any());
 
         client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
-            SyncErrorPolicy.fromConfig(null), true);
+            SyncErrorPolicy.fromConfig(null), RefreshMode.ROLE);
 
         verify(client, never()).writeBodyHash(any(), anyString(), any(), anyString());
     }
@@ -315,5 +316,83 @@ class ScimClientRoleRefreshTest {
         client.replaceIfChanged(user);
 
         verify(client, never()).replaceApplied(any(), any());
+    }
+
+    // --- the changed sync and the hash at create ---
+
+    @Test
+    void aChangedSyncSkipsAnUnchangedUser() {
+        var client = client();
+        mapping(currentHash());
+
+        client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
+            SyncErrorPolicy.fromConfig(null), RefreshMode.CHANGED);
+
+        verify(client, never()).replaceApplied(any(), any());
+    }
+
+    @Test
+    void aChangedSyncSendsAChangedUserAndStoresTheHash() {
+        var client = client();
+        var expectedHash = currentHash();
+        var m = mapping("cleared-x");
+
+        client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
+            SyncErrorPolicy.fromConfig(null), RefreshMode.CHANGED);
+
+        verify(client).replaceApplied(any(), eq(m));
+        verify(client).writeBodyHash(m, "ext-1", "cleared-x", expectedHash);
+    }
+
+    @Test
+    void aChangedSyncCreatesAnUnmappedUserAndStoresItsHash() {
+        var client = client();
+        var expectedHash = currentHash();
+        when(findById.getResultList()).thenReturn(List.of());
+        when(findById.getSingleResult()).thenThrow(new jakarta.persistence.NoResultException());
+
+        client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
+            SyncErrorPolicy.fromConfig(null), RefreshMode.CHANGED);
+
+        verify(client).createApplied(any());
+        verify(client).storeHashOfNewMapping(any(), eq(expectedHash));
+    }
+
+    @Test
+    void aFailedCreateStoresNoHash() {
+        var client = client();
+        doReturn(false).when(client).createApplied(any());
+        when(findById.getResultList()).thenReturn(List.of());
+        when(findById.getSingleResult()).thenThrow(new jakarta.persistence.NoResultException());
+
+        client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
+            SyncErrorPolicy.fromConfig(null), RefreshMode.FULL);
+
+        verify(client, never()).storeHashOfNewMapping(any(), anyString());
+    }
+
+    @Test
+    void storeHashOfNewMappingSetsTheHashOnTheRow() {
+        var m = mapping(null);
+        var adapter = new UserAdapter(session, "comp-1");
+        adapter.apply(user);
+
+        new ScimClient(model, session).storeHashOfNewMapping(adapter, "a".repeat(64));
+
+        assertThat(m.getBodyHash()).isEqualTo("a".repeat(64));
+    }
+
+    @Test
+    void aDisabledMappedUserIsSentWithActiveFalse() {
+        var client = client();
+        when(user.isEnabled()).thenReturn(false);
+        var m = mapping(null);
+
+        client.refreshOne(UserAdapter::new, user, new SynchronizationResult(),
+            SyncErrorPolicy.fromConfig(null), RefreshMode.CHANGED);
+
+        org.mockito.ArgumentCaptor<Adapter<?, ?>> sent = org.mockito.ArgumentCaptor.forClass(Adapter.class);
+        verify(client).replaceApplied(sent.capture(), eq(m));
+        assertThat(((UserAdapter) sent.getValue()).getActive()).isFalse();
     }
 }
