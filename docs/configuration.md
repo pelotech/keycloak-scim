@@ -82,8 +82,8 @@ admin rollback enforcement.
 With `deactivate` (the default), the plugin never hard-deletes users.
 A deactivated user can come back under the same remote id. A deleted
 user cannot, so only an exact `delete` deletes. Every deprovisioning
-path (admin user deletion, account self-deletion, and the LDAP-deletion
-reconciler) instead marks the remote user inactive and keeps the local
+path (any user delete that the [scim event listener](#scim-event-listener)
+sees, and the LDAP-deletion reconciler) instead marks the remote user inactive and keeps the local
 mapping.
 
 With `delete`, the plugin sends `DELETE /Users/{id}` and drops the local
@@ -947,6 +947,22 @@ the user. The realm must use the `scim` listener.
   `sync-refresh=true` sends the full member list and corrects it. With
   `group-patchOp=true` (the default), a sync does not send members, so
   the membership stays wrong until it changes again.
+
+**User deletes from any source.** The listener catches Keycloak's
+internal user-removal events. So it sends every user delete that fires
+one: the admin API, account self-deletion, a workflow delete step,
+partial import, removal of a managed organization member, and Keycloak's
+removal of an LDAP user whose entry is gone (when *Remove invalid users*
+is on, the default). Keycloak fires one of two events, depending on the
+path, and sometimes both. The plugin sends each delete once.
+
+- The delete goes out at once, inside the delete's transaction, so that
+  `rollback-strategy` works.
+- This works on all supported Keycloak versions.
+- An LDAP sync that removes users fires no event. The
+  [LDAP-deletion reconciler](ldap-federation-support.md) covers these.
+- A realm delete fires no user events. Its users are not deleted on the
+  SCIM server.
 
 **Brokered logins.** At each login through an identity provider, the
 identity provider's data can change the user without an event. Examples:

@@ -2,14 +2,19 @@ package sh.libre.scim.event;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.stream.Stream;
 
 import org.junit.jupiter.api.Test;
+import org.keycloak.events.EventListenerProvider;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakTransactionManager;
@@ -63,5 +68,36 @@ class ScimInternalEventsTest {
         ScimInternalEvents.onMembership(session, realm("scim"), group, null, true);
 
         verify(session, never()).setAttribute(anyString(), any());
+    }
+
+    /** A session that keeps its attributes and returns {@code listener} as the scim listener. */
+    private static KeycloakSession deleteSession(ScimEventListenerProvider listener) {
+        Map<String, Object> attributes = new HashMap<>();
+        var s = mock(KeycloakSession.class);
+        when(s.getAttribute(anyString())).thenAnswer(i -> attributes.get(i.<String>getArgument(0)));
+        doAnswer(i -> attributes.put(i.getArgument(0), i.getArgument(1))).when(s).setAttribute(anyString(), any());
+        when(s.getProvider(EventListenerProvider.class, "scim")).thenReturn(listener);
+        return s;
+    }
+
+    @Test
+    void aDeleteThatFiresBothEventsIsSentOnce() {
+        var listener = mock(ScimEventListenerProvider.class);
+        var s = deleteSession(listener);
+        var realm = realm("scim");
+
+        ScimInternalEvents.onUserRemoved(s, realm, user);
+        ScimInternalEvents.onUserRemoved(s, realm, user);
+
+        verify(listener, times(1)).deleteUser(realm, "u1");
+    }
+
+    @Test
+    void aDeleteInARealmWithoutTheScimListenerSendsNothing() {
+        var listener = mock(ScimEventListenerProvider.class);
+
+        ScimInternalEvents.onUserRemoved(deleteSession(listener), realm("jboss-logging"), user);
+
+        verify(listener, never()).deleteUser(any(), any());
     }
 }

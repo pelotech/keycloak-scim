@@ -14,6 +14,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -211,6 +212,37 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
             assertEquals(0, deletes,
                 "baseline: LDAP sync alone must not propagate deletion "
                 + "(upstream Keycloak #35235). The reconciler closes this.");
+        } finally {
+            reAddAlice();
+        }
+    }
+
+    /**
+     * When Keycloak reads a user whose LDAP entry is gone, it removes the
+     * local copy. That path fires only {@code UserRemovedEvent}, and no admin
+     * event. The plugin sends the delete.
+     */
+    @Test
+    void anInvalidLdapUserThatKeycloakRemovesIsDeleted() throws Exception {
+        stubScimUserCreateOk();
+        stubScimUserDeleteOk();
+        // This test checks the DELETE path, not the default.
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "delete"));
+        enableScimEventListener(r.realm());
+
+        String aliceId = r.realm().users().search("alice", 0, 10).get(0).getId();
+        awaitUserPostFor("alice");
+
+        deleteLdapEntry("uid=alice,ou=users,dc=test,dc=local");
+        try {
+            r.realm().clearUserCache();
+            // The read validates alice against LDAP, finds no entry, and
+            // removes her local copy.
+            assertThrows(jakarta.ws.rs.NotFoundException.class,
+                () -> r.realm().users().get(aliceId).toRepresentation());
+            await().atMost(20, SECONDS).untilAsserted(() -> assertEquals(1,
+                wireMock.countRequestsMatching(deleteRequestedFor(urlPathMatching("/Users/.*")).build()).getCount(),
+                "one SCIM DELETE for the removed user"));
         } finally {
             reAddAlice();
         }
