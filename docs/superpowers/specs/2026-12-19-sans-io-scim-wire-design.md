@@ -190,8 +190,10 @@ Each step is one PR. Each PR must not change what goes on the wire.
 1. **Update the SDK** from 1.25.1 to 1.35.0. Done in #98.
 2. **Add the core and the transport**, with unit tests. Nothing calls
    them yet.
-3. **Move the OAuth token request** to the transport. It is one POST,
-   and it now has no timeouts.
+3. **Move the OAuth token request** to Keycloak's HTTP client. It is a
+   form POST, not a SCIM request, so it uses the client directly, not the
+   SCIM transport. It gets the admin-request timeouts (connect 3 s, read
+   10 s, lease 1 s); before, it had none.
 4. **Move create, replace, patch, delete, and get** in `ScimClient`.
    Change `Adapter.toPatchBuilder` to return a `PatchOpRequest`.
 5. **Move bulk and the list import.** Add list paging.

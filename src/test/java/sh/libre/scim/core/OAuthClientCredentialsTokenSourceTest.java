@@ -144,7 +144,7 @@ class OAuthClientCredentialsTokenSourceTest {
                     .withStatus(401)
                     .withBody(longBody)));
 
-            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1");
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
             var c = new OAuthConfig(wm.baseUrl() + "/token", "client", "secret", null);
 
             assertThatThrownBy(() -> minter.mint(c))
@@ -171,7 +171,7 @@ class OAuthClientCredentialsTokenSourceTest {
             wm.stubFor(post("/token").willReturn(okJson(
                 "{\"access_token\":\"t\",\"token_type\":\"Bearer\",\"expires_in\":300}")));
 
-            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1");
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
             minter.mint(new OAuthConfig(wm.baseUrl() + "/token", "id", "sec", "scim:write"));
 
             wm.verify(postRequestedFor(urlEqualTo("/token"))
@@ -190,7 +190,7 @@ class OAuthClientCredentialsTokenSourceTest {
             wm.stubFor(post("/token").willReturn(okJson(
                 "{\"access_token\":\"t\",\"expires_in\":300}")));
 
-            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1");
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
             // null scope
             minter.mint(new OAuthConfig(wm.baseUrl() + "/token", "id", "sec", null));
             // empty scope
@@ -211,7 +211,7 @@ class OAuthClientCredentialsTokenSourceTest {
             wm.stubFor(post("/token").willReturn(okJson(
                 "{\"access_token\":\"t\",\"expires_in\":300}")));
 
-            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1");
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
             // client_id with space, client_secret with '/' and '+' — special chars per RFC 6749 §2.3.1
             minter.mint(new OAuthConfig(wm.baseUrl() + "/token", "id with space", "sec/with+special", null));
 
@@ -221,6 +221,29 @@ class OAuthClientCredentialsTokenSourceTest {
                 "id+with+space:sec%2Fwith%2Bspecial".getBytes(java.nio.charset.StandardCharsets.UTF_8));
             wm.verify(postRequestedFor(urlEqualTo("/token"))
                 .withHeader("Authorization", equalTo(expected)));
+        } finally {
+            wm.stop();
+        }
+    }
+
+    /** Keycloak's shared client in production. The minter must not close it. */
+    private static final org.apache.http.impl.client.CloseableHttpClient CLIENT =
+        org.apache.http.impl.client.HttpClients.createDefault();
+
+    @Test
+    void aSlowTokenEndpointTimesOutAsARetryableTransportFault() {
+        var wm = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wm.start();
+        try {
+            wm.stubFor(post("/token").willReturn(okJson("{\"access_token\":\"t\"}").withFixedDelay(1_000)));
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT,
+                new sh.libre.scim.wire.WireTransport.Timeouts(1_000, 100, 100));
+
+            var error = org.assertj.core.api.Assertions.catchThrowable(
+                () -> minter.mint(new OAuthConfig(wm.baseUrl() + "/token", "id", "sec", null)));
+
+            assertThat(error).isInstanceOf(OAuthClientCredentialsTokenSource.TokenEndpointException.class);
+            assertThat(OAuthClientCredentialsTokenSource.isRetryableMintFailure(error)).isTrue();
         } finally {
             wm.stop();
         }
