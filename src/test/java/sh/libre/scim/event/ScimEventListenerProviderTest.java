@@ -1,5 +1,6 @@
 package sh.libre.scim.event;
 
+import static org.mockito.ArgumentMatchers.contains;
 import sh.libre.scim.core.PendingChanges;
 import static org.mockito.ArgumentMatchers.anyString;
 import org.junit.jupiter.api.Test;
@@ -295,5 +296,39 @@ class ScimEventListenerProviderTest {
     void aPasswordLoginRecordsNothing() {
         var session = routedLogin(Map.of(Details.USERNAME, "alice"));
         verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
+    }
+
+    /** The session's attribute writes after the event, to see the "sent" mark. */
+    private static KeycloakSession sentMarks(AdminEvent e) {
+        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
+        var routing = new ScimEventListenerProvider(session);
+        routing.dispatcher = mock(ScimDispatcher.class);
+        routing.onEvent(e, false);
+        return session;
+    }
+
+    @Test
+    void anAdminUserUpdateMarksTheUserAsSent() {
+        var session = sentMarks(event(ResourceType.USER, OperationType.UPDATE, "users/u1"));
+        verify(session).setAttribute(contains(".sent."), any());
+    }
+
+    @Test
+    void anAdminUserRoleMappingMarksTheUserAsSent() {
+        var session = sentMarks(event(ResourceType.REALM_ROLE_MAPPING, OperationType.CREATE,
+            "users/u1/role-mappings/realm"));
+        verify(session).setAttribute(contains(".sent."), any());
+    }
+
+    @Test
+    void anAccountProfileUpdateMarksTheUserAsSent() {
+        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
+        var routing = new ScimEventListenerProvider(session);
+        routing.dispatcher = mock(ScimDispatcher.class);
+        var e = new Event();
+        e.setType(EventType.UPDATE_PROFILE);
+        e.setUserId("u1");
+        routing.onEvent(e);
+        verify(session).setAttribute(contains(".sent."), any());
     }
 }

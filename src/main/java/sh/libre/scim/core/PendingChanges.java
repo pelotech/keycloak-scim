@@ -63,7 +63,12 @@ public final class PendingChanges implements KeycloakTransaction {
     private PendingChanges(KeycloakSession session, RealmModel realm) {
         this.session = session;
         this.realmId = realm.getId();
-        this.componentIds = realm.getComponentsStream()
+        this.componentIds = componentIds(realm);
+    }
+
+    /** The enabled SCIM components of the realm that propagate users or groups. */
+    private static List<String> componentIds(RealmModel realm) {
+        return realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()) && m.get("enabled", true))
             .filter(m -> m.get("propagation-user", false) || m.get("propagation-group", false))
             .map(ComponentModel::getId)
@@ -117,6 +122,29 @@ public final class PendingChanges implements KeycloakTransaction {
             return;
         }
         of(session, realm).users.merge(userId, Send.IF_CHANGED, PendingChanges::stronger);
+    }
+
+    /**
+     * Records a direct role grant or revoke. The SCIM roles may change. A user
+     * that this session already sent is not recorded.
+     */
+    public static void roleChanged(KeycloakSession session, RealmModel realm, String userId) {
+        brokeredLogin(session, realm, userId);
+    }
+
+    /**
+     * Sends a user at once, on the worker pool, only if its SCIM body changed.
+     * For a change whose transaction has already committed, such as a
+     * workflow step.
+     */
+    public static void sendIfChanged(KeycloakSession session, RealmModel realm, String userId) {
+        var ids = componentIds(realm);
+        if (ids.isEmpty()) {
+            return;
+        }
+        var users = Map.of(userId, Send.IF_CHANGED);
+        ScimDispatcher.submitToComponents(session.getKeycloakSessionFactory(), realm.getId(), ids,
+            (client, workerSession) -> send(client, workerSession, users, List.of()));
     }
 
     private static Send stronger(Send a, Send b) {

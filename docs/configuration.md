@@ -474,6 +474,9 @@ These changes make no admin event:
 - identity provider mappers (group memberships are sent on Keycloak 26.4
   and later, and a brokered login sends a changed user, see
   [scim event listener](#scim-event-listener))
+- workflow steps and other providers (a direct role change is sent on
+  Keycloak 26.4 and later, and a workflow step on 26.6 and later, see
+  [scim event listener](#scim-event-listener))
 - a client deleted through dynamic client registration
 - realm imports and partial imports
 - direct database edits
@@ -972,6 +975,29 @@ the user. The realm must use the `scim` listener.
   `sync-refresh=true` sends the full member list and corrects it. With
   `group-patchOp=true` (the default), a sync does not send members, so
   the membership stays wrong until it changes again.
+
+**Role changes and workflow steps.** Newer Keycloak versions fire more
+internal events. The plugin finds them at startup and uses them when they
+exist:
+
+| Change | Keycloak version | When the plugin sends |
+| --- | --- | --- |
+| A direct role grant or revoke on a user, from any source | 26.4 and later | After the transaction commits |
+| A workflow step on a user | 26.6 and later | At once, because the step has already committed |
+
+- The plugin sends the user only if its SCIM body changed. A role that no
+  SCIM role depends on, or a step that changes nothing, sends no request.
+- It does not create a user. An unmapped user is skipped. The
+  [changed users sync](#periodic-sync-and-role-refresh) creates eligible
+  users.
+- Workflow steps that fire their own events (`join-group`, `leave-group`,
+  `grant-role`, `revoke-role`, `delete-user`) are handled by those events.
+  Every other step on a user, including a custom step, can send it.
+- An admin or account change still sends the user at once, inside the
+  request. The role events of that request (for example the default role
+  of a new user) do not send it a second time.
+- On an older version, the plugin logs one line at startup for each event
+  type it cannot use. Those changes wait for the next sync.
 
 **User deletes from any source.** The listener catches Keycloak's
 internal user-removal events. So it sends every user delete that fires

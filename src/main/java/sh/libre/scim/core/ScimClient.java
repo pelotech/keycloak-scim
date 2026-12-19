@@ -676,7 +676,8 @@ public class ScimClient {
 
     /**
      * Replaces a user only when its SCIM body differs from the last body sent.
-     * A brokered login calls this on every login, so most calls send nothing.
+     * A brokered login, a role change, and a workflow step call this, so most
+     * calls send nothing.
      * Creates nothing: a user without a mapping, a deactivated mapping, or an
      * excluded user is skipped. After a send, stores the new body hash.
      *
@@ -684,18 +685,21 @@ public class ScimClient {
      */
     public void replaceIfChanged(UserModel user) {
         var adapter = getAdapter(UserAdapter::new);
+        // Read the mapping before the apply. The apply reads all roles and
+        // groups, and most users in a bulk create have no mapping yet.
+        adapter.setId(user.getId());
+        var mapping = adapter.getMapping();
+        if (mapping == null || mapping.getDeactivatedAt() != null) {
+            LOGGER.debugf("User %s: no active mapping, nothing to update", user.getId());
+            return;
+        }
         adapter.apply(user);
         if (Boolean.TRUE.equals(adapter.skip)) {
             return;
         }
-        var mapping = adapter.getMapping();
-        if (mapping == null || mapping.getDeactivatedAt() != null) {
-            LOGGER.debugf("Login of %s: no active mapping, nothing to update", adapter.getId());
-            return;
-        }
         String hash = bodyHashOf(adapter);
         if (hash.equals(mapping.getBodyHash())) {
-            LOGGER.debugf("Login of %s: SCIM body unchanged", adapter.getId());
+            LOGGER.debugf("User %s: SCIM body unchanged", adapter.getId());
             return;
         }
         String externalIdBefore = mapping.getExternalId();
