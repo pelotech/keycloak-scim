@@ -7,9 +7,13 @@ import org.keycloak.events.admin.ResourceType;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleModel;
+import org.keycloak.models.UserModel;
+import org.mockito.ArgumentCaptor;
 
+import sh.libre.scim.core.ScimClient;
 import sh.libre.scim.core.ScimDispatcher;
 
+import java.util.function.Consumer;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -207,5 +211,32 @@ class ScimEventListenerProviderTest {
     void theBareGroupsPathWithCreateDoesNothing() {
         var d = routed(event(ResourceType.GROUP, OperationType.CREATE, "groups"));
         verifyNoInteractions(d);
+    }
+
+    /**
+     * With group-patchOp=true a group replace carries no members, so a new
+     * user's groups must go out as one membership add each.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aUserCreateSendsEachMembership() {
+        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
+        var group = mock(GroupModel.class);
+        when(group.getId()).thenReturn("g1");
+        var user = mock(UserModel.class);
+        when(user.getGroupsStream()).thenAnswer(i -> Stream.of(group));
+        when(session.users().getUserById(any(), eq("u1"))).thenReturn(user);
+        var routing = new ScimEventListenerProvider(session);
+        var dispatcher = mock(ScimDispatcher.class);
+        routing.dispatcher = dispatcher;
+
+        routing.onEvent(event(ResourceType.USER, OperationType.CREATE, "users/u1"), false);
+
+        ArgumentCaptor<Consumer<ScimClient>> op = ArgumentCaptor.forClass(Consumer.class);
+        verify(dispatcher).run(eq(ScimDispatcher.SCOPE_GROUP), op.capture());
+        var client = mock(ScimClient.class);
+        op.getValue().accept(client);
+        verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
+        verify(client, never()).replace(any(), any());
     }
 }

@@ -332,6 +332,32 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
                 .withRequestBody(containing("members"))));
     }
 
+    /**
+     * A user created with groups gets one membership add per group. With
+     * group-patchOp=true a group replace carries no members, so the
+     * memberships must not go out as a group replace.
+     */
+    @Test
+    void userCreatedWithAGroupWithPatchOpSendsDeltaAdd() {
+        stubScimUserCreateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        var r = setupRealmWithGroupPatchOp();
+        createGroup(r.realm(), "founders");
+        awaitGroupPostFor("founders");
+        int memberAddsBefore = memberAddPatchCount();
+
+        var user = new org.keycloak.representations.idm.UserRepresentation();
+        user.setUsername("founder");
+        user.setEmail("founder@test.local");
+        user.setEnabled(true);
+        user.setGroups(java.util.List.of("/founders"));
+        r.realm().users().create(user).close();
+
+        awaitUserPostFor("founder");
+        awaitMemberAddPatchCount(memberAddsBefore + 1);
+    }
+
     @Test
     void groupMembershipRemoveWithPatchOpSendsDeltaRemove() {
         stubScimUserCreateOk();
