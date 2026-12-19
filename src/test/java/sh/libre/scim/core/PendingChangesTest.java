@@ -1,0 +1,180 @@
+package sh.libre.scim.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.Test;
+import org.keycloak.common.util.MultivaluedHashMap;
+import org.keycloak.component.ComponentModel;
+import org.keycloak.models.KeycloakContext;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakTransactionManager;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.UserProvider;
+
+import sh.libre.scim.core.PendingChanges.Membership;
+import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+
+class PendingChangesTest {
+
+    private final Map<String, Object> attributes = new HashMap<>();
+    private final KeycloakSession session = sessionWithAttributes();
+    private final RealmModel realm = realm();
+
+    private KeycloakSession sessionWithAttributes() {
+        var s = mock(KeycloakSession.class);
+        when(s.getTransactionManager()).thenReturn(mock(KeycloakTransactionManager.class));
+        when(s.getAttribute(anyString())).thenAnswer(i -> attributes.get(i.<String>getArgument(0)));
+        when(s.getAttribute(anyString(), any())).thenAnswer(i -> attributes.get(i.<String>getArgument(0)));
+        doAnswer(i -> attributes.put(i.getArgument(0), i.getArgument(1))).when(s).setAttribute(anyString(), any());
+        return s;
+    }
+
+    private static RealmModel realm() {
+        var r = mock(RealmModel.class);
+        when(r.getId()).thenReturn("realm-1");
+        when(r.getComponentsStream()).thenAnswer(i -> Stream.empty());
+        return r;
+    }
+
+    private PendingChanges pending() {
+        return PendingChanges.of(session, realm);
+    }
+
+    @Test
+    void theFirstChangeEnlistsOneCommitTimeSend() {
+        PendingChanges.membership(session, realm, "g1", "u1", true, false);
+        PendingChanges.membership(session, realm, "g2", "u1", true, false);
+
+        verify(session.getTransactionManager()).enlistAfterCompletion(pending());
+        assertThat(pending().memberships()).containsExactly(
+            new Membership("g1", "u1", true), new Membership("g2", "u1", true));
+    }
+
+    @Test
+    void aJoinAndALeaveOfTheSamePairCancelOut() {
+        PendingChanges.membership(session, realm, "g1", "u1", true, false);
+        PendingChanges.membership(session, realm, "g1", "u1", false, false);
+
+        assertThat(pending().memberships()).isEmpty();
+    }
+
+    @Test
+    void whatTheAdminPathSentIsNotSentAgain() {
+        PendingChanges.membership(session, realm, "g1", "u1", true, true);
+
+        PendingChanges.membershipSent(session, realm, "g1", "u1");
+        PendingChanges.userSent(session, realm, "u1");
+
+        assertThat(pending().memberships()).isEmpty();
+        assertThat(pending().users()).isEmpty();
+    }
+
+    @Test
+    void aSentMarkWithoutRecordedChangesEnlistsNothing() {
+        PendingChanges.membershipSent(session, realm, "g1", "u1");
+
+        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
+    }
+
+    @Test
+    void usersThatTheLdapMapperHandlesAreSkipped() {
+        PendingChanges.membership(session, realm, "g1", "u1", true, true);
+        PendingChanges.membership(session, realm, "g1", "u2", true, false);
+
+        PendingChanges.handledByLdap(session, realm, "u1");
+
+        assertThat(pending().memberships()).containsExactly(new Membership("g1", "u2", true));
+        assertThat(pending().users()).isEmpty();
+    }
+
+    @Test
+    void recoveryIsAllowedWhenAnyRoleGrantingChangeWasAnAdd() {
+        PendingChanges.membership(session, realm, "g1", "u1", false, true);
+        PendingChanges.membership(session, realm, "g2", "u2", false, true);
+        PendingChanges.membership(session, realm, "g3", "u2", true, true);
+
+        assertThat(pending().users()).containsExactly(Map.entry("u1", false), Map.entry("u2", true));
+    }
+
+    @Test
+    void sendUpdatesUsersBeforeMembershipsAndContinuesAfterAFailure() {
+        var client = mock(ScimClient.class);
+        when(client.getComponentId()).thenReturn("c1");
+        var workerSession = workerSession(component(true, true), "u1", "u2");
+        var u1 = workerSession.users().getUserById(realm, "u1");
+        var u2 = workerSession.users().getUserById(realm, "u2");
+        doThrow(new InvalidResponseFromScimEndpointException(500, "boom"))
+            .when(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
+
+        PendingChanges.send(client, workerSession, linked("u1", true, "u2", false),
+            List.of(new Membership("g1", "u1", true), new Membership("g2", "u2", false)));
+
+        var order = inOrder(client);
+        order.verify(client).replace(any(), eq(u1));
+        order.verify(client).replaceWithoutRecovery(u2);
+        order.verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
+        order.verify(client).patchGroupMembership(any(), eq("g2"), eq("u2"), eq(false));
+    }
+
+    @Test
+    void sendRespectsTheComponentsPropagationSettings() {
+        var client = mock(ScimClient.class);
+        when(client.getComponentId()).thenReturn("c1");
+        var workerSession = workerSession(component(false, true), "u1");
+
+        PendingChanges.send(client, workerSession, linked("u1", true, null, null),
+            List.of(new Membership("g1", "u1", true)));
+
+        verify(client, never()).replace(any(), any());
+        verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
+    }
+
+    private static Map<String, Boolean> linked(String k1, Boolean v1, String k2, Boolean v2) {
+        var map = new java.util.LinkedHashMap<String, Boolean>();
+        map.put(k1, v1);
+        if (k2 != null) {
+            map.put(k2, v2);
+        }
+        return map;
+    }
+
+    private static ComponentModel component(boolean users, boolean groups) {
+        var model = new ComponentModel();
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle("propagation-user", Boolean.toString(users));
+        config.putSingle("propagation-group", Boolean.toString(groups));
+        model.setConfig(config);
+        model.setId("c1");
+        return model;
+    }
+
+    private KeycloakSession workerSession(ComponentModel component, String... userIds) {
+        var ws = mock(KeycloakSession.class);
+        var context = mock(KeycloakContext.class);
+        when(ws.getContext()).thenReturn(context);
+        when(context.getRealm()).thenReturn(realm);
+        when(realm.getComponent("c1")).thenReturn(component);
+        var users = mock(UserProvider.class);
+        when(ws.users()).thenReturn(users);
+        for (String id : userIds) {
+            when(users.getUserById(realm, id)).thenReturn(mock(UserModel.class));
+        }
+        return ws;
+    }
+}
