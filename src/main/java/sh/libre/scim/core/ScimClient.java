@@ -18,11 +18,12 @@ import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 
 import de.captaingoldfish.scim.sdk.client.ScimClientConfig;
 import de.captaingoldfish.scim.sdk.client.ScimRequestBuilder;
-import de.captaingoldfish.scim.sdk.client.builder.BulkBuilder;
 import de.captaingoldfish.scim.sdk.client.exceptions.IORuntimeException;
 import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.constants.enums.HttpMethod;
 import de.captaingoldfish.scim.sdk.common.exceptions.ResponseException;
+import de.captaingoldfish.scim.sdk.common.request.BulkRequest;
+import de.captaingoldfish.scim.sdk.common.request.BulkRequestOperation;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import de.captaingoldfish.scim.sdk.common.resources.ResourceNode;
@@ -65,6 +66,10 @@ public class ScimClient {
     private static final ScimTracingBridge TRACING = ScimTracingBridge.create();
     private static final String GROUP_PATCH_OP_KEY = "group-patchOp";
     private static final String USER_PATCH_OP_KEY = "user-patchOp";
+
+    // Resources asked for in each page of a sync import. A server may send
+    // fewer; the import then asks for the next page from where it stopped.
+    static final int LIST_PAGE_SIZE = 100;
 
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
@@ -1573,17 +1578,33 @@ public class ScimClient {
             AdapterFactory<M, S, A> factory, SynchronizationResult syncRes, Runnable progress) {
         LOGGER.info("Import");
         try (var ignored = TRACING.startSpan("scim.sync.import", getAdapter(factory).getType(), scimApplicationBaseUrl)) {
-            try {
-                var adapter = getAdapter(factory);
-                String listUrl = scimApplicationBaseUrl + "/" + adapter.getSCIMEndpoint();
-                Class<S> resourceClass = adapter.getResourceClass();
-                ServerResponse<ListResponse<S>> response = auth.sendWithAuthRefresh(() ->
-                    scimRequestBuilder.list(listUrl, resourceClass).get().sendRequest());
-                ListResponse<S> resourceTypeListResponse = response.getResource();
-
-                importListed(factory, resourceTypeListResponse.getListedResources(), syncRes, progress);
-            } catch (ResponseException e) {
-                throw new RuntimeException(e);
+            var adapter = getAdapter(factory);
+            String endpoint = adapter.getSCIMEndpoint();
+            Class<S> resourceClass = adapter.getResourceClass();
+            var retry = registry.retry("list");
+            long startIndex = 1;
+            while (true) {
+                long start = startIndex;
+                var request = ScimWire.list(endpoint, start, LIST_PAGE_SIZE);
+                WireResult<ListResponse<S>> response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
+                    () -> ScimWire.parseList(request, transport().send(request, timeouts), resourceClass)),
+                    WireResult::status);
+                if (!response.isOk() || response.resource() == null) {
+                    throw new InvalidResponseFromScimEndpointException(response.status(),
+                        "list " + endpoint + " from " + start + ": " + response.detail());
+                }
+                var page = response.resource();
+                int removedBefore = syncRes.getRemoved();
+                if (!importListed(factory, page.getListedResources(), syncRes, progress)) {
+                    return;
+                }
+                var next = ScimWire.nextStartIndex(start, page);
+                if (next.isEmpty()) {
+                    return;
+                }
+                // DELETE_REMOTE removed resources from this page, so the
+                // resources after it moved up by as many places.
+                startIndex = next.getAsLong() - (syncRes.getRemoved() - removedBefore);
             }
         }
     }
@@ -1597,7 +1618,8 @@ public class ScimClient {
      * the end of the body would almost never fire.
      */
     // package-private so a test can drive the loop without an endpoint
-    <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void importListed(
+    /** @return false when the error policy stops the run */
+    <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> boolean importListed(
             AdapterFactory<M, S, A> factory, List<S> resources, SynchronizationResult syncRes, Runnable progress) {
         SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(this.model.get("sync-on-error"));
         // Declared before the loop so the propagation catch below always has
@@ -1661,11 +1683,12 @@ public class ScimClient {
                             break;
                         case "DELETE_REMOTE":
                             LOGGER.info("Delete remote resource");
-                            scimRequestBuilder
-                                .delete(genScimUrl(adapter.getSCIMEndpoint(),
-                                                   resource.getId().get()),
-                                                   adapter.getResourceClass())
-                                .sendRequest();
+                            var deleted = send(ScimWire.delete(adapter.getSCIMEndpoint(), resource.getId().get()),
+                                adapter.getResourceClass());
+                            if (!deleted.isOk()) {
+                                throw new InvalidResponseFromScimEndpointException(deleted.status(),
+                                    "delete remote " + resource.getId().get() + ": " + deleted.detail());
+                            }
                             syncRes.increaseRemoved();
                             break;
                     }
@@ -1679,7 +1702,7 @@ public class ScimClient {
                 if (policy.shouldStopRun(e)) {
                     LOGGER.errorf("SCIM sync aborted after %s on resource %s",
                         e.getClass().getSimpleName(), adapter.getId());
-                    return; // stop the whole import
+                    return false; // stop the whole import
                 }
                 // else continue
             } catch (Exception e) {
@@ -1688,6 +1711,7 @@ public class ScimClient {
                 syncRes.increaseFailed();
             }
         }
+        return true;
     }
 
     /** Aggregated result from a single {@link #bulkCreateUsers} call. */
@@ -1696,16 +1720,17 @@ public class ScimClient {
     }
 
     /** Builds the bulk-create request from (bulkId, json) pairs. Static + package-private = test seam. */
-    static BulkBuilder assembleBulkCreate(ScimRequestBuilder builder, List<String[]> idJsonPairs) {
-        BulkBuilder bulk = builder.bulk();
+    static BulkRequest assembleBulkCreate(List<String[]> idJsonPairs) {
+        var operations = new ArrayList<BulkRequestOperation>(idJsonPairs.size());
         for (var p : idJsonPairs) { // p[0] = bulkId (kcUserId), p[1] = SCIM user JSON
-            bulk = bulk.bulkRequestOperation("/Users")
-                .bulkId(p[0])
+            operations.add(BulkRequestOperation.builder()
                 .method(HttpMethod.POST)
+                .bulkId(p[0])
+                .path("/Users")
                 .data(p[1])
-                .next();
+                .build());
         }
-        return bulk;
+        return BulkRequest.builder().bulkRequestOperation(operations).build();
     }
 
     /**
@@ -1763,25 +1788,27 @@ public class ScimClient {
         }
 
         var retry = registry.retry("bulkCreate");
-        ServerResponse<BulkResponse> response;
+        var request = ScimWire.bulk(assembleBulkCreate(pairs));
+        WireResult<BulkResponse> response;
         try (var span = TRACING.startSpan("scim.bulkCreate", "User", scimApplicationBaseUrl)) {
-            response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(() ->
-                assembleBulkCreate(scimRequestBuilder, pairs).sendRequest(false)));
-            span.setHttpStatus(response.getHttpStatus());
+            response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
+                () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)),
+                WireResult::status);
+            span.setHttpStatus(response.status());
         }
 
-        if (!response.isSuccess()) {
+        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
             LOGGER.warnf("SCIM /Bulk request failed: HTTP %d %s — %d user create(s) lost this round",
-                response.getHttpStatus(), response.getResponseBody(), pending.size());
+                rejected.status(), rejected.body(), pending.size());
             return new BulkResult(0, skipped, failed + pending.size());
         }
 
-        var bulk = response.getResource();
+        var bulk = response.resource();
         if (bulk == null) {
             // Conformant servers return a body on a 2xx /Bulk; guard the degenerate
             // empty/unparseable-body case so it doesn't NPE the whole batch.
             LOGGER.warnf("SCIM /Bulk returned HTTP %d with no parseable body — %d create(s) lost this round",
-                response.getHttpStatus(), pending.size());
+                response.status(), pending.size());
             return new BulkResult(0, skipped, failed + pending.size());
         }
         int created = 0;
