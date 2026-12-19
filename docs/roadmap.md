@@ -1,14 +1,33 @@
 # Roadmap
 
 This is the post-1.0 backlog for the fork. 1.0.0 shipped on
-2026-05-26, and the 1.0.x line is current, with 1.0.2 as the latest
-release (2026-06-07). release-please now drives versioning from
-conventional commits, so this document is forward-looking only. For
+2026-05-26. release-please drives versioning from conventional commits,
+so this document is forward-looking only. For
 what has landed, see [`CHANGELOG.md`](../CHANGELOG.md). For the
 release flow, see [`docs/releasing.md`](releasing.md).
 
 Items are grouped by area. None of them block normal operation of the
-1.0.x line. They are known gaps or refinements.
+current release. They are known gaps or refinements.
+
+## Keycloak-internal changes
+
+1.10 sends changes that happen inside Keycloak without an admin event:
+identity provider logins and first logins, internal membership, role,
+and delete events, workflow steps, and a changed users sync that skips
+unchanged users. See [Upgrading from 1.9](upgrading-from-1.9.md).
+
+- **Group stage in the changed users sync.** Not done. The changed
+  users sync sends no groups. With `group-patchOp=false`, a deployment
+  may want it to send the full member lists too.
+- **Coalesce group membership changes.** Not done. Many membership
+  changes to one group in a short time each send one PATCH. A background
+  flusher could send one change per group. It needs a plan for cluster
+  coordination first.
+- **End-to-end tests for more paths.** Tests cover workflow
+  `set-user-attribute` and `grant-role` steps, admin deletes, and the
+  removal of an invalid LDAP user. Not yet covered: custom workflow
+  steps, the removal of a managed organization member, and role changes
+  from other providers.
 
 ## Group propagation overhaul
 
@@ -146,9 +165,10 @@ deferred until a concrete identity provider needs it.
 
 ## SCIM protocol features
 
-- **SCIM `/Bulk` batching.** Not implemented. Today every resource
-  change produces one HTTP request. Bulk would let a full sync
-  combine N requests into one.
+- **SCIM `/Bulk` batching.** _Partly done._ User creates from a
+  federation sync can use `/Bulk` (opt-in, `bulk-enabled`; see the
+  README). Every other change still sends one HTTP request. Bulk could
+  also cover the replaces of a full sync.
 
 ## Performance / observability
 
@@ -264,10 +284,5 @@ add:
   _Done in 1.0.2:_ adapter instantiation no longer uses reflection.
   `getAdapter(Class)` was replaced by the `AdapterFactory` functional
   interface, invoked through constructor references ([#25]).
-
-## Documentation
-
-- **`CONTRIBUTING.md`.** Code-style notes, branch-naming conventions,
-  TDD expectations, and commit-message format.
 
 [#25]: https://github.com/pelotech/keycloak-scim/issues/25

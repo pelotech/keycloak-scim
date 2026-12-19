@@ -39,6 +39,13 @@ What's added relative to upstream:
   access token from the client_credentials grant, sent as a bearer
   token. This matches what SCIM servers that verify JWKS expect. See
   [`docs/configuration.md`](docs/configuration.md) for setup.
+- **Changes made inside Keycloak.** Identity provider logins, group
+  memberships and roles that Keycloak changes itself, workflow steps, and
+  user deletes from every path reach the SCIM server, not only admin
+  changes. A changed users sync sends only the users whose SCIM body
+  changed, so it can run every few minutes. Some events need Keycloak
+  26.4 or 26.6. See
+  [`docs/upgrading-from-1.9.md`](docs/upgrading-from-1.9.md#events-by-keycloak-version).
 - **OpenTelemetry tracing.** Every outbound SCIM operation emits a
   `CLIENT` span, nested under the active Keycloak request span. This
   works automatically when Keycloak tracing is enabled. See
@@ -68,7 +75,7 @@ What's added relative to upstream:
 
 | Component | Supported |
 | --- | --- |
-| Keycloak | 26.x (26.0.8 or later). Plugin version 1.8.0 and earlier support 25.x. |
+| Keycloak | 26.x (26.0.8 or later). Plugin version 1.8.0 and earlier support 25.x. Some internal events need 26.4 or 26.6; see [events by version](docs/upgrading-from-1.9.md#events-by-keycloak-version). |
 | Java (build + runtime) | 21 |
 | Kubernetes (for ImageVolume mounting) | 1.33+ (image volumes beta, on by default) |
 | Architectures (OCI image) | linux/amd64, linux/arm64 |
@@ -486,6 +493,9 @@ Full reference and additional examples are in
 
 ## Documentation
 
+- [`docs/upgrading-from-1.9.md`](docs/upgrading-from-1.9.md): changes
+  in 1.10: changes made inside Keycloak, the changed users sync, and
+  more deletes. Read it before you upgrade from 1.9.
 - [`docs/upgrading-from-1.8.md`](docs/upgrading-from-1.8.md): changes
   after 1.8.0, and how to keep the 1.8.0 behavior. Read it before you
   upgrade.
@@ -503,7 +513,7 @@ Full reference and additional examples are in
 
 ## Status
 
-`1.0.x` is released and stable. Versioning follows
+Version 1.x is released and stable. Versioning follows
 [SemVer](https://semver.org/) and is driven by release-please from
 conventional commits. Pin production deployments to a released tag or
 digest. Post-1.0 work is tracked in
