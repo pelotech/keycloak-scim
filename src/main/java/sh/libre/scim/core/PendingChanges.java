@@ -82,7 +82,7 @@ public final class PendingChanges implements KeycloakTransaction {
         if (pending == null) {
             pending = new PendingChanges(session, realm);
             session.setAttribute(key, pending);
-            session.getTransactionManager().enlistAfterCompletion(pending);
+            ScimDispatcher.enlistAfterUserCache(session, pending);
         }
         return pending;
     }

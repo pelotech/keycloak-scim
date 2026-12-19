@@ -436,6 +436,11 @@ public class ScimDispatcher implements AutoCloseable {
      * {@code tx}.
      */
     private void enlistAfterUserCache(KeycloakTransaction tx) {
+        enlistAfterUserCache(session, tx);
+    }
+
+    /** As {@link #enlistAfterUserCache(KeycloakTransaction)}, for a caller that holds only the session. */
+    static void enlistAfterUserCache(KeycloakSession session, KeycloakTransaction tx) {
         UserStorageUtil.userCache(session);
         session.getTransactionManager().enlistAfterCompletion(tx);
     }
