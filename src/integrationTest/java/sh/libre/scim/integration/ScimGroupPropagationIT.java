@@ -358,6 +358,30 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         awaitMemberAddPatchCount(memberAddsBefore + 1);
     }
 
+    /**
+     * An admin membership add fires both the admin event and Keycloak's
+     * internal membership event. The SCIM server gets exactly one PATCH.
+     */
+    @Test
+    void anAdminMembershipAddSendsExactlyOnePatch() {
+        stubScimUserCreateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        var r = setupRealmWithGroupPatchOp();
+        String userId = createAdminUser(r.realm(), "single", "single@test.local");
+        awaitUserPostFor("single");
+        String groupId = createGroup(r.realm(), "once");
+        awaitGroupPostFor("once");
+        awaitScimIdle();
+        int before = memberAddPatchCount();
+
+        r.realm().users().get(userId).joinGroup(groupId);
+        awaitMemberAddPatchCount(before + 1);
+        awaitScimIdle();
+
+        assertEquals(before + 1, memberAddPatchCount());
+    }
+
     @Test
     void groupMembershipRemoveWithPatchOpSendsDeltaRemove() {
         stubScimUserCreateOk();

@@ -17,6 +17,7 @@ import org.keycloak.representations.idm.ClientRepresentation;
 import org.keycloak.representations.idm.CredentialRepresentation;
 import org.keycloak.representations.idm.IdentityProviderMapperRepresentation;
 import org.keycloak.representations.idm.IdentityProviderRepresentation;
+import org.keycloak.representations.idm.ProtocolMapperRepresentation;
 import org.keycloak.representations.idm.RealmRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 
@@ -27,7 +28,9 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A user that an identity provider's first login creates reaches the SCIM
@@ -71,6 +74,73 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         awaitMemberAddPatchCount(memberAddsBefore + 1);
     }
 
+    /**
+     * A returning login whose IdP claim moves the user to another group sends
+     * one membership remove and one membership add. The FORCE mapper changes
+     * the membership inside Keycloak, with no admin event, so this needs the
+     * membership events, which name the user from Keycloak 26.4.
+     */
+    @Test
+    void aReturningLoginThatMovesTheUserSendsTheMembershipChanges() throws Exception {
+        assumeMembershipEventsNameTheUser();
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        String idpRealm = newIdentityProviderRealm("bob", "bob@test.local");
+        setIdpUserAttribute(idpRealm, "bob", "team", "alpha");
+        RealmResource realm = newBrokeringRealm(idpRealm);
+        String realmName = realm.toRepresentation().getRealm();
+        addTeamMapper(realm, "alpha");
+        addTeamMapper(realm, "beta");
+        for (String group : List.of("brokered", "alpha", "beta")) {
+            createGroup(realm, group);
+            awaitGroupPostFor(group);
+        }
+
+        brokeredLogin(realmName, "bob", "password");
+        awaitUserPostFor("bob");
+        awaitScimIdle();
+        int addsBefore = memberAddPatchCount();
+        int removesBefore = memberRemovePatchCount();
+
+        setIdpUserAttribute(idpRealm, "bob", "team", "beta");
+        brokeredLogin(realmName, "bob", "password");
+        awaitScimIdle();
+
+        assertEquals(addsBefore + 1, memberAddPatchCount(), "one membership add, for beta");
+        assertEquals(removesBefore + 1, memberRemovePatchCount(), "one membership remove, for alpha");
+    }
+
+    /** Membership events name the user from Keycloak 26.4. Older versions skip the test. */
+    private static void assumeMembershipEventsNameTheUser() {
+        String version = admin().serverInfo().getInfo().getSystemInfo().getVersion();
+        String[] parts = version.split("[.-]");
+        int major = Integer.parseInt(parts[0]);
+        int minor = Integer.parseInt(parts[1]);
+        assumeTrue(major > 26 || (major == 26 && minor >= 4),
+            "membership events name the user only from Keycloak 26.4; this is " + version);
+    }
+
+    private void setIdpUserAttribute(String idpRealm, String username, String name, String value) {
+        var users = admin().realm(idpRealm).users();
+        var user = users.search(username, true).get(0);
+        var attributes = user.getAttributes() == null
+            ? new java.util.HashMap<String, List<String>>() : new java.util.HashMap<>(user.getAttributes());
+        attributes.put(name, List.of(value));
+        user.setAttributes(attributes);
+        users.get(user.getId()).update(user);
+    }
+
+    /** Puts the user into {@code /team} when the IdP's {@code team} claim equals {@code team}. FORCE mode. */
+    private void addTeamMapper(RealmResource realm, String team) {
+        addIdpMapper(realm, "team-" + team, "oidc-advanced-group-idp-mapper", Map.of(
+            "claims", "[{\"key\":\"team\",\"value\":\"" + team + "\"}]",
+            "group", "/" + team,
+            "syncMode", "FORCE"));
+    }
+
     /** A realm with one confidential client and one user, to act as the identity provider. */
     private String newIdentityProviderRealm(String username, String email) {
         String name = "it-idp-" + UUID.randomUUID().toString().substring(0, 8);
@@ -87,6 +157,19 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         client.setStandardFlowEnabled(true);
         client.setRedirectUris(List.of("*"));
         idp.clients().create(client).close();
+        enableUnmanagedUserAttributes(idp);
+        var teamClaim = new ProtocolMapperRepresentation();
+        teamClaim.setName("team");
+        teamClaim.setProtocol("openid-connect");
+        teamClaim.setProtocolMapper("oidc-usermodel-attribute-mapper");
+        teamClaim.setConfig(new java.util.HashMap<>(Map.of(
+            "user.attribute", "team",
+            "claim.name", "team",
+            "jsonType.label", "String",
+            "id.token.claim", "true",
+            "access.token.claim", "true")));
+        String clientUuid = idp.clients().findByClientId("downstream").get(0).getId();
+        idp.clients().get(clientUuid).getProtocolMappers().createMapper(teamClaim).close();
 
         var user = new UserRepresentation();
         user.setUsername(username);
