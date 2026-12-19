@@ -15,6 +15,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.AbstractKeycloakTransaction;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.ModelException;
@@ -30,7 +31,7 @@ public class ScimDispatcher implements AutoCloseable {
     private static final String ROLLBACK_VETO = ScimDispatcher.class.getName() + ".rollback-veto";
 
     final private KeycloakSession session;
-    final private Logger LOGGER = Logger.getLogger(ScimDispatcher.class);
+    private static final Logger LOGGER = Logger.getLogger(ScimDispatcher.class);
     /**
      * Cache of {@link ScimClient}s keyed by SCIM provider component id.
      *
@@ -277,34 +278,7 @@ public class ScimDispatcher implements AutoCloseable {
 
             @Override
             public void commit() {
-                for (String componentId : componentIds) {
-                    ASYNC_EXECUTOR.submit(() -> {
-                        try {
-                            KeycloakModelUtils.runJobInTransaction(factory, workerSession -> {
-                                var workerRealm = workerSession.realms().getRealm(realmId);
-                                if (workerRealm == null) {
-                                    LOGGER.warnf("scim async: realm %s gone", realmId);
-                                    return;
-                                }
-                                workerSession.getContext().setRealm(workerRealm);
-                                var component = workerRealm.getComponent(componentId);
-                                if (component == null
-                                    || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
-                                    LOGGER.debugf("scim async: component %s gone", componentId);
-                                    return;
-                                }
-                                var workerClient = new ScimClient(component, workerSession);
-                                try {
-                                    op.accept(workerClient, workerSession);
-                                } finally {
-                                    workerClient.close();
-                                }
-                            });
-                        } catch (RuntimeException e) {
-                            LOGGER.errorf(e, "scim async dispatch failed for component %s", componentId);
-                        }
-                    });
-                }
+                submitToComponents(factory, realmId, componentIds, op);
                 done = true;
             }
 
@@ -319,6 +293,52 @@ public class ScimDispatcher implements AutoCloseable {
             @Override public boolean getRollbackOnly() { return false; }
             @Override public boolean isActive() { return !done; }
         });
+    }
+
+    /**
+     * Runs {@code op} once per component on the worker pool, each in its own
+     * session and transaction, with the realm set in the session context.
+     * Call it only after the caller's transaction has committed, so that the
+     * workers see the caller's writes.
+     */
+    static void submitToComponents(KeycloakSessionFactory factory, String realmId,
+            List<String> componentIds, BiConsumer<ScimClient, KeycloakSession> op) {
+        for (String componentId : componentIds) {
+            ASYNC_EXECUTOR.submit(() -> {
+                try {
+                    KeycloakModelUtils.runJobInTransaction(factory, workerSession -> {
+                        var workerRealm = workerSession.realms().getRealm(realmId);
+                        if (workerRealm == null) {
+                            LOGGER.warnf("scim async: realm %s gone", realmId);
+                            return;
+                        }
+                        workerSession.getContext().setRealm(workerRealm);
+                        var component = workerRealm.getComponent(componentId);
+                        if (component == null
+                            || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+                            LOGGER.debugf("scim async: component %s gone", componentId);
+                            return;
+                        }
+                        var workerClient = new ScimClient(component, workerSession);
+                        try {
+                            op.accept(workerClient, workerSession);
+                        } finally {
+                            workerClient.close();
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    LOGGER.errorf(e, "scim async dispatch failed for component %s", componentId);
+                }
+            });
+        }
+    }
+
+    /**
+     * Tells the commit-time send that the LDAP mapper handles this user, so
+     * the internal membership events of its import are not sent twice.
+     */
+    public void markHandledByLdap(RealmModel realm, String userId) {
+        PendingChanges.handledByLdap(session, realm, userId);
     }
 
     /**

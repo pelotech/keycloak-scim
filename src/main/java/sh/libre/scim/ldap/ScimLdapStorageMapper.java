@@ -52,6 +52,7 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
         // (~43ms each in measurement). With 8 workers, throughput on
         // 10k-user syncs goes from ~22 users/sec to ~150-180 users/sec.
         String userId = user.getId();
+        dispatcher.markHandledByLdap(realm, userId);
         if (isCreate) {
             dispatcher.dispatchUserCreate(user);
         } else {

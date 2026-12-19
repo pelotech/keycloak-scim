@@ -17,6 +17,7 @@ import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.RoleUtils;
 
 import sh.libre.scim.core.GroupAdapter;
+import sh.libre.scim.core.PendingChanges;
 import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.core.UserAdapter;
 
@@ -76,8 +77,13 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
         // A group replace does not carry members with group-patchOp=true, so
         // send each membership. With group-patchOp=false this is a full replace.
-        user.getGroupsStream().forEach(group -> dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true)));
+        user.getGroupsStream().forEach(group -> {
+            dispatcher.run(ScimDispatcher.SCOPE_GROUP,
+                    client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true));
+            // The membership events that Keycloak fired while it created the user must not send it again.
+            PendingChanges.membershipSent(session, session.getContext().getRealm(), group.getId(), userId);
+        });
+        PendingChanges.userSent(session, session.getContext().getRealm(), userId);
     }
 
     @Override
@@ -168,6 +174,11 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replaceWithoutRecovery(user));
             }
+            // The membership events that Keycloak fired for this change must not send it again.
+            PendingChanges.membershipSent(session, session.getContext().getRealm(), groupId, userId);
+            if (updateUser) {
+                PendingChanges.userSent(session, session.getContext().getRealm(), userId);
+            }
         }
         if (type == ResourceType.REALM_ROLE_MAPPING
                 || type == ResourceType.CLIENT_ROLE_MAPPING) {
@@ -201,7 +212,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
      * this group cannot change any member's SCIM roles.
      */
     // package-private for tests
-    boolean groupConfersScimRole(GroupModel group) {
+    static boolean groupConfersScimRole(GroupModel group) {
         for (var g = group; g != null; g = g.getParent()) {
             boolean marked = RoleUtils.expandCompositeRolesStream(g.getRoleMappingsStream())
                     .anyMatch(r -> "true".equals(r.getFirstAttribute("scim")));

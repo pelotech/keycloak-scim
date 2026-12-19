@@ -446,7 +446,8 @@ For the time a role refresh takes, see
 These changes make no admin event:
 
 - LDAP mappers
-- identity provider mappers
+- identity provider mappers (group memberships are sent on Keycloak 26.4
+  and later, see [scim event listener](#scim-event-listener))
 - a client deleted through dynamic client registration
 - realm imports and partial imports
 - direct database edits
@@ -923,6 +924,28 @@ sends them to every configured SCIM provider component. It also catches
 role, role mapping, and client events. Direct user role changes trigger
 an immediate update. Changes affecting many users can request a
 [role refresh](#scim-roles).
+
+**Group memberships from any source.** On Keycloak 26.4 and later, the
+listener also catches Keycloak's internal group membership events. These
+fire for every membership change, not only for the admin API. Examples:
+an identity provider mapper in `FORCE` mode, a workflow `join-group` or
+`leave-group` step, or another provider. The listener records each
+change, and the plugin sends it once, after the transaction commits, on
+the worker pool. A join and a leave of the same group in one transaction
+send nothing. When the group grants a SCIM role, the plugin also updates
+the user. The realm must use the `scim` listener.
+
+- Admin API changes still go out at once, inside the request, so that
+  `rollback-strategy` works. They are not sent a second time.
+- LDAP imports are not sent a second time either. The `scim-ldap-sync`
+  mapper sends their memberships.
+- On Keycloak 26.0 to 26.3, these events do not name the user, so the
+  plugin does not use them. Only admin API membership changes are sent.
+- A failure after the commit is logged as a warning and not retried.
+  With `group-patchOp=false`, the next group update or sync with
+  `sync-refresh=true` sends the full member list and corrects it. With
+  `group-patchOp=true` (the default), a sync does not send members, so
+  the membership stays wrong until it changes again.
 
 User propagation does not depend on email verification. A user create
 or update propagates to SCIM whether or not the email is confirmed.
