@@ -100,4 +100,48 @@ class ScimInternalEventsTest {
 
         verify(listener, never()).deleteUser(any(), any());
     }
+
+    /** Stands in for Keycloak's workflow ResourceType, which 26.0 lacks. */
+    enum FakeResourceType { USERS, CLIENTS }
+
+    @Test
+    void aRoleChangeInAScimRealmRecordsTheUser() {
+        ScimInternalEvents.onRoleChange(session, realm("scim"), user);
+
+        verify(session).setAttribute(anyString(), any());
+    }
+
+    @Test
+    void aRoleChangeWithoutARealmOrOutsideAScimRealmRecordsNothing() {
+        ScimInternalEvents.onRoleChange(session, null, user);
+        ScimInternalEvents.onRoleChange(session, realm("jboss-logging"), user);
+        ScimInternalEvents.onRoleChange(session, realm("scim"), null);
+
+        verify(session, never()).setAttribute(anyString(), any());
+    }
+
+    @Test
+    void aWorkflowStepOnAUserReachesTheSend() {
+        var realm = realm("scim");
+
+        ScimInternalEvents.onWorkflowStep(session, realm, FakeResourceType.USERS, "u1", "set-user-attribute");
+
+        // The send reads the realm's components first; this realm has none.
+        verify(realm).getComponentsStream();
+    }
+
+    @Test
+    void aWorkflowStepThatFiresItsOwnEventOrIsNotOnAUserSendsNothing() {
+        var realm = realm("scim");
+
+        for (String step : ScimInternalEvents.STEPS_WITH_OWN_EVENTS) {
+            ScimInternalEvents.onWorkflowStep(session, realm, FakeResourceType.USERS, "u1", step);
+        }
+        ScimInternalEvents.onWorkflowStep(session, realm, FakeResourceType.CLIENTS, "c1", "notify-user");
+        ScimInternalEvents.onWorkflowStep(session, realm, "USERS", "u1", "set-user-attribute");
+        ScimInternalEvents.onWorkflowStep(session, realm("jboss-logging"), FakeResourceType.USERS, "u1",
+            "set-user-attribute");
+
+        verify(realm, never()).getComponentsStream();
+    }
 }

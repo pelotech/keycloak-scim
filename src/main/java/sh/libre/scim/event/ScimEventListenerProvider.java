@@ -69,10 +69,12 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         if (event.getType() == EventType.VERIFY_EMAIL) {
             var user = getUser(event.getUserId());
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
+            userSent(event.getUserId());
         }
         if (event.getType() == EventType.UPDATE_EMAIL || event.getType() == EventType.UPDATE_PROFILE) {
             var user = getUser(event.getUserId());
             dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
+            userSent(event.getUserId());
         }
     }
 
@@ -105,7 +107,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             // The membership events that Keycloak fired while it created the user must not send it again.
             PendingChanges.membershipSent(session, session.getContext().getRealm(), group.getId(), userId);
         });
-        PendingChanges.userSent(session, session.getContext().getRealm(), userId);
+        userSent(userId);
     }
 
     @Override
@@ -135,6 +137,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if (event.getOperationType() == OperationType.UPDATE) {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
+                userSent(userId);
             }
         }
         if (type == ResourceType.GROUP) {
@@ -190,7 +193,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             // The membership events that Keycloak fired for this change must not send it again.
             PendingChanges.membershipSent(session, session.getContext().getRealm(), groupId, userId);
             if (updateUser) {
-                PendingChanges.userSent(session, session.getContext().getRealm(), userId);
+                userSent(userId);
             }
         }
         if (type == ResourceType.REALM_ROLE_MAPPING
@@ -201,6 +204,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if ("users".equals(kind)) {
                 var user = getUser(id);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
+                userSent(id);
             } else if ("groups".equals(kind)) {
                 // Was a PUT for every member, inside this request. A role
                 // refresh after commit reaches members of subgroups too, and
@@ -208,6 +212,15 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 dispatcher.requestRoleRefresh();
             }
         }
+    }
+
+    /**
+     * This request sent the user. The role and membership events of the same
+     * transaction (for example the default role of a new user) must not send
+     * it again after the commit.
+     */
+    private void userSent(String userId) {
+        PendingChanges.userSent(session, session.getContext().getRealm(), userId);
     }
 
     private UserModel getUser(String id) {

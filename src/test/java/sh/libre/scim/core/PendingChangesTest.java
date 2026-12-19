@@ -209,4 +209,21 @@ class PendingChangesTest {
         }
         return ws;
     }
+
+    @Test
+    void aRoleChangeSendsOnlyIfChangedAndSkipsASentUser() {
+        PendingChanges.roleChanged(session, realm, "u1");
+        PendingChanges.userSent(session, realm, "u2");
+        PendingChanges.roleChanged(session, realm, "u2");
+
+        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.IF_CHANGED));
+    }
+
+    @Test
+    void aRoleChangeBeforeTheAdminSendIsDropped() {
+        PendingChanges.roleChanged(session, realm, "u1");
+        PendingChanges.userSent(session, realm, "u1");
+
+        assertThat(pending().users()).isEmpty();
+    }
 }

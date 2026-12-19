@@ -395,4 +395,16 @@ class ScimClientRoleRefreshTest {
         verify(client).replaceApplied(sent.capture(), eq(m));
         assertThat(((UserAdapter) sent.getValue()).getActive()).isFalse();
     }
+
+    @Test
+    void anUnmappedUserIsSkippedBeforeTheApply() {
+        var client = client();
+        when(findById.getResultList()).thenReturn(List.of());
+        when(findById.getSingleResult()).thenThrow(new jakarta.persistence.NoResultException());
+
+        client.replaceIfChanged(user);
+
+        verify(user, never()).getRoleMappingsStream();
+        verify(user, never()).getGroupsStream();
+    }
 }

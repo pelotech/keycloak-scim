@@ -26,6 +26,11 @@ import sh.libre.scim.core.PendingChanges;
  * {@code UserPreRemovedEvent} fires for deletes through the user provider,
  * and {@code UserRemovedEvent} fires for deletes through the user manager.
  * The handler listens to both and sends each user once per session.
+ *
+ * <p>Newer Keycloak versions add events that the plugin finds at run time
+ * (see {@link ReflectedEvent}): direct role grants and revokes (26.4), and
+ * executed workflow steps (26.6). Both send the user only if its SCIM body
+ * changed.
  */
 final class ScimInternalEvents {
 
@@ -37,11 +42,39 @@ final class ScimInternalEvents {
     private static final Method JOIN_USER = userAccessor(GroupModel.GroupMemberJoinEvent.class);
     private static final Method LEAVE_USER = userAccessor(GroupModel.GroupMemberLeaveEvent.class);
 
+    private static final String ROLE_GRANTED = "org.keycloak.models.RoleModel$RoleGrantedEvent";
+    private static final String ROLE_REVOKED = "org.keycloak.models.RoleModel$RoleRevokedEvent";
+    private static final String STEP_EXECUTED =
+        "org.keycloak.models.workflow.WorkflowProviderEvent$WorkflowStepExecutedEvent";
+    private static final ReflectedEvent GRANTED =
+        ReflectedEvent.find(ROLE_GRANTED, "getKeycloakSession", "getRealm", "getUser");
+    private static final ReflectedEvent REVOKED =
+        ReflectedEvent.find(ROLE_REVOKED, "getKeycloakSession", "getRealm", "getUser");
+    private static final ReflectedEvent STEP = ReflectedEvent.find(STEP_EXECUTED,
+        "getKeycloakSession", "getRealm", "getResourceType", "getResourceId", "getStepProviderId");
+
+    /**
+     * Workflow steps that fire their own events, which the plugin already
+     * handles. A send after them would only repeat the work.
+     */
+    static final Set<String> STEPS_WITH_OWN_EVENTS =
+        Set.of("join-group", "leave-group", "grant-role", "revoke-role", "delete-user");
+
     private ScimInternalEvents() {}
 
     /** Whether this Keycloak version tells which user joined or left a group. */
     static boolean supported() {
         return JOIN_USER != null && LEAVE_USER != null;
+    }
+
+    /** Whether this Keycloak version has the direct role grant and revoke events. */
+    static boolean roleEventsSupported() {
+        return GRANTED != null && REVOKED != null;
+    }
+
+    /** Whether this Keycloak version has the executed workflow step event. */
+    static boolean workflowEventsSupported() {
+        return STEP != null;
     }
 
     static void onEvent(ProviderEvent event) {
@@ -54,7 +87,60 @@ final class ScimInternalEvents {
         } else if (event instanceof GroupModel.GroupMemberLeaveEvent leave && LEAVE_USER != null) {
             onMembership(leave.getKeycloakSession(), leave.getRealm(), leave.getGroup(),
                 userOf(LEAVE_USER, leave), false);
+        } else if (GRANTED != null && GRANTED.matches(event)) {
+            onRoleChange(GRANTED, event);
+        } else if (REVOKED != null && REVOKED.matches(event)) {
+            onRoleChange(REVOKED, event);
+        } else if (STEP != null && STEP.matches(event)) {
+            onWorkflowStep(
+                (KeycloakSession) STEP.get(event, "getKeycloakSession"),
+                (RealmModel) STEP.get(event, "getRealm"),
+                STEP.get(event, "getResourceType"),
+                (String) STEP.get(event, "getResourceId"),
+                (String) STEP.get(event, "getStepProviderId"));
         }
+    }
+
+    private static void onRoleChange(ReflectedEvent type, ProviderEvent event) {
+        onRoleChange((KeycloakSession) type.get(event, "getKeycloakSession"),
+            (RealmModel) type.get(event, "getRealm"), (UserModel) type.get(event, "getUser"));
+    }
+
+    /**
+     * Records a direct role grant or revoke. The send after the commit skips
+     * the user if its SCIM body did not change, so a role that no SCIM role
+     * depends on costs no request.
+     */
+    static void onRoleChange(KeycloakSession session, RealmModel realm, UserModel user) {
+        if (user == null) {
+            return;
+        }
+        if (realm == null) {
+            LOGGER.debugf("SCIM: role change of user %s without a realm in the session; not sent", user.getId());
+            return;
+        }
+        if (!usesScim(realm)) {
+            return;
+        }
+        PendingChanges.roleChanged(session, realm, user.getId());
+    }
+
+    /**
+     * Sends a user after a workflow step. The step's transaction has already
+     * committed, so the send goes to the worker pool at once.
+     *
+     * @param resourceType the step's resource type, an enum of a class that
+     *     only newer Keycloak versions have
+     */
+    static void onWorkflowStep(KeycloakSession session, RealmModel realm, Object resourceType, String userId,
+            String stepId) {
+        if (!(resourceType instanceof Enum<?> type) || !"USERS".equals(type.name()) || userId == null) {
+            return;
+        }
+        if (STEPS_WITH_OWN_EVENTS.contains(stepId) || realm == null || !usesScim(realm)) {
+            return;
+        }
+        PendingChanges.sendIfChanged(session, realm, userId);
     }
 
     private static Method userAccessor(Class<?> eventType) {
