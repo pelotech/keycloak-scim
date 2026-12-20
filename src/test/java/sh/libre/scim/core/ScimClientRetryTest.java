@@ -2,10 +2,7 @@ package sh.libre.scim.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
-import static org.assertj.core.api.Assertions.assertThatCode;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.concurrent.atomic.AtomicInteger;
@@ -120,11 +117,7 @@ class ScimClientRetryTest {
         model.setId("comp-page");
 
         var client = ScimClient.forSyncPage(model, mock(KeycloakSession.class));
-        try {
-            assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
-        } finally {
-            client.close();
-        }
+        assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
     }
 
     @Test
@@ -138,14 +131,9 @@ class ScimClientRetryTest {
         model.setId("comp-default");
 
         var client = new ScimClient(model, mock(KeycloakSession.class));
-        try {
-            var scimClientConfig = client.genScimClientConfig();
-            assertThat(scimClientConfig.getConnectTimeout()).isEqualTo(30);
-            assertThat(scimClientConfig.getRequestTimeout()).isEqualTo(30);
-            assertThat(scimClientConfig.getSocketTimeout()).isEqualTo(30);
-        } finally {
-            client.close();
-        }
+        assertThat(client.timeouts.connectMillis()).isEqualTo(30_000);
+        assertThat(client.timeouts.leaseMillis()).isEqualTo(30_000);
+        assertThat(client.timeouts.socketMillis()).isEqualTo(30_000);
     }
 
     @Test
@@ -159,14 +147,9 @@ class ScimClientRetryTest {
         model.setId("comp-page-timeouts");
 
         var client = ScimClient.forSyncPage(model, mock(KeycloakSession.class));
-        try {
-            var scimClientConfig = client.genScimClientConfig();
-            assertThat(scimClientConfig.getRequestTimeout()).isEqualTo(1);
-            assertThat(scimClientConfig.getConnectTimeout()).isEqualTo(3);
-            assertThat(scimClientConfig.getSocketTimeout()).isEqualTo(10);
-        } finally {
-            client.close();
-        }
+        assertThat(client.timeouts.leaseMillis()).isEqualTo(1_000);
+        assertThat(client.timeouts.connectMillis()).isEqualTo(3_000);
+        assertThat(client.timeouts.socketMillis()).isEqualTo(10_000);
     }
 
     /**
@@ -185,15 +168,10 @@ class ScimClientRetryTest {
         model.setId("comp-interactive");
 
         var client = ScimClient.forInteractive(model, mock(KeycloakSession.class));
-        try {
-            assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
-            var scimClientConfig = client.genScimClientConfig();
-            assertThat(scimClientConfig.getRequestTimeout()).isEqualTo(1);
-            assertThat(scimClientConfig.getConnectTimeout()).isEqualTo(3);
-            assertThat(scimClientConfig.getSocketTimeout()).isEqualTo(10);
-        } finally {
-            client.close();
-        }
+        assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
+        assertThat(client.timeouts.leaseMillis()).isEqualTo(1_000);
+        assertThat(client.timeouts.connectMillis()).isEqualTo(3_000);
+        assertThat(client.timeouts.socketMillis()).isEqualTo(10_000);
     }
 
     @Test
@@ -207,23 +185,9 @@ class ScimClientRetryTest {
         model.setId("comp-batch");
 
         var client = ScimClient.forBatchSync(model, mock(KeycloakSession.class));
-        try {
-            assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
-            var scimClientConfig = client.genScimClientConfig();
-            assertThat(scimClientConfig.getRequestTimeout()).isEqualTo(30);
-            assertThat(scimClientConfig.getConnectTimeout()).isEqualTo(30);
-            assertThat(scimClientConfig.getSocketTimeout()).isEqualTo(30);
-        } finally {
-            client.close();
-        }
-    }
-
-    @Test
-    void aFailureToCloseAClientStaysOutOfTheCallersTransaction() {
-        var client = mock(ScimClient.class);
-        doThrow(new IllegalStateException("pool already shut down")).when(client).close();
-
-        assertThatCode(() -> ScimClient.closeQuietly(client)).doesNotThrowAnyException();
-        verify(client).close();
+        assertThat(client.registry.getDefaultConfig().getMaxAttempts()).isEqualTo(3);
+        assertThat(client.timeouts.leaseMillis()).isEqualTo(30_000);
+        assertThat(client.timeouts.connectMillis()).isEqualTo(30_000);
+        assertThat(client.timeouts.socketMillis()).isEqualTo(30_000);
     }
 }

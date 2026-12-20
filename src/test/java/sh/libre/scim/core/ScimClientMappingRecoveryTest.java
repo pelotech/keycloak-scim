@@ -121,7 +121,6 @@ class ScimClientMappingRecoveryTest {
 
     @AfterEach
     void tearDown() {
-        client.close();
         server.stop();
         try {
             http.close();
@@ -488,11 +487,7 @@ class ScimClientMappingRecoveryTest {
             .willReturn(aResponse().withTransformers("unique-user")));
         java.util.function.Supplier<Throwable> attempt = () -> {
             var worker = ScimClient.forInteractive(component, session);
-            try {
-                return catchThrowable(() -> worker.replace(UserAdapter::new, user));
-            } finally {
-                worker.close();
-            }
+            return catchThrowable(() -> worker.replace(UserAdapter::new, user));
         };
         var first = java.util.concurrent.CompletableFuture.supplyAsync(attempt);
         var second = java.util.concurrent.CompletableFuture.supplyAsync(attempt);

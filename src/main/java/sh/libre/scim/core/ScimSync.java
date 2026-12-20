@@ -359,8 +359,6 @@ public final class ScimSync {
                 } catch (RuntimeException e) {
                     LOGGER.errorf(e, "SCIM %s failed on component %s (%s)", stage, model.getId(), model.getName());
                     staged.increaseFailed();
-                } finally {
-                    ScimClient.closeQuietly(client);
                 }
                 kept.set(!session.getTransactionManager().getRollbackOnly());
             });

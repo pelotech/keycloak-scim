@@ -2,10 +2,8 @@ package sh.libre.scim.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 import com.google.common.net.HttpHeaders;
-import de.captaingoldfish.scim.sdk.client.response.ServerResponse;
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -16,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
+import sh.libre.scim.wire.WireResult;
 
 class ScimClientAuthBranchTest {
 
@@ -78,6 +77,25 @@ class ScimClientAuthBranchTest {
         assertThat(client.auth.headers().get(HttpHeaders.AUTHORIZATION)).isEqualTo(expected);
     }
 
+    /** The literal header the SCIM SDK's BasicAuth sent for these credentials: UTF-8, then Base64. */
+    @Test
+    void basicAuth_matchesTheHeaderTheSdkSentForNonAsciiCredentials() {
+        var model = new ComponentModel();
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle("auth-mode", "BASIC_AUTH");
+        config.putSingle("auth-user", "jos\u00e9");
+        config.putSingle("auth-pass", "p\u00e4ss:w\u00f6rd");
+        config.putSingle("endpoint", "https://scim.example/scim/v2");
+        config.putSingle("content-type", "application/scim+json");
+        model.setConfig(config);
+        model.setId("comp-basic-utf8");
+
+        var client = new ScimClient(model, mock(KeycloakSession.class));
+
+        assertThat(client.auth.headers().get(HttpHeaders.AUTHORIZATION))
+            .isEqualTo("Basic am9zw6k6cMOkc3M6d8O2cmQ=");
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void sendWithAuthRefresh_retriesOnceOn401() {
@@ -101,20 +119,18 @@ class ScimClientAuthBranchTest {
 
         var attempts = new AtomicInteger();
 
-        ServerResponse<User> r401 = mock(ServerResponse.class);
-        when(r401.getHttpStatus()).thenReturn(401);
-        ServerResponse<User> r201 = mock(ServerResponse.class);
-        when(r201.getHttpStatus()).thenReturn(201);
+        WireResult<User> r401 = new WireResult.Rejected<>(401, null, "");
+        WireResult<User> r201 = new WireResult.Rejected<>(201, null, "");
 
-        Supplier<ServerResponse<User>> op = () -> {
+        Supplier<WireResult<User>> op = () -> {
             int n = attempts.incrementAndGet();
             return n == 1 ? r401 : r201;
         };
 
-        var result = client.auth.sendWithAuthRefresh(op);
+        var result = client.auth.sendWithAuthRefresh(op, WireResult::status);
 
         assertThat(attempts.get()).isEqualTo(2);
-        assertThat(result.getHttpStatus()).isEqualTo(201);
+        assertThat(result.status()).isEqualTo(201);
     }
 
     @Test
@@ -138,20 +154,18 @@ class ScimClientAuthBranchTest {
 
         var attempts = new AtomicInteger();
 
-        ServerResponse<User> r403 = mock(ServerResponse.class);
-        when(r403.getHttpStatus()).thenReturn(403);
-        ServerResponse<User> r201 = mock(ServerResponse.class);
-        when(r201.getHttpStatus()).thenReturn(201);
+        WireResult<User> r403 = new WireResult.Rejected<>(403, null, "");
+        WireResult<User> r201 = new WireResult.Rejected<>(201, null, "");
 
-        Supplier<ServerResponse<User>> op = () -> {
+        Supplier<WireResult<User>> op = () -> {
             int n = attempts.incrementAndGet();
             return n == 1 ? r403 : r201;
         };
 
-        var result = client.auth.sendWithAuthRefresh(op);
+        var result = client.auth.sendWithAuthRefresh(op, WireResult::status);
 
         assertThat(attempts.get()).isEqualTo(2);
-        assertThat(result.getHttpStatus()).isEqualTo(201);
+        assertThat(result.status()).isEqualTo(201);
     }
 
     @Test
@@ -169,19 +183,18 @@ class ScimClientAuthBranchTest {
         var client = new ScimClient(model, mock(KeycloakSession.class));
 
         var attempts = new AtomicInteger();
-        ServerResponse<User> r401 = mock(ServerResponse.class);
-        when(r401.getHttpStatus()).thenReturn(401);
+        WireResult<User> r401 = new WireResult.Rejected<>(401, null, "");
 
-        Supplier<ServerResponse<User>> op = () -> {
+        Supplier<WireResult<User>> op = () -> {
             attempts.incrementAndGet();
             return r401;
         };
 
-        var result = client.auth.sendWithAuthRefresh(op);
+        var result = client.auth.sendWithAuthRefresh(op, WireResult::status);
 
         // Without a token source, no retry — exactly one invocation.
         assertThat(attempts.get()).isEqualTo(1);
-        assertThat(result.getHttpStatus()).isEqualTo(401);
+        assertThat(result.status()).isEqualTo(401);
     }
 
     static ComponentModel componentModelFor(String authMode) {

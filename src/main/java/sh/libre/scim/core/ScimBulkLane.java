@@ -140,12 +140,7 @@ final class ScimBulkLane implements AutoCloseable {
             if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                 return;
             }
-            var client = new ScimClient(component, session);
-            try {
-                client.bulkCreateUsers(group);
-            } finally {
-                client.close();
-            }
+            new ScimClient(component, session).bulkCreateUsers(group);
         });
     }
 
