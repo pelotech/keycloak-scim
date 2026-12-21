@@ -41,6 +41,7 @@ class RenamesTest {
             Arguments.of(Map.of("username-source", "email"), "users-username-source", "email"),
             Arguments.of(Map.of("user-patchOp", "true"), "users-update-method", "patch"),
             Arguments.of(Map.of("user-patchOp", "false"), "users-update-method", "put"),
+            Arguments.of(Map.of("user-patchOp", "TRUE"), "users-update-method", "patch"),
             Arguments.of(Map.of("user-provision-on-update", "true"), "users-create-on-update", "true"),
             Arguments.of(Map.of("delete-mode", "delete"), "users-removal", "delete"),
             Arguments.of(Map.of("bulk-enabled", "true"), "users-bulk-create", "true"),
@@ -49,6 +50,7 @@ class RenamesTest {
             Arguments.of(Map.of("group-subgroup-of", "/c"), "groups-under", "/c"),
             Arguments.of(Map.of("group-patchOp", "true"), "groups-update-method", "patch"),
             Arguments.of(Map.of("group-patchOp", "false"), "groups-update-method", "put"),
+            Arguments.of(Map.of("group-patchOp", "True"), "groups-update-method", "patch"),
             Arguments.of(Map.of("group-patchOp", "FALSE"), "groups-update-method", "put"),
             Arguments.of(Map.of("group-patchOp", "yes"), "groups-update-method", "put"),
             Arguments.of(Map.of("rollback-strategy", "never"), "admin-on-failure", "keep-change"),
@@ -99,11 +101,43 @@ class RenamesTest {
     @Test
     void writeOldRoundTrips() {
         for (var rename : Renames.ALL) {
+            for (var value : rename.validNewValues()) {
+                var c = new MultivaluedHashMap<String, String>();
+                c.putSingle("auth-method", "basic");
+                rename.writeOld(c, value);
+                assertThat(rename.toNew(c)).as(rename.newKey() + "=" + value).isEqualTo(value);
+            }
+        }
+    }
+
+    @Test
+    void emptyListCountsAsNotSet() {
+        for (var rename : Renames.ALL) {
             var c = new MultivaluedHashMap<String, String>();
-            c.putSingle("auth-method", "basic");
-            var sample = rename.sampleNewValue();
-            rename.writeOld(c, sample);
-            assertThat(rename.toNew(c)).as(rename.newKey()).isEqualTo(sample);
+            rename.oldKeys().forEach(k -> c.put(k, new java.util.ArrayList<>()));
+            assertThat(rename.toNew(c)).as(rename.newKey()).isNull();
+        }
+    }
+
+    @Test
+    void emptyValueIsLeftAlone() {
+        for (var rename : Renames.ALL) {
+            var c = new MultivaluedHashMap<String, String>();
+            rename.writeOld(c, List.of());
+            assertThat(c).as(rename.newKey()).isEmpty();
+            assertThat(rename.normalize(List.of())).as(rename.newKey()).isEmpty();
+        }
+    }
+
+    @Test
+    void toNewGivesMutableLists() {
+        var c = cfg(Map.of("auth-mode", "BASIC_AUTH", "propagation-user", "true", "sync-import", "true"));
+        c.put("user-extension-mappings", new java.util.ArrayList<>(List.of("a = b")));
+        for (var rename : Renames.ALL) {
+            var v = rename.toNew(c);
+            if (v != null) {
+                v.add("more");
+            }
         }
     }
 

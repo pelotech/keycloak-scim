@@ -2,6 +2,7 @@ package sh.libre.scim.config;
 
 import static sh.libre.scim.config.ScimSettings.*;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -25,8 +26,8 @@ public final class Renames {
         List<String> toNew(MultivaluedHashMap<String, String> cfg);
         /** Writes the old keys so that {@link #toNew} gives {@code value}. */
         void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value);
-        /** A valid new value, for tests. */
-        List<String> sampleNewValue();
+        /** Every valid new value, for tests. */
+        List<List<String>> validNewValues();
         /** The canonical form of a new value, for example "TRUE" → "true". An unknown value is kept. */
         default List<String> normalize(List<String> value) { return value; }
     }
@@ -34,7 +35,7 @@ public final class Renames {
     /**
      * One old key, one value, with an optional value map (old → new).
      * {@code ignoreCase}: read the old value without regard to case. Only for
-     * keys the old code read with {@code model.get(key, false)}; the old code
+     * keys the old code read with {@code model.get(key, boolean)}; the old code
      * matched the other keys exactly.
      */
     private record Single(String newKey, String oldKey, Map<String, String> toNewMap,
@@ -49,19 +50,22 @@ public final class Renames {
                 return null;
             }
             if (toNewMap == null) {
-                return List.of(old);
+                return one(old);
             }
             String key = ignoreCase ? old.toLowerCase(java.util.Locale.ROOT) : old;
-            return List.of(toNewMap.getOrDefault(key, unknownNew));
+            return one(toNewMap.getOrDefault(key, unknownNew));
         }
         public List<String> normalize(List<String> value) {
-            if (toNewMap == null) {
+            if (toNewMap == null || value.isEmpty()) {
                 return value;
             }
             String lower = value.get(0).toLowerCase(java.util.Locale.ROOT);
-            return toNewMap.containsValue(lower) ? List.of(lower) : value;
+            return toNewMap.containsValue(lower) ? one(lower) : value;
         }
         public void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value) {
+            if (value.isEmpty()) {
+                return;
+            }
             String v = value.get(0);
             if (toNewMap == null) {
                 cfg.putSingle(oldKey, v);
@@ -72,9 +76,16 @@ public final class Renames {
                 .findFirst()
                 .ifPresent(e -> cfg.putSingle(oldKey, e.getKey()));
         }
-        public List<String> sampleNewValue() {
-            return List.of(toNewMap == null ? "x" : toNewMap.values().iterator().next());
+        public List<List<String>> validNewValues() {
+            return toNewMap == null
+                ? List.of(List.of("x"))
+                : toNewMap.values().stream().distinct().map(v -> List.of(v)).toList();
         }
+    }
+
+    /** A mutable list, so a caller can add to the value in a config map. */
+    private static List<String> one(String value) {
+        return new ArrayList<>(List.of(value));
     }
 
     private static final Predicate<MultivaluedHashMap<String, String>> ALWAYS = c -> true;
@@ -88,14 +99,16 @@ public final class Renames {
         public List<String> oldKeys() { return List.of(oldKey); }
         public List<String> toNew(MultivaluedHashMap<String, String> cfg) {
             String old = cfg.getFirst(oldKey);
-            return old == null ? null : List.of(Boolean.toString("true".equalsIgnoreCase(old)));
+            return old == null ? null : one(Boolean.toString("true".equalsIgnoreCase(old)));
         }
         public void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value) {
-            cfg.putSingle(oldKey, value.get(0));
+            if (!value.isEmpty()) {
+                cfg.putSingle(oldKey, value.get(0));
+            }
         }
-        public List<String> sampleNewValue() { return List.of("true"); }
+        public List<List<String>> validNewValues() { return List.of(List.of("true"), List.of("false")); }
         public List<String> normalize(List<String> value) {
-            return List.of(Boolean.toString("true".equalsIgnoreCase(value.get(0))));
+            return value.isEmpty() ? value : one(Boolean.toString("true".equalsIgnoreCase(value.get(0))));
         }
     }
 
@@ -104,12 +117,14 @@ public final class Renames {
         public List<String> oldKeys() { return List.of(oldKey); }
         public List<String> toNew(MultivaluedHashMap<String, String> cfg) {
             List<String> old = cfg.get(oldKey);
-            return old == null ? null : List.copyOf(old);
+            return old == null || old.isEmpty() ? null : new ArrayList<>(old);
         }
         public void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value) {
-            cfg.put(oldKey, new java.util.ArrayList<>(value));
+            if (!value.isEmpty()) {
+                cfg.put(oldKey, new ArrayList<>(value));
+            }
         }
-        public List<String> sampleNewValue() { return List.of("a = urn:x:a", "b = urn:x:b"); }
+        public List<List<String>> validNewValues() { return List.of(List.of("a = urn:x:a", "b = urn:x:b")); }
     }
 
     /** sync-import (boolean) + sync-import-action → sync-import-mode. */
@@ -124,14 +139,17 @@ public final class Renames {
                 return null;
             }
             if (!"true".equalsIgnoreCase(on)) {
-                return List.of("off");
+                return one("off");
             }
             // No action, or an unknown one, made the old code fail each
             // unmatched resource and change nothing. match-only keeps that.
             String action = cfg.getFirst("sync-import-action");
-            return List.of(action == null ? "match-only" : ACTION_TO_MODE.getOrDefault(action, "match-only"));
+            return one(action == null ? "match-only" : ACTION_TO_MODE.getOrDefault(action, "match-only"));
         }
         public void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value) {
+            if (value.isEmpty()) {
+                return;
+            }
             String mode = value.get(0);
             if ("off".equals(mode)) {
                 cfg.putSingle("sync-import", "false");
@@ -143,7 +161,9 @@ public final class Renames {
                 .findFirst()
                 .ifPresent(e -> cfg.putSingle("sync-import-action", e.getKey()));
         }
-        public List<String> sampleNewValue() { return List.of("create-local"); }
+        public List<List<String>> validNewValues() {
+            return List.of(List.of("off"), List.of("match-only"), List.of("create-local"), List.of("delete-remote"));
+        }
     }
 
     private static final Single AUTH_METHOD_RENAME = new Single(AUTH_METHOD, "auth-mode", Map.of(
