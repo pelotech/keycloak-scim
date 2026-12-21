@@ -1,5 +1,7 @@
 package sh.libre.scim.config;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -91,12 +93,13 @@ public final class ScimSettings {
             .orElse(null);
     }
 
+    /** A read-only copy, so a caller cannot change the stored config. */
     List<String> rawList(String key) {
         List<String> v = cfg.get(key);
-        if (v != null && !v.isEmpty()) {
-            return v;
+        if (v == null || v.isEmpty()) {
+            v = Renames.forKey(key).map(r -> r.toNew(cfg)).orElse(List.of());
         }
-        return Renames.forKey(key).map(r -> r.toNew(cfg)).orElse(List.of());
+        return Collections.unmodifiableList(new ArrayList<>(v));
     }
 
     private boolean bool(String key, boolean dflt) {
@@ -116,7 +119,7 @@ public final class ScimSettings {
         }
     }
 
-    public boolean enabled() { return model.get("enabled", true); }
+    public boolean enabled() { return bool("enabled", true); }
     public String endpoint() { return raw(ENDPOINT); }
     public String contentType() { String v = raw(CONTENT_TYPE); return v == null ? DEFAULT_CONTENT_TYPE : v; }
     public AuthMethod authMethod() { return choice(AUTH_METHOD, AuthMethod.class, AuthMethod.NONE); }
@@ -199,7 +202,7 @@ public final class ScimSettings {
     /**
      * Cleans a value before it goes into a log message. The value came from an
      * operator, so a control character must not break the line and a long
-     * paste must not blow up the message.
+     * value must not make the message too long.
      */
     private static String forMessage(String value) {
         String cleaned = value.replaceAll("\\p{Cntrl}", "?");
