@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -24,6 +23,7 @@ import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.UserStorageUtil;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -356,7 +356,7 @@ public class ScimDispatcher implements AutoCloseable {
 
         var components = realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId())
-                && ScimSettings.of(m).enabled() && ScimSettings.of(m).usersEnabled())
+                && scopeEnabled(m, SCOPE_USER))
             .toList();
         if (components.isEmpty()) return;
 

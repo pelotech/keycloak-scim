@@ -1,6 +1,5 @@
 package sh.libre.scim.reconcile;
 
-import sh.libre.scim.config.ScimSettings;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
@@ -10,6 +9,7 @@ import org.keycloak.timer.TimerProvider;
 
 import java.time.Duration;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**

@@ -1,11 +1,11 @@
 package sh.libre.scim.reconcile;
 
-import sh.libre.scim.config.ScimSettings;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
 
 import java.util.List;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -50,23 +50,23 @@ public final class ReconcilerConfigValidator {
 
         if (interval <= 0) {
             throw new ComponentValidationException(
-                "reconciler-interval-seconds must be a positive integer when the reconciler is enabled (got " + interval + ")");
+                "ldap-reconciler-interval-seconds must be a positive integer when the reconciler is enabled (got " + interval + ")");
         }
         if (threshold <= 0) {
             throw new ComponentValidationException(
-                "reconciler-stale-threshold-seconds must be a positive integer when the reconciler is enabled (got " + threshold + ")");
+                "ldap-reconciler-stale-threshold-seconds must be a positive integer when the reconciler is enabled (got " + threshold + ")");
         }
         if (threshold <= interval) {
             throw new ComponentValidationException(
-                "reconciler-stale-threshold-seconds (" + threshold
-                + ") must be greater than reconciler-interval-seconds (" + interval + ")");
+                "ldap-reconciler-stale-threshold-seconds (" + threshold
+                + ") must be greater than ldap-reconciler-interval-seconds (" + interval + ")");
         }
 
         for (ComponentModel ldap : ldapFederations) {
             long fullSync = parseLong(ldap.get("fullSyncPeriod"), -1L);
             if (fullSync > 0 && fullSync >= threshold) {
                 throw new ComponentValidationException(
-                    "reconciler-stale-threshold-seconds (" + threshold
+                    "ldap-reconciler-stale-threshold-seconds (" + threshold
                     + ") must be greater than the fullSyncPeriod (" + fullSync
                     + ") of LDAP federation '" + ldap.getName()
                     + "' — otherwise the reconciler would delete users the federation hasn't had a chance to re-sync");

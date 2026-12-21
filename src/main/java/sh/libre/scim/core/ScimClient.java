@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.NoResultException;
@@ -40,6 +39,7 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
@@ -1124,8 +1124,8 @@ public class ScimClient {
             if (group == null || !StorageId.isLocalStorage(group.getId())) {
                 if (group != null) {
                     LOGGER.warnf("Skipping membership change for federated group %s: "
-                            + "group-patchOp=false cannot propagate it without a re-import "
-                            + "loop; requires group-patchOp=true", groupId);
+                            + "groups-update-method=put cannot propagate it without a re-import "
+                            + "loop; requires groups-update-method=patch", groupId);
                 }
                 return true;
             }

@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -17,6 +16,7 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.user.SynchronizationResult;
+import sh.libre.scim.config.ScimSettings;
 
 /**
  * Pages sync-refresh through Keycloak's local user table by username, one

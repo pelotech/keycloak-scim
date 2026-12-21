@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -13,6 +12,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.RealmModel;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -70,8 +70,11 @@ public final class PendingChanges implements KeycloakTransaction {
     /** The enabled SCIM components of the realm that propagate users or groups. */
     private static List<String> componentIds(RealmModel realm) {
         return realm.getComponentsStream()
-            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()) && ScimSettings.of(m).enabled())
-            .filter(m -> ScimSettings.of(m).usersEnabled() || ScimSettings.of(m).groupsEnabled())
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+            .filter(m -> {
+                var s = ScimSettings.of(m);
+                return s.enabled() && (s.usersEnabled() || s.groupsEnabled());
+            })
             .map(ComponentModel::getId)
             .toList();
     }

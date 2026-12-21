@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -14,6 +13,7 @@ import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -225,9 +225,10 @@ public final class RoleRefreshScheduler {
     /** Whether a component still exists and is on for user propagation. */
     // package-private for tests
     static boolean refreshable(ComponentModel component) {
-        return component != null
-            && ScimStorageProviderFactory.ID.equals(component.getProviderId())
-            && ScimSettings.of(component).enabled()
-            && ScimSettings.of(component).usersEnabled();
+        if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+            return false;
+        }
+        var s = ScimSettings.of(component);
+        return s.enabled() && s.usersEnabled();
     }
 }

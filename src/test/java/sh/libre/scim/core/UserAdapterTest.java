@@ -42,6 +42,8 @@ class UserAdapterTest {
     @Mock KeycloakContext context;
     @Mock RealmModel realm;
     @Mock ComponentModel component;
+    @Mock JpaConnectionProvider jpaConnectionProvider;
+    @Mock EntityManager entityManager;
 
     // ScimSettings reads getConfig(), so the stub must fill the config map.
     private final MultivaluedHashMap<String, String> stubbedConfig = new MultivaluedHashMap<>();
@@ -54,8 +56,6 @@ class UserAdapterTest {
         }
         when(component.getConfig()).thenReturn(stubbedConfig);
     }
-    @Mock JpaConnectionProvider jpaConnectionProvider;
-    @Mock EntityManager entityManager;
 
     private UserAdapter adapter;
 

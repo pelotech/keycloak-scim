@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
@@ -13,6 +12,7 @@ import org.keycloak.connections.httpclient.HttpClientProvider;
 import org.keycloak.models.KeycloakSession;
 
 import com.google.common.net.HttpHeaders;
+import sh.libre.scim.config.ScimSettings;
 
 /**
  * Owns the outbound-auth concern for a {@link ScimClient}: the HTTP headers

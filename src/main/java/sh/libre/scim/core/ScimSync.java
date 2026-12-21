@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -13,6 +12,7 @@ import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.user.SynchronizationResult;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -94,8 +94,9 @@ public final class ScimSync {
     static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
                                      ComponentModel model, LeaseStore store, Clock clock, boolean changedOnly) {
         var result = new SynchronizationResult();
-        boolean doImport = !changedOnly && ScimSettings.of(model).syncImportMode() != ScimSettings.SyncImportMode.OFF;
-        boolean doRefresh = ScimSettings.of(model).syncExport();
+        var s = ScimSettings.of(model);
+        boolean doImport = !changedOnly && s.syncImportMode() != ScimSettings.SyncImportMode.OFF;
+        boolean doRefresh = s.syncExport();
         if (changedOnly && !doRefresh) {
             LOGGER.infof("Changed-users sync requested for component %s but sync-refresh is disabled; "
                 + "nothing to do", model.getId());
@@ -109,9 +110,9 @@ public final class ScimSync {
                 + "disabled; nothing to do", model.getId());
             return result;
         }
-        boolean users = ScimSettings.of(model).usersEnabled();
+        boolean users = s.usersEnabled();
         // A changed sync sends no groups. See RefreshMode.CHANGED.
-        boolean groups = !changedOnly && ScimSettings.of(model).groupsEnabled();
+        boolean groups = !changedOnly && s.groupsEnabled();
         if (!users && !groups) {
             // No stage would run, so there is nothing to hold a lease for.
             return result;

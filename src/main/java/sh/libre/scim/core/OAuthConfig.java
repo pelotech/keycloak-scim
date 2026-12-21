@@ -1,7 +1,7 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import org.keycloak.component.ComponentModel;
+import sh.libre.scim.config.ScimSettings;
 
 public record OAuthConfig(String tokenEndpoint, String clientId, String clientSecret, String scope) {
     public static OAuthConfig from(ComponentModel model) {

@@ -1,6 +1,5 @@
 package sh.libre.scim.reconcile;
 
-import sh.libre.scim.config.ScimSettings;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
@@ -8,6 +7,7 @@ import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.GroupAdapter;
 import sh.libre.scim.core.ScimClient;
 import sh.libre.scim.core.ScimDispatcher;

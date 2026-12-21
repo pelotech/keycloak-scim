@@ -1,6 +1,5 @@
 package sh.libre.scim.core;
 
-import sh.libre.scim.config.ScimSettings;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -24,6 +23,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.RoleUtils;
+import sh.libre.scim.config.ScimSettings;
 
 public class UserAdapter extends Adapter<UserModel, User> {
 
@@ -142,9 +142,8 @@ public class UserAdapter extends Adapter<UserModel, User> {
         // the config map. Realm-cached ComponentModels share that map across
         // dispatch threads, and racing HashMap.compute throws
         // ConcurrentModificationException out of this method.
-        var extConfig = extModel == null ? null : ScimSettings.of(extModel).usersExtensionAttributes();
         this.extensionMappings = ExtensionAttributeMappings.fromConfig(
-            extConfig == null ? List.of() : extConfig);
+            extModel == null ? List.of() : ScimSettings.of(extModel).usersExtensionAttributes());
         this.extensionValues = this.extensionMappings.read(user);
     }
 
@@ -164,7 +163,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
         String roleName = propagationRole.trim();
         RoleModel role = realm.getRole(roleName);
         if (role == null) {
-            LOGGER.warnf("propagation-role '%s' not found in realm %s; not propagating user %s",
+            LOGGER.warnf("users-required-role '%s' not found in realm %s; not propagating user %s",
                 roleName, realmId, user.getUsername());
             return true;
         }
