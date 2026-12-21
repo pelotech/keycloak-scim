@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,8 +70,8 @@ public final class PendingChanges implements KeycloakTransaction {
     /** The enabled SCIM components of the realm that propagate users or groups. */
     private static List<String> componentIds(RealmModel realm) {
         return realm.getComponentsStream()
-            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()) && m.get("enabled", true))
-            .filter(m -> m.get("propagation-user", false) || m.get("propagation-group", false))
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()) && ScimSettings.of(m).enabled())
+            .filter(m -> ScimSettings.of(m).usersEnabled() || ScimSettings.of(m).groupsEnabled())
             .map(ComponentModel::getId)
             .toList();
     }
@@ -233,7 +234,7 @@ public final class PendingChanges implements KeycloakTransaction {
             List<Membership> memberships) {
         var realm = workerSession.getContext().getRealm();
         var component = realm.getComponent(client.getComponentId());
-        if (component.get("propagation-user", false)) {
+        if (ScimSettings.of(component).usersEnabled()) {
             users.forEach((userId, mode) -> {
                 var user = workerSession.users().getUserById(realm, userId);
                 if (user == null) {
@@ -250,7 +251,7 @@ public final class PendingChanges implements KeycloakTransaction {
                 }
             });
         }
-        if (component.get("propagation-group", false)) {
+        if (ScimSettings.of(component).groupsEnabled()) {
             for (var m : memberships) {
                 try {
                     client.patchGroupMembership(GroupAdapter::new, m.groupId(), m.userId(), m.isAdd());

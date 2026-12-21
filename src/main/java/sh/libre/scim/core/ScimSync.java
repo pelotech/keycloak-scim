@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -93,8 +94,8 @@ public final class ScimSync {
     static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
                                      ComponentModel model, LeaseStore store, Clock clock, boolean changedOnly) {
         var result = new SynchronizationResult();
-        boolean doImport = !changedOnly && model.get("sync-import", false);
-        boolean doRefresh = model.get("sync-refresh", false);
+        boolean doImport = !changedOnly && ScimSettings.of(model).syncImportMode() != ScimSettings.SyncImportMode.OFF;
+        boolean doRefresh = ScimSettings.of(model).syncExport();
         if (changedOnly && !doRefresh) {
             LOGGER.infof("Changed-users sync requested for component %s but sync-refresh is disabled; "
                 + "nothing to do", model.getId());
@@ -108,9 +109,9 @@ public final class ScimSync {
                 + "disabled; nothing to do", model.getId());
             return result;
         }
-        boolean users = "true".equals(model.get("propagation-user"));
+        boolean users = ScimSettings.of(model).usersEnabled();
         // A changed sync sends no groups. See RefreshMode.CHANGED.
-        boolean groups = !changedOnly && "true".equals(model.get("propagation-group"));
+        boolean groups = !changedOnly && ScimSettings.of(model).groupsEnabled();
         if (!users && !groups) {
             // No stage would run, so there is nothing to hold a lease for.
             return result;
@@ -290,12 +291,8 @@ public final class ScimSync {
                                         ComponentModel model, Clock clock, SynchronizationResult result,
                                         BooleanSupplier lost, Runnable progress, RefreshMode mode) {
         progress.run();
-        int pageSize = ScimStorageProviderFactory.positiveIntSetting(model,
-            ScimStorageProviderFactory.SYNC_PAGE_SIZE,
-            ScimStorageProviderFactory.DEFAULT_SYNC_PAGE_SIZE);
-        var pageBudget = Duration.ofSeconds(ScimStorageProviderFactory.positiveIntSetting(model,
-            ScimStorageProviderFactory.SYNC_PAGE_MAX_SECONDS,
-            ScimStorageProviderFactory.DEFAULT_SYNC_PAGE_MAX_SECONDS));
+        int pageSize = ScimSettings.of(model).syncExportPageSize();
+        var pageBudget = Duration.ofSeconds(ScimSettings.of(model).syncExportPageMaxSeconds());
         // The run's clock, so the page budget and the lease read the same time.
         var step = new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, lost, progress, mode);
         boolean completed;
@@ -304,7 +301,7 @@ public final class ScimSync {
                     case CHANGED -> "scim.sync.changedRefresh";
                     case ROLE -> "scim.sync.roleRefresh";
                 },
-                "User", model.get("endpoint"))) {
+                "User", ScimSettings.of(model).endpoint())) {
             var outcome = PagedSyncRunner.run(step, pageSize, result);
             completed = outcome.completed();
             if (!completed) {

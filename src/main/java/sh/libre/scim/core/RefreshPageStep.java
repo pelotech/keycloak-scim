@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -136,7 +137,7 @@ final class RefreshPageStep implements PageStep<String> {
         this.leaseLost = Objects.requireNonNull(leaseLost, "leaseLost");
         this.progressReporter = Objects.requireNonNull(progressReporter, "progressReporter");
         this.mode = Objects.requireNonNull(mode, "mode");
-        this.policy = SyncErrorPolicy.fromConfig(model.get("sync-on-error"));
+        this.policy = SyncErrorPolicy.fromConfig(ScimSettings.of(model).syncOnFailure());
     }
 
     @Override

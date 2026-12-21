@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -141,7 +142,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
         // the config map. Realm-cached ComponentModels share that map across
         // dispatch threads, and racing HashMap.compute throws
         // ConcurrentModificationException out of this method.
-        var extConfig = extModel == null ? null : extModel.getConfig().get("user-extension-mappings");
+        var extConfig = extModel == null ? null : ScimSettings.of(extModel).usersExtensionAttributes();
         this.extensionMappings = ExtensionAttributeMappings.fromConfig(
             extConfig == null ? List.of() : extConfig);
         this.extensionValues = this.extensionMappings.read(user);
@@ -156,7 +157,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
     // package-private for tests
     boolean skippedByPropagationRole(UserModel user) {
         var model = getModel();
-        String propagationRole = model == null ? null : model.get("propagation-role");
+        String propagationRole = model == null ? null : ScimSettings.of(model).usersRequiredRole();
         if (propagationRole == null || propagationRole.isBlank()) {
             return false;
         }
@@ -186,7 +187,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
         var user = new User();
         user.setExternalId(id);
         var model = getModel();
-        String usernameSource = model != null ? model.get("username-source") : null;
+        String usernameSource = model != null ? ScimSettings.of(model).usernameSource() : null;
         user.setUserName("email".equals(usernameSource) && email != null ? email : username);
         user.setId(externalId);
         user.setDisplayName(displayName);

@@ -1,5 +1,6 @@
 package sh.libre.scim.reconcile;
 
+import sh.libre.scim.config.ScimSettings;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
@@ -69,7 +70,7 @@ public class ReconcilerRunner {
         );
 
         boolean deactivateMode = "deactivate".equals(
-            ScimStorageProviderFactory.deleteMode(scimProvider));
+            ScimSettings.of(scimProvider).usersRemoval());
 
         // Iterate our own mappings rather than Keycloak's user list. Walking
         // Keycloak's users triggers federation enumeration, which can silently

@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -160,11 +161,16 @@ public class ScimDispatcher implements AutoCloseable {
         this.session = session;
     }
 
+    /** The component is on, and it propagates this scope ("user" or "group"). */
+    private static boolean scopeEnabled(ComponentModel m, String scope) {
+        var s = ScimSettings.of(m);
+        return s.enabled() && (SCOPE_USER.equals(scope) ? s.usersEnabled() : s.groupsEnabled());
+    }
+
     public void run(String scope, Consumer<ScimClient> f) {
         session.getContext().getRealm().getComponentsStream()
                 .filter(m -> {
-                    return ScimStorageProviderFactory.ID.equals(m.getProviderId()) && m.get("enabled", true)
-                            && m.get("propagation-" + scope, false);
+                    return ScimStorageProviderFactory.ID.equals(m.getProviderId()) && scopeEnabled(m, scope);
                 })
                 .forEach(m -> runOne(m, f));
     }
@@ -176,12 +182,11 @@ public class ScimDispatcher implements AutoCloseable {
         try {
             f.accept(client);
         } catch (ScimPropagationException e) {
-            String strategy = m.get("rollback-strategy", "never");
-            boolean rollback = switch (strategy) {
-                case "always" -> true;
-                // Unlike sync-on-error, this still counts a 429 as critical: isTransient() has no throttle carve-out here.
-                case "critical-only" -> e.isTransient();
-                default -> false; // "never"
+            boolean rollback = switch (ScimSettings.of(m).adminOnFailure()) {
+                case UNDO_CHANGE -> true;
+                // Unlike sync-on-failure, this still counts a 429 as critical: isTransient() has no throttle carve-out here.
+                case UNDO_IF_TEMPORARY -> e.isTransient();
+                default -> false;
             };
             if (rollback) {
                 LOGGER.errorf(e, "SCIM critical-path failure on component %s (%s); marking rollback-only and vetoing commit",
@@ -257,8 +262,7 @@ public class ScimDispatcher implements AutoCloseable {
         // worker.
         List<String> componentIds = realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId())
-                && m.get("enabled", true)
-                && m.get("propagation-" + scope, false))
+                && scopeEnabled(m, scope))
             .map(ComponentModel::getId)
             .toList();
         if (componentIds.isEmpty()) return;
@@ -352,14 +356,14 @@ public class ScimDispatcher implements AutoCloseable {
 
         var components = realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId())
-                && m.get("enabled", true) && m.get("propagation-user", false))
+                && ScimSettings.of(m).enabled() && ScimSettings.of(m).usersEnabled())
             .toList();
         if (components.isEmpty()) return;
 
         var bulkOps = new ArrayList<BulkUserOp>();
         var perOpComponentIds = new ArrayList<String>();
         for (var component : components) {
-            if (component.get("bulk-enabled", false)) {
+            if (ScimSettings.of(component).usersBulkCreate()) {
                 bulkOps.add(new BulkUserOp(realmId, component.getId(), userId));
             } else {
                 perOpComponentIds.add(component.getId());

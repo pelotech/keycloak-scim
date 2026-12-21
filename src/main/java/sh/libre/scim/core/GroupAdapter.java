@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -83,7 +84,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      */
     boolean skippedBySubgroupOf(GroupModel group) {
         var model = getModel();
-        String container = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+        String container = model == null ? null : ScimSettings.of(model).groupsUnder();
         if (container == null || container.isBlank()) {
             return false;
         }
@@ -129,7 +130,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      */
     boolean skippedByGroupFilter(GroupModel group) {
         var model = getModel();
-        String pattern = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_FILTER);
+        String pattern = model == null ? null : ScimSettings.of(model).groupsNameRegex();
         if (pattern == null || pattern.isBlank()) {
             return false;
         }

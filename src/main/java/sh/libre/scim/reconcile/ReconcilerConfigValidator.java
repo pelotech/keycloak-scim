@@ -1,5 +1,6 @@
 package sh.libre.scim.reconcile;
 
+import sh.libre.scim.config.ScimSettings;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
 
@@ -38,14 +39,14 @@ public final class ReconcilerConfigValidator {
     private ReconcilerConfigValidator() {}
 
     public static void validate(ComponentModel scim, List<ComponentModel> ldapFederations) {
-        if (!"true".equalsIgnoreCase(scim.get(ScimStorageProviderFactory.RECONCILER_ENABLED))) {
+        if (!ScimSettings.of(scim).ldapReconcilerEnabled()) {
             return;
         }
 
         long interval = parseLong(
-            scim.get(ScimStorageProviderFactory.RECONCILER_INTERVAL_SECONDS), 86400L);
+            ScimSettings.of(scim).ldapReconcilerIntervalSeconds(), 86400L);
         long threshold = parseLong(
-            scim.get(ScimStorageProviderFactory.RECONCILER_STALE_THRESHOLD_SECONDS), 172800L);
+            ScimSettings.of(scim).ldapReconcilerStaleThresholdSeconds(), 172800L);
 
         if (interval <= 0) {
             throw new ComponentValidationException(

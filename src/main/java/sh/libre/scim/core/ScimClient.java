@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import jakarta.persistence.NoResultException;
@@ -56,8 +57,6 @@ import sh.libre.scim.wire.WireTransport;
 
 public class ScimClient {
     private static final ScimTracingBridge TRACING = ScimTracingBridge.create();
-    private static final String GROUP_PATCH_OP_KEY = "group-patchOp";
-    private static final String USER_PATCH_OP_KEY = "user-patchOp";
 
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
@@ -115,7 +114,7 @@ public class ScimClient {
                        int socketTimeoutSeconds) {
         this.model = model;
         this.session = session;
-        this.scimApplicationBaseUrl = model.get("endpoint");
+        this.scimApplicationBaseUrl = ScimSettings.of(model).endpoint();
         this.auth = auth;
         this.timeouts = new WireTransport.Timeouts(
             connectTimeoutSeconds * 1000, socketTimeoutSeconds * 1000, requestTimeoutSeconds * 1000);
@@ -255,10 +254,10 @@ public class ScimClient {
      */
     static boolean usesPatch(ComponentModel model, String type) {
         if ("Group".equals(type)) {
-            return model.get(GROUP_PATCH_OP_KEY, true);
+            return ScimSettings.of(model).groupsUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
         }
         if ("User".equals(type)) {
-            return model.get(USER_PATCH_OP_KEY, false);
+            return ScimSettings.of(model).usersUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
         }
         return false;
     }
@@ -329,7 +328,7 @@ public class ScimClient {
      * attribute); the default mode is {@code deactivate}. Package-private for tests.
      */
     static boolean shouldDeactivate(ComponentModel model, String adapterType) {
-        return "deactivate".equals(ScimStorageProviderFactory.deleteMode(model)) && "User".equals(adapterType);
+        return "deactivate".equals(ScimSettings.of(model).usersRemoval()) && "User".equals(adapterType);
     }
 
     protected String genScimUrl(String scimEndpoint, String resourcePath) {
@@ -892,7 +891,7 @@ public class ScimClient {
     private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
             Adapter<?, S> adapter, boolean allowRecovery) {
         boolean recoveryEligible = allowRecovery && "User".equals(adapter.getType())
-            && model.get("user-provision-on-update", false);
+            && ScimSettings.of(model).usersCreateOnUpdate();
         var mapping = findMappingForReplace(adapter, recoveryEligible);
         if (mapping != null) return new ProvisioningOutcome(false, mapping);
         if (!recoveryEligible) throw missingMappingForReplace(adapter);
@@ -1270,7 +1269,7 @@ public class ScimClient {
             SynchronizationResult syncRes,
             Runnable progress) {
         LOGGER.info("Refresh resources");
-        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(this.model.get("sync-on-error"));
+        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(ScimSettings.of(this.model).syncOnFailure());
         try (var ignored = TRACING.startSpan("scim.sync.refresh", getAdapter(factory).getType(), scimApplicationBaseUrl)) {
             // Use a plain for-loop (not forEach) so a returned
             // RefreshOutcome.STOP can stop the whole run instead of just
@@ -1508,9 +1507,7 @@ public class ScimClient {
             String endpoint = adapter.getSCIMEndpoint();
             Class<S> resourceClass = adapter.getResourceClass();
             var retry = registry.retry("list");
-            int pageSize = ScimStorageProviderFactory.positiveIntSetting(model,
-                ScimStorageProviderFactory.SYNC_IMPORT_PAGE_SIZE,
-                ScimStorageProviderFactory.DEFAULT_SYNC_IMPORT_PAGE_SIZE);
+            int pageSize = ScimSettings.of(model).syncImportPageSize();
             long startIndex = 1;
             while (true) {
                 long start = startIndex;
@@ -1550,7 +1547,7 @@ public class ScimClient {
     /** @return false when the error policy stops the run */
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> boolean importListed(
             AdapterFactory<M, S, A> factory, List<S> resources, SynchronizationResult syncRes, Runnable progress) {
-        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(this.model.get("sync-on-error"));
+        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(ScimSettings.of(this.model).syncOnFailure());
         // Declared before the loop so the propagation catch below always has
         // an adapter to read the failed resource's id from.
         A adapter = getAdapter(factory);
@@ -1599,8 +1596,8 @@ public class ScimClient {
                             resource.getId().orElse("?"));
                         continue;
                     }
-                    switch (this.model.get("sync-import-action")) {
-                        case "CREATE_LOCAL":
+                    switch (ScimSettings.of(this.model).syncImportMode()) {
+                        case CREATE_LOCAL:
                             LOGGER.info("Create local resource");
                             try {
                                 adapter.createEntity();
@@ -1610,7 +1607,7 @@ public class ScimClient {
                                 LOGGER.error(e);
                             }
                             break;
-                        case "DELETE_REMOTE":
+                        case DELETE_REMOTE:
                             LOGGER.info("Delete remote resource");
                             var deleted = send(ScimWire.delete(adapter.getSCIMEndpoint(), resource.getId().get()),
                                 adapter.getResourceClass());

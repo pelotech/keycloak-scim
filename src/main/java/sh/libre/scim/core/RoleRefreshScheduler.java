@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import sh.libre.scim.config.ScimSettings;
 import java.time.Duration;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
@@ -226,7 +227,7 @@ public final class RoleRefreshScheduler {
     static boolean refreshable(ComponentModel component) {
         return component != null
             && ScimStorageProviderFactory.ID.equals(component.getProviderId())
-            && component.get("enabled", true)
-            && component.get("propagation-user", false);
+            && ScimSettings.of(component).enabled()
+            && ScimSettings.of(component).usersEnabled();
     }
 }
