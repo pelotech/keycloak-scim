@@ -173,14 +173,26 @@ The plugin moves keys in two places:
    - When two nodes move one component at once, one write can fail. The
      move logs a WARN and goes on. The next startup, or the next save,
      moves it.
-   - It writes the config without the new save checks (see "Checks on
-     save"), so an old component that fails a new check is still moved.
-2. **On each save**, in `validateConfiguration`, which covers the admin
-   form, Terraform, and the REST API. A realm import does not call
-   `validateConfiguration` (`ScimStorageProviderFactory.java:67`), so
-   the move also runs in `onCreate` and `onUpdate`. The rules compare
-   the incoming config with the stored component
-   (`realm.getComponent(id)`):
+   - Keycloak has no way to write component config without
+     `validateConfiguration` (JPA `RealmAdapter.updateComponent` always
+     calls it). So the move saves with `realm.updateComponent` and sets
+     a session attribute first. The new save checks (see "Checks on
+     save") skip a save that has this attribute, so an old component
+     that fails a new check is still moved. The save rules below then do
+     the move itself.
+2. **On each save**, in `validateConfiguration`. Keycloak calls it
+   before it copies the config to the database, so a change made there
+   is saved (JPA `RealmAdapter.importComponentModel` and
+   `updateComponent`, in 26.0.8 and 26.8.2). It runs for the admin
+   form, Terraform, the REST API, and realm import
+   (`DefaultExportImportManager.importComponents` calls
+   `importComponentModel`). `onCreate` and `onUpdate` are not used for
+   the move: a realm import does not call `onCreate`, and Keycloak does
+   not save changes made in them. The comment at
+   `ScimStorageProviderFactory.java:67` says a realm import skips
+   `validateConfiguration`; Keycloak's source says otherwise, and the
+   realm import IT settles it. The rules compare the incoming config
+   with the stored component (`realm.getComponent(id)`; none on create):
    - Only the old key present: copy it to the new key.
    - Both present, and only one of them changed in this save: the
      changed one wins, and the other is written to match.
@@ -207,22 +219,23 @@ A later minor release removes the old keys and the move code. That
 release waits until the team confirms that realm JSON and Terraform
 use the new names.
 
-To check before building:
+How Keycloak treats the old keys once they leave `getConfigProperties()`
+(checked in the source of 26.0.8 and 26.8.2):
 
-- A change that `validateConfiguration` makes to the model is saved,
-  on Keycloak 26.0.8 and 26.8.2.
-- A realm import calls `onCreate`, and a change made to the model there
-  is saved. If not, an imported component keeps only old keys until the
-  next startup moves them.
-- Whether the startup move can save a component without
-  `validateConfiguration`. If `realm.updateComponent` always validates,
-  the move marks its save so the new checks skip it.
-- The admin console sends back config keys that it does not show. If it
-  drops them, the old keys are lost on the first save. Nodes on the new
-  version still work, but nodes on the old version in a rolling upgrade
-  do not.
-- Whether a realm import creates roles before components. This affects
-  the `users-required-role` check below.
+- An admin GET and a partial export remove undeclared keys
+  (`StripSecretsUtils.stripComponentConfigMap`). The admin form never
+  sees the old keys, and they cannot leak from there.
+- An admin PUT ignores undeclared keys in the request and keeps their
+  stored values (`RepresentationToModel.updateComponent`). So a form
+  save on a new node keeps the old keys, and the save rules keep them
+  equal to the new keys.
+- A form save on an old node is the mirror case: the new keys are
+  undeclared there, so they keep their stored values. That is the
+  "neither changed" case above.
+- A full `kc.sh export` writes all config in clear text, declared or
+  not. This is true today for all secrets, and does not change.
+- A realm import creates realm roles before components, so the
+  `users-required-role` check works on import.
 
 ## Defaults
 
@@ -290,24 +303,25 @@ the section, for example "See Configuration: Group filters".
 
 `auth-basic-password`, `auth-bearer-token`, and
 `auth-oauth-client-secret` are marked `secret(true)`. Keycloak then
-masks them in admin REST responses and realm exports.
+masks them in admin REST GET responses and partial exports
+(`StripSecretsUtils`). A vault reference such as `${vault.x}` is shown
+as is.
 
-The old secret keys `auth-pass` and `oauth-client-secret` stay stored
-for the rolling upgrade. They must stay masked too. If Keycloak masks
-only the declared secret properties, the old keys stay declared as
-secret fields at the end of the form, with the label "Old key, kept for
-the upgrade. Do not edit." until the release that removes them.
+Today the secret fields use only the `PASSWORD` type. That type masks
+the form field, but it does not mask the value in a REST GET or a
+partial export. So today any admin who can read the realm's components
+can read `auth-pass` and `oauth-client-secret` in clear text. This PR
+fixes that, and the release notes say so.
 
-To check in Keycloak 26.0.8 and 26.8.2:
+The old secret keys stay stored for the rolling upgrade. They are
+undeclared, so Keycloak removes them from GET responses and partial
+exports. They do not leak.
 
-- `secret(true)` works for component config. Today's `PASSWORD` type
-  may already mask.
-- Whether an undeclared config key is returned in clear text.
-- A save that sends back the masked value keeps the stored secret, and
-  the mask is replaced with the stored value before
-  `validateConfiguration` runs. If it is not, the copy rules write the
-  mask into the other key. The copy rules then treat a masked value as
-  "not changed".
+On PUT, Keycloak drops a `**********` value before it calls
+`validateConfiguration` (`RepresentationToModel.updateComponent`), so
+the stored secret stays and the save rules never see the mask. On
+create, Keycloak stores a literal `**********`. A create check rejects
+that value for the three secret fields.
 
 ### Checks on save
 
@@ -325,6 +339,7 @@ field, and it does not block the startup move.
 - `users-required-role`, when set, names an existing realm role. Empty
   stays valid and sends all users. A role deleted later still sends no
   users, as today.
+- A secret field on create is not the literal `**********`.
 - `users-bulk-create` on with `admin-on-failure` other than
   `keep-change` is rejected. This check exists today
   (`ScimStorageProviderFactory.java:481`); it moves to the new keys.
@@ -333,10 +348,13 @@ field, and it does not block the startup move.
 
 The three secret settings accept a vault reference, for example
 `${vault.scim-token}`. The plugin resolves it on each use with
-`session.vault().getStringSecret(...)`, as Keycloak's LDAP and SMTP
-settings do. A plain value works as before. A reference to a missing
-vault key fails the request with an error that names the key. It never
-sends an empty credential.
+`session.vault().getStringSecret(value).get()`, as Keycloak's LDAP and
+SMTP settings do. Keycloak returns a plain value unchanged, so a plain
+value works as before. Keycloak's own callers fall back to the raw
+string when the vault has no such key, and would then send
+`${vault.scim-token}` as the credential. The plugin does not: when the
+value is a vault reference and the vault returns nothing, the request
+fails with an error that names the key.
 
 The change is in `ScimAuthHeaders` and `OAuthConfig`. The OAuth token
 source caches the access token. It must not cache the resolved client secret: it resolves the
@@ -367,13 +385,16 @@ Ways to set an option:
 - CLI: `--spi-events-listener-scim-dispatch-threads=16`
 - Env: `KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS=16`
 
-Keycloak 26.3 added a form with double dashes
-(`--spi-events-listener--scim--dispatch-threads`) and still accepts the
-old form. The docs show both. The options are runtime options: a change
-needs a restart, not a rebuild.
+Newer Keycloak versions (26.8.2 checked) add a form with double dashes:
+`spi-events-listener--scim--dispatch-threads` and
+`KC_SPI_EVENTS_LISTENER__SCIM__DISPATCH_THREADS`. They still accept the
+single-dash form, without a warning. The docs show both. The options are
+runtime options: a change needs a restart, not a rebuild.
 
-The factory declares the options in `getConfigMetadata()`, so Server
-info → Providers in the admin console lists them.
+Keycloak does not show provider options in Server info
+(`getConfigMetadata()` has no display there). So at startup the plugin
+logs one INFO line with the value and the source (option, old `-D`
+property, or default) of each node setting.
 
 `http-max-concurrent` stays a node setting. It limits Keycloak's shared
 HTTP pool and the memory for response bodies on the node. A per-server
