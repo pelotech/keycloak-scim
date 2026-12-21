@@ -63,15 +63,22 @@ Keys are kebab-case. The first word is the area: `endpoint`,
 `groups-`, `admin-`, `sync-`, and `ldap-reconciler-`. Time values end
 in `-seconds`.
 
+A key that keeps its name keeps its value format. Nodes on the old
+version read the same key during a rolling upgrade, and a new value
+format would break them. For example, an old node reads `sync-import`
+with `model.get("sync-import", false)`, so a stored `create-local`
+would turn import off there. So `auth-mode` becomes `auth-method`, and
+`sync-import` with `sync-import-action` becomes `sync-import-mode`.
+
 ### Connection
 
 | Old key | New key | Type | Old value → new value |
 |---|---|---|---|
 | `endpoint` | `endpoint` | string | same |
 | `content-type` | `content-type` | list | same |
-| `auth-mode` | `auth-mode` | list | `NONE` → `none`, `BASIC_AUTH` → `basic`, `BEARER` → `bearer`, `CLIENT_CREDENTIALS` → `oauth-client-credentials` |
+| `auth-mode` | `auth-method` | list | `NONE` → `none`, `BASIC_AUTH` → `basic`, `BEARER` → `bearer`, `CLIENT_CREDENTIALS` → `oauth-client-credentials` |
 | `auth-user` | `auth-basic-username` | string | same |
-| `auth-pass` | `auth-basic-password` when `auth-mode` is `BASIC_AUTH`; `auth-bearer-token` when it is `BEARER` | secret | same |
+| `auth-pass` | `auth-basic-password` when `auth-method` is `BASIC_AUTH`; `auth-bearer-token` when it is `BEARER` | secret | same |
 | `oauth-token-endpoint` | `auth-oauth-token-url` | string | same |
 | `oauth-client-id` | `auth-oauth-client-id` | string | same |
 | `oauth-client-secret` | `auth-oauth-client-secret` | secret | same |
@@ -114,7 +121,7 @@ and the server is reachable in both cases.
 
 | Old key | New key | Type | Old value → new value |
 |---|---|---|---|
-| `sync-import` + `sync-import-action` | `sync-import` | `off` \| `match-only` \| `create-local` \| `delete-remote` | `false` → `off`; `true` with `NOTHING` → `match-only`; `true` with `CREATE_LOCAL` → `create-local`; `true` with `DELETE_REMOTE` → `delete-remote`; `true` with no action → `match-only` |
+| `sync-import` + `sync-import-action` | `sync-import-mode` | `off` \| `match-only` \| `create-local` \| `delete-remote` | `false` → `off`; `true` with `NOTHING` → `match-only`; `true` with `CREATE_LOCAL` → `create-local`; `true` with `DELETE_REMOTE` → `delete-remote`; `true` with no action → `match-only` |
 | `sync-import-page-size` | `sync-import-page-size` | integer | same |
 | `sync-refresh` | `sync-export` | boolean | same |
 | `sync-page-size` | `sync-export-page-size` | integer | same |
@@ -176,9 +183,9 @@ The plugin moves keys in two places:
    - Keycloak has no way to write component config without
      `validateConfiguration` (JPA `RealmAdapter.updateComponent` always
      calls it). So the move saves with `realm.updateComponent` and sets
-     a session attribute first. The new save checks (see "Checks on
-     save") skip a save that has this attribute, so an old component
-     that fails a new check is still moved. The save rules below then do
+     a session attribute first. All save checks, old and new, skip a
+     save that has this attribute, so an old component that fails a
+     check is still moved. The save rules below then do
      the move itself.
 2. **On each save**, in `validateConfiguration`. Keycloak calls it
    before it copies the config to the database, so a change made there
@@ -194,6 +201,9 @@ The plugin moves keys in two places:
    realm import IT settles it. The rules compare the incoming config
    with the stored component (`realm.getComponent(id)`; none on create):
    - Only the old key present: copy it to the new key.
+   - Only the new key present (a new component, or a new-node save):
+     write the old key to match, so nodes on the old version read the
+     same value. After each save, both keys are present and agree.
    - Both present, and only one of them changed in this save: the
      changed one wins, and the other is written to match.
    - Both present, both changed, and they differ: the new key wins, and
@@ -205,11 +215,14 @@ The plugin moves keys in two places:
      read the stale new key.
    - So the upgrade notes say: do not edit SCIM components while nodes
      on the old version are running.
-   - A component created with old keys and none of the new keys (an
-     import of old realm JSON) gets the same default pins as the startup
-     move. It is not treated as a new component.
+   - `users-enabled` and `groups-enabled` are always written. A
+     component with old keys and neither the old nor the new switch (an
+     import of old realm JSON, or an existing component) gets `false`,
+     its old effective value. A component with only new keys gets the
+     new default, `true`. Because the value is then stored, a later save
+     never has to guess.
    - An old value with no new key, for example `auth-pass` while
-     `auth-mode` is `NONE` or `CLIENT_CREDENTIALS`, is not used. It
+     `auth-method` is `NONE` or `CLIENT_CREDENTIALS`, is not used. It
      stays until the release that removes the old keys.
 
 Each old key that the plugin copies logs one WARN that names the new
@@ -229,6 +242,11 @@ How Keycloak treats the old keys once they leave `getConfigProperties()`
   stored values (`RepresentationToModel.updateComponent`). So a form
   save on a new node keeps the old keys, and the save rules keep them
   equal to the new keys.
+- The same rule applies to Terraform and any other REST client. After
+  the upgrade, a change to an old key name in an update is silently
+  ignored. A create with old keys still works. So the upgrade notes
+  say: switch realm JSON and Terraform to the new names before you
+  change any value.
 - A form save on an old node is the mirror case: the new keys are
   undeclared there, so they keep their stored values. That is the
   "neither changed" case above.
@@ -247,10 +265,10 @@ crash, there is nothing to keep, and the new default applies.
 | Setting, key missing | Old effective behavior | New behavior | Pinned? |
 |---|---|---|---|
 | `users-enabled`, `groups-enabled` | off (form showed on) | on | Yes: existing components get `false` |
-| `auth-mode` | `NullPointerException` on each request (`ScimAuthHeaders.java:44`) | `none` | No: the old behavior was a crash |
+| `auth-method` (no `auth-mode` either) | `NullPointerException` on each request (`ScimAuthHeaders.java:44`) | `none` | No: the old behavior was a crash |
 | `sync-import-action` with import on | each unmatched resource failed (see Sync) | `match-only` | No: the old behavior was a crash |
 
-With import turned off, `sync-import` stays `off` by default. The list
+With import turned off, `sync-import-mode` stays `off` by default. The list
 order puts `match-only` first after `off`, so `create-local` and
 `delete-remote` must be chosen on purpose.
 
@@ -265,7 +283,7 @@ table and to the upgrade notes. All other defaults stay the same.
 Keycloak shows component settings in code order, with no section
 headers. The new order:
 
-1. Connection: `endpoint`, `content-type`, `auth-mode`, then the fields
+1. Connection: `endpoint`, `content-type`, `auth-method`, then the fields
    for each auth mode.
 2. Users.
 3. Groups.
@@ -325,13 +343,14 @@ that value for the three secret fields.
 
 ### Checks on save
 
-`validateConfiguration` gives one clear message per problem. A check
-applies only to a value that changes in this save. An unchanged old
+`validateConfiguration` gives one clear message per problem. The
+checks that exist today run as today. A new check applies only to a
+value that changes in this save. An unchanged old
 value that a new check would reject does not block a save of another
 field, and it does not block the startup move.
 
 - `endpoint` is required and is an absolute `http` or `https` URL.
-- The fields that the chosen `auth-mode` needs are present.
+- The fields that the chosen `auth-method` needs are present.
 - Numbers are whole, positive, and inside the limits the help text
   states. For example, `sync-export-page-max-seconds` is below 300.
 - `groups-name-regex` compiles and matches at least one group (as
