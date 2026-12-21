@@ -1,5 +1,6 @@
 package sh.libre.scim.storage;
 
+import sh.libre.scim.config.ScimSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -21,6 +22,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class ScimStorageProviderFactoryValidationTest {
+    // The validator still checks the old keys.
+    private static final String OLD_GROUP_FILTER = "group-filter";
+    private static final String OLD_GROUP_SUBGROUP_OF = "group-subgroup-of";
+
 
     private static final String CUSTOM = "urn:example:custom:2.0:User";
 
@@ -209,20 +214,26 @@ class ScimStorageProviderFactoryValidationTest {
 
     // --- reading a page setting, which validation cannot guarantee ---
 
+    private ComponentModel modelWithExportPageSize(String value, String unused) {
+        var model = modelWith(List.of());
+        if (value != null) {
+            model.getConfig().putSingle(ScimSettings.SYNC_EXPORT_PAGE_SIZE, value);
+        }
+        return model;
+    }
+
     @Test
     void anUnsetPageSettingReadsAsItsDefault() {
-        var model = modelWithPaging(null, null);
+        var model = modelWithExportPageSize(null, null);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(50);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aStoredPageSettingIsRead() {
-        var model = modelWithPaging("200", null);
+        var model = modelWithExportPageSize("200", null);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(200);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(200);
     }
 
     /**
@@ -233,25 +244,29 @@ class ScimStorageProviderFactoryValidationTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "  ", "0", "-1", "abc", " 5", "2.5", "1_000", "50\n", "99999999999999999999"})
     void aPageSettingTheValidatorRejectsReadsAsItsDefault(String value) {
-        var model = modelWithPaging(value, null);
+        var model = modelWithExportPageSize(value, null);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(50);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aPageSettingWithALeadingPlusIsRead() {
-        var model = modelWithPaging("+5", null);
+        var model = modelWithExportPageSize("+5", null);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(5);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(5);
     }
 
     // --- delete-mode ---
 
     private ComponentModel modelWithDeleteMode(String deleteMode) {
         var model = modelWith(List.of());
-        model.getConfig().putSingle(ScimStorageProviderFactory.DELETE_MODE, deleteMode);
+        model.getConfig().putSingle("delete-mode", deleteMode);
+        return model;
+    }
+
+    private ComponentModel modelWithUsersRemoval(String value) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_REMOVAL, value);
         return model;
     }
 
@@ -289,26 +304,26 @@ class ScimStorageProviderFactoryValidationTest {
 
     @Test
     void anUnsetDeleteModeReadsAsDeactivate() {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWith(List.of()))).isEqualTo("deactivate");
+        assertThat(ScimSettings.of(modelWith(List.of())).usersRemoval()).isEqualTo("deactivate");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"delete", "deactivate"})
     void aKnownDeleteModeIsRead(String value) {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWithDeleteMode(value))).isEqualTo(value);
+        assertThat(ScimSettings.of(modelWithUsersRemoval(value)).usersRemoval()).isEqualTo(value);
     }
 
     /** A realm import skips the validator. A bad value must not hard-delete users. */
     @ParameterizedTest
     @ValueSource(strings = {"", "Delete", "DELETE", " delete", "deleted"})
     void anUnknownDeleteModeReadsAsDeactivate(String value) {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWithDeleteMode(value))).isEqualTo("deactivate");
+        assertThat(ScimSettings.of(modelWithUsersRemoval(value)).usersRemoval()).isEqualTo("deactivate");
     }
 
     @Test
     void theAdminConsoleDefaultIsDeactivate() {
         var property = new ScimStorageProviderFactory().getConfigProperties().stream()
-            .filter(p -> ScimStorageProviderFactory.DELETE_MODE.equals(p.getName()))
+            .filter(p -> ScimSettings.USERS_REMOVAL.equals(p.getName()))
             .findFirst().orElseThrow();
         assertThat(property.getDefaultValue()).isEqualTo("deactivate");
     }
@@ -324,7 +339,7 @@ class ScimStorageProviderFactoryValidationTest {
     private ComponentModel modelWithGroupFilter(String pattern) {
         var model = modelWith(List.of());
         if (pattern != null) {
-            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, pattern);
+            model.getConfig().putSingle(OLD_GROUP_FILTER, pattern);
         }
         return model;
     }
@@ -382,7 +397,7 @@ class ScimStorageProviderFactoryValidationTest {
     void groupFilterNoMatchingGroup_throwsComponentValidationException(String pattern) {
         assertThatThrownBy(() -> validate(modelWithGroupFilter(pattern), groupNamed("uk-engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER)
+            .hasMessageContaining(OLD_GROUP_FILTER)
             .hasMessageContaining("does not match any existing group in this realm");
     }
 
@@ -397,7 +412,7 @@ class ScimStorageProviderFactoryValidationTest {
     void groupFilterInvalidRegex_throwsComponentValidationException() {
         assertThatThrownBy(() -> validate(modelWithGroupFilter("[unclosed")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER);
+            .hasMessageContaining(OLD_GROUP_FILTER);
     }
 
     @Test
@@ -412,7 +427,7 @@ class ScimStorageProviderFactoryValidationTest {
     private ComponentModel modelWithSubgroupOf(String name) {
         var model = modelWith(List.of());
         if (name != null) {
-            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, name);
+            model.getConfig().putSingle(OLD_GROUP_SUBGROUP_OF, name);
         }
         return model;
     }
@@ -452,7 +467,7 @@ class ScimStorageProviderFactoryValidationTest {
     void subgroupOfNoExactMatch_throwsComponentValidationException(String name) {
         assertThatThrownBy(() -> validate(modelWithSubgroupOf(name), groupNamed("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining(OLD_GROUP_SUBGROUP_OF)
             .hasMessageContaining("does not match any existing group in this realm");
     }
 
@@ -477,7 +492,7 @@ class ScimStorageProviderFactoryValidationTest {
 
         assertThatThrownBy(() -> validate(modelWithSubgroupOf(path), parent, container))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(OLD_GROUP_SUBGROUP_OF);
     }
 
     @Test
@@ -490,7 +505,7 @@ class ScimStorageProviderFactoryValidationTest {
 
         assertThatThrownBy(() -> validate(modelWithSubgroupOf("/customers/customer1"), root, parent, container))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(OLD_GROUP_SUBGROUP_OF);
     }
 
     @Test
@@ -503,14 +518,14 @@ class ScimStorageProviderFactoryValidationTest {
     void subgroupOfEmptyRealm_throwsComponentValidationException() {
         assertThatThrownBy(() -> validate(modelWithSubgroupOf("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining(OLD_GROUP_SUBGROUP_OF)
             .hasMessageContaining("Create or import a matching group first");
     }
 
     @Test
     void bothGroupFiltersMatching_passes() {
         var model = modelWithSubgroupOf("departments");
-        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        model.getConfig().putSingle(OLD_GROUP_FILTER, "engineering.*");
 
         assertThatCode(() -> validate(model, groupNamed("departments"), groupNamed("engineering")))
             .doesNotThrowAnyException();
@@ -519,17 +534,17 @@ class ScimStorageProviderFactoryValidationTest {
     @Test
     void matchingGroupFilterDoesNotBypassMissingSubgroupOf() {
         var model = modelWithSubgroupOf("departments");
-        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        model.getConfig().putSingle(OLD_GROUP_FILTER, "engineering.*");
 
         assertThatThrownBy(() -> validate(model, groupNamed("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(OLD_GROUP_SUBGROUP_OF);
     }
 
     @Test
     void groupFilterPropertyIsRegistered() {
         var property = new ScimStorageProviderFactory().getConfigProperties().stream()
-            .filter(p -> ScimStorageProviderFactory.GROUP_FILTER.equals(p.getName()))
+            .filter(p -> ScimSettings.GROUPS_NAME_REGEX.equals(p.getName()))
             .findFirst();
         assertThat(property).isPresent();
         assertThat(property.get().getType()).isEqualTo(org.keycloak.provider.ProviderConfigProperty.STRING_TYPE);

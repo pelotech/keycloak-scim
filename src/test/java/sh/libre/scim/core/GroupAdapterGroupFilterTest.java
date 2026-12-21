@@ -30,7 +30,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
-import sh.libre.scim.storage.ScimStorageProviderFactory;
+import sh.libre.scim.config.ScimSettings;
 
 /**
  * Unit tests for {@link GroupAdapter#skippedByGroupFilter(GroupModel)} and
@@ -83,7 +83,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void noFilterNull_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, null);
+        config(ScimSettings.GROUPS_NAME_REGEX, null);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
     }
@@ -92,7 +92,7 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"", "   "})
     void noFilterBlankOrWhitespace_doesNotSkip(String blank) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, blank);
+        config(ScimSettings.GROUPS_NAME_REGEX, blank);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
     }
@@ -112,7 +112,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void exactMatch_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
     }
@@ -120,7 +120,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void noMatchDifferentName_skips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("ops"))).isTrue();
     }
@@ -129,7 +129,7 @@ class GroupAdapterGroupFilterTest {
     void substringIsNotAFullMatch_skips() {
         // "eng" does NOT fully match "engineering" with String.matches semantics.
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "eng");
+        config(ScimSettings.GROUPS_NAME_REGEX, "eng");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isTrue();
     }
@@ -137,7 +137,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void suffixPatternMatchesPrefix_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering.*");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering-leads"))).isFalse();
     }
@@ -145,7 +145,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void suffixPatternDoesNotMatchUnrelatedName_skips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering.*");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("ops-leads"))).isTrue();
     }
@@ -153,7 +153,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void anchoredAlternation_matchesFirstBranch_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "^(eng|ops).*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "^(eng|ops).*");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
     }
@@ -161,7 +161,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void anchoredAlternation_matchesSecondBranch_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "^(eng|ops).*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "^(eng|ops).*");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("ops-leads"))).isFalse();
     }
@@ -169,7 +169,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void anchoredAlternation_noMatch_skips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "^(eng|ops).*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "^(eng|ops).*");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("finance"))).isTrue();
     }
@@ -178,7 +178,7 @@ class GroupAdapterGroupFilterTest {
     void patternWithLeadingAndTrailingWhitespace_isTrimmedBeforeMatching() {
         // The implementation trims the pattern before calling matches().
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "  engineering  ");
+        config(ScimSettings.GROUPS_NAME_REGEX, "  engineering  ");
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
     }
@@ -190,7 +190,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void groupFilterPattern_reusedAcrossGroupsAndAdapters() {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
@@ -204,11 +204,11 @@ class GroupAdapterGroupFilterTest {
     @Test
     void groupFilterPattern_configurationChange_recompiles() {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "ops-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "ops-.*");
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isTrue();
         assertThat(adapter.skippedByGroupFilter(groupNamed("ops-alpha"))).isFalse();
 
@@ -218,11 +218,11 @@ class GroupAdapterGroupFilterTest {
     @Test
     void groupFilterPattern_whitespaceOnlyChange_reusesCompiledPattern() {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "  team-.*  ");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "  team-.*  ");
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-beta"))).isFalse();
 
         verify(model, times(1)).setNote(anyString(), any(Pattern.class));
@@ -232,13 +232,13 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"", "   "})
     void groupFilterPattern_blankSetting_ignoresCachedPattern(String blank) {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
 
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isTrue();
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, blank);
+        model.put(ScimSettings.GROUPS_NAME_REGEX, blank);
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
-        model.getConfig().remove(ScimStorageProviderFactory.GROUP_FILTER);
+        model.getConfig().remove(ScimSettings.GROUPS_NAME_REGEX);
         assertThat(adapter.skippedByGroupFilter(groupNamed("engineering"))).isFalse();
 
         verify(model, times(1)).setNote(anyString(), any(Pattern.class));
@@ -247,7 +247,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void groupFilterPattern_replacementModel_compilesItsOwnPattern() {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
 
@@ -262,11 +262,11 @@ class GroupAdapterGroupFilterTest {
     @Test
     void groupFilterPattern_invalidChange_throwsInsteadOfUsingCachedPattern() {
         var model = spy(new ComponentModel());
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
         when(realm.getComponent(COMPONENT_ID)).thenReturn(model);
         assertThat(adapter.skippedByGroupFilter(groupNamed("team-alpha"))).isFalse();
 
-        model.put(ScimStorageProviderFactory.GROUP_FILTER, "[");
+        model.put(ScimSettings.GROUPS_NAME_REGEX, "[");
         assertThatThrownBy(() -> adapter.skippedByGroupFilter(groupNamed("team-alpha")))
             .isInstanceOf(PatternSyntaxException.class);
 
@@ -286,8 +286,8 @@ class GroupAdapterGroupFilterTest {
         when(group.getId()).thenReturn("group-id");
         switch (exclusion) {
             case "scim-skip" -> when(group.getFirstAttribute("scim-skip")).thenReturn("true");
-            case "group-filter" -> model.put(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
-            case "group-subgroup-of" -> model.put(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+            case "group-filter" -> model.put(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
+            case "group-subgroup-of" -> model.put(ScimSettings.GROUPS_UNDER, "Customers");
         }
 
         adapter.apply(group);
@@ -301,7 +301,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_filterMatches_skipIsFalse() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
 
         var group = groupNamedWithSkip("team-alpha", null);
         when(session.users()).thenReturn(org.mockito.Mockito.mock(
@@ -317,7 +317,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_filterDoesNotMatch_skipIsTrue() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
 
         var group = groupNamedWithSkip("engineering", null);
         when(session.users()).thenReturn(org.mockito.Mockito.mock(
@@ -333,7 +333,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_scimSkipTrue_skipIsTrue_evenWhenFilterMatches() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering");
 
         var group = groupNamedWithSkip("engineering", "true");
         when(session.users()).thenReturn(org.mockito.Mockito.mock(
@@ -349,7 +349,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_scimSkipTrue_filterDoesNotMatch_skipIsTrue() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering");
 
         var group = groupNamedWithSkip("ops", "true");
         when(session.users()).thenReturn(org.mockito.Mockito.mock(
@@ -369,7 +369,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void applyForProvisioning_filterMatches_skipIsFalse() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
 
         var group = groupNamedWithSkip("team-alpha", null);
         adapter.applyForProvisioning(group);
@@ -380,7 +380,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void applyForProvisioning_filterDoesNotMatch_skipIsTrue() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "team-.*");
+        config(ScimSettings.GROUPS_NAME_REGEX, "team-.*");
 
         var group = groupNamedWithSkip("engineering", null);
         adapter.applyForProvisioning(group);
@@ -391,7 +391,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void applyForProvisioning_scimSkipTrue_skipIsTrue_evenWhenFilterMatches() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "engineering");
+        config(ScimSettings.GROUPS_NAME_REGEX, "engineering");
 
         var group = groupNamedWithSkip("engineering", "true");
         adapter.applyForProvisioning(group);
@@ -406,7 +406,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_noSettingNull_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, null);
+        config(ScimSettings.GROUPS_UNDER, null);
 
         assertThat(adapter.skippedBySubgroupOf(groupNamed("any-group"))).isFalse();
     }
@@ -415,7 +415,7 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"", "   "})
     void subgroupOf_blankOrWhitespace_doesNotSkip(String blank) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, blank);
+        config(ScimSettings.GROUPS_UNDER, blank);
 
         assertThat(adapter.skippedBySubgroupOf(groupNamed("any-group"))).isFalse();
     }
@@ -434,7 +434,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_directChild_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParent("acme-corp", parent);
@@ -445,7 +445,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_grandchild_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var grandparent = groupNamed("Customers");
         var parent = groupNamedWithParent("acme-corp", grandparent);
@@ -457,7 +457,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_deepDescendant_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var root = groupNamed("Customers");
         var level1 = groupNamedWithParent("acme-corp", root);
@@ -470,7 +470,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_noMatchingAncestor_skips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var parent = groupNamed("RBAC-Groups");
         var child = groupNamedWithParent("rbac-admins", parent);
@@ -481,7 +481,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_topLevelGroupWithNoParent_skips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         // groupNamed() does not stub getParent() → Mockito default is null → top-level
         assertThat(adapter.skippedBySubgroupOf(groupNamed("some-top-level-group"))).isTrue();
@@ -492,7 +492,7 @@ class GroupAdapterGroupFilterTest {
         // The named container group itself must NOT be propagated; traversal
         // starts from getParent(), so the group's own name is never checked.
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         // Group's own name matches the setting, but it has no parent → skipped.
         assertThat(adapter.skippedBySubgroupOf(groupNamed("Customers"))).isTrue();
@@ -501,7 +501,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOf_whitespaceIsTrimmed_doesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "  Customers  ");
+        config(ScimSettings.GROUPS_UNDER, "  Customers  ");
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParent("acme-corp", parent);
@@ -517,7 +517,7 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"/customers/customer1", "  /customers/customer1  "})
     void subgroupOfPath_descendantsOnly_doesNotSkip(String path) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, path);
+        config(ScimSettings.GROUPS_UNDER, path);
 
         var root = groupNamed("customers");
         var container = groupNamedWithParent("customer1", root);
@@ -535,7 +535,7 @@ class GroupAdapterGroupFilterTest {
         "/Customers/customer1", "/customers/customer1/", "/customers/customer1/team-a", "/"})
     void subgroupOfPath_requiresExactAncestorPath(String path) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, path);
+        config(ScimSettings.GROUPS_UNDER, path);
 
         var container = groupNamedWithParent("customer1", groupNamed("customers"));
         var child = groupNamedWithParent("team-a", container);
@@ -546,7 +546,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOfPath_doesNotMatchNestedSuffix() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "/customers/customer1");
+        config(ScimSettings.GROUPS_UNDER, "/customers/customer1");
 
         var customers = groupNamedWithParent("customers", groupNamed("other"));
         var container = groupNamedWithParent("customer1", customers);
@@ -557,7 +557,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOfPath_topLevelContainer_doesNotSkipDescendant() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "/customers");
+        config(ScimSettings.GROUPS_UNDER, "/customers");
 
         assertThat(adapter.skippedBySubgroupOf(groupNamedWithParent("team-a", groupNamed("customers"))))
             .isFalse();
@@ -566,7 +566,7 @@ class GroupAdapterGroupFilterTest {
     @Test
     void subgroupOfName_matchesNestedContainerInAnyBranch() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "customer1");
+        config(ScimSettings.GROUPS_UNDER, "customer1");
 
         var container = groupNamedWithParent("customer1", groupNamed("other"));
 
@@ -581,8 +581,8 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"Customers", "/Customers"})
     void apply_descendantPassesBothFilters_skipIsFalse(String container) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "acme-.*");
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, container);
+        config(ScimSettings.GROUPS_NAME_REGEX, "acme-.*");
+        config(ScimSettings.GROUPS_UNDER, container);
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParentAndSkip("acme-corp", parent, null);
@@ -598,8 +598,8 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_descendantPassesSubgroupButFailsNameFilter_skipIsTrue() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "acme-.*");
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_NAME_REGEX, "acme-.*");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var parent = groupNamed("Customers");
         // Name does not match "acme-.*"
@@ -616,8 +616,8 @@ class GroupAdapterGroupFilterTest {
     @Test
     void apply_notDescendant_skipIsTrue_evenWhenNameFilterMatches() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, "acme-.*");
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_NAME_REGEX, "acme-.*");
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         // name matches "acme-.*" but is under RBAC-Groups, not Customers
         var parent = groupNamed("RBAC-Groups");
@@ -635,8 +635,8 @@ class GroupAdapterGroupFilterTest {
     @ValueSource(strings = {"Customers", "/Customers"})
     void applyForProvisioning_descendant_skipIsFalse(String container) {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, null);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, container);
+        config(ScimSettings.GROUPS_NAME_REGEX, null);
+        config(ScimSettings.GROUPS_UNDER, container);
 
         var parent = groupNamed("Customers");
         var child = groupNamedWithParentAndSkip("acme-corp", parent, null);
@@ -649,8 +649,8 @@ class GroupAdapterGroupFilterTest {
     @Test
     void applyForProvisioning_notDescendant_skipIsTrue() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config(ScimStorageProviderFactory.GROUP_FILTER, null);
-        config(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, "Customers");
+        config(ScimSettings.GROUPS_NAME_REGEX, null);
+        config(ScimSettings.GROUPS_UNDER, "Customers");
 
         var child = groupNamedWithParentAndSkip("rbac-admins", groupNamed("RBAC-Groups"), null);
 

@@ -154,4 +154,15 @@ class RenamesTest {
         assertThat(Renames.forKey("users-update-method").orElseThrow().normalize(List.of("PATCH"))).containsExactly("patch");
         assertThat(Renames.forKey("users-update-method").orElseThrow().normalize(List.of("bogus"))).containsExactly("bogus");
     }
+
+    @Test
+    void everyFormSettingWithAnOldKeyIsInTheTable() {
+        // Keys that keep their name and value format have no rename.
+        var noOldKey = java.util.Set.of("endpoint", "content-type", "sync-import-page-size");
+        for (var key : sh.libre.scim.storage.ScimStorageProviderFactory.formKeys()) {
+            if (!noOldKey.contains(key)) {
+                assertThat(Renames.forKey(key)).as(key).isPresent();
+            }
+        }
+    }
 }
