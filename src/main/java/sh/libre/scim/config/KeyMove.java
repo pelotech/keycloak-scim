@@ -1,0 +1,93 @@
+package sh.libre.scim.config;
+
+import static sh.libre.scim.config.ScimSettings.GROUPS_ENABLED;
+import static sh.libre.scim.config.ScimSettings.USERS_ENABLED;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+import org.keycloak.common.util.MultivaluedHashMap;
+
+/**
+ * Moves old setting keys to new keys when a component is saved. Keeps both
+ * keys equal, so that nodes on the old version read the same values during a
+ * rolling upgrade. See the design, section "Moving stored keys".
+ */
+public final class KeyMove {
+
+    /**
+     * Applies the save rules to {@code incoming} in place.
+     *
+     * @param stored the saved config, or null when the component is new
+     * @return the old keys that were copied to new keys, for a WARN each
+     */
+    public static List<String> apply(MultivaluedHashMap<String, String> incoming,
+                                     MultivaluedHashMap<String, String> stored) {
+        boolean legacy = Renames.hasOldKeys(incoming);
+        List<String> copied = new ArrayList<>();
+        for (var rename : Renames.ALL) {
+            if (!rename.applies(incoming)) {
+                continue;
+            }
+            List<String> fromOld = rename.toNew(incoming);
+            List<String> current = incoming.get(rename.newKey());
+            // An empty list is the same as no value.
+            if (current != null && current.isEmpty()) {
+                current = null;
+            }
+            if (current != null) {
+                List<String> canonical = rename.normalize(current);
+                if (!canonical.equals(current)) {
+                    current = new ArrayList<>(canonical);
+                    incoming.put(rename.newKey(), current);
+                }
+            }
+            if (fromOld == null && current == null) {
+                continue;
+            }
+            if (current == null) {
+                incoming.put(rename.newKey(), new ArrayList<>(fromOld));
+                copied.addAll(rename.oldKeys());
+            } else if (fromOld == null) {
+                rename.writeOld(incoming, current);
+            } else if (!fromOld.equals(current)) {
+                // A rename that did not apply to the stored config (the auth
+                // method changed) has no stored value to compare with.
+                boolean newChanged = stored == null
+                    || !rename.applies(stored)
+                    || !Objects.equals(stored.get(rename.newKey()), current);
+                if (newChanged) {
+                    rename.writeOld(incoming, current);
+                } else {
+                    incoming.put(rename.newKey(), new ArrayList<>(fromOld));
+                }
+            }
+        }
+        pinSwitch(incoming, USERS_ENABLED, legacy);
+        pinSwitch(incoming, GROUPS_ENABLED, legacy);
+        return copied;
+    }
+
+    /**
+     * A missing switch was read as off before this release, and the form
+     * showed on. Store the value, so a later save never has to guess.
+     */
+    private static void pinSwitch(MultivaluedHashMap<String, String> cfg, String key, boolean legacy) {
+        if (cfg.getFirst(key) == null) {
+            cfg.putSingle(key, legacy ? "false" : "true");
+            Renames.forKey(key).orElseThrow().writeOld(cfg, cfg.get(key));
+        }
+    }
+
+    /** Whether a save would add a new key. The startup move saves only these components. */
+    public static boolean needsMove(MultivaluedHashMap<String, String> cfg) {
+        if (cfg.getFirst(USERS_ENABLED) == null || cfg.getFirst(GROUPS_ENABLED) == null) {
+            return true;
+        }
+        return Renames.ALL.stream().anyMatch(r -> r.applies(cfg)
+            && r.toNew(cfg) != null && cfg.get(r.newKey()) == null);
+    }
+
+    private KeyMove() {}
+}
