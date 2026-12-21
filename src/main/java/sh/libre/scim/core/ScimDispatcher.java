@@ -342,8 +342,8 @@ public class ScimDispatcher implements AutoCloseable {
     }
 
     /**
-     * Route a federation-imported user CREATE. Per propagation-user component:
-     * bulk-enabled → submit an id-only op to the bulk lane on commit; otherwise →
+     * Route a federation-imported user CREATE. Per users-enabled component:
+     * users-bulk-create → submit an id-only op to the bulk lane on commit; otherwise →
      * the existing per-op create worker. Mirrors runAsync's afterCompletion deferral
      * (rollback → skip). Does NOT reuse runAsync (which would re-include bulk
      * components and double-create). Payload is built in the worker, not eagerly
@@ -445,7 +445,7 @@ public class ScimDispatcher implements AutoCloseable {
 
     /**
      * Asks for one role refresh of every SCIM component in the realm that has
-     * enabled=true and propagation-user=true. The request is made after the
+     * enabled=true and users-enabled=true. The request is made after the
      * caller's transaction commits, so the refresh reads the change it serves.
      * A rollback makes no request.
      */

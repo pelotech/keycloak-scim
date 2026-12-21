@@ -4,12 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.keycloak.common.util.MultivaluedHashMap;
+import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 class RenamesTest {
 
@@ -158,8 +160,8 @@ class RenamesTest {
     @Test
     void everyFormSettingWithAnOldKeyIsInTheTable() {
         // Keys that keep their name and value format have no rename.
-        var noOldKey = java.util.Set.of("endpoint", "content-type", "sync-import-page-size");
-        for (var key : sh.libre.scim.storage.ScimStorageProviderFactory.formKeys()) {
+        var noOldKey = Set.of("endpoint", "content-type", "sync-import-page-size");
+        for (var key : ScimStorageProviderFactory.formKeys()) {
             if (!noOldKey.contains(key)) {
                 assertThat(Renames.forKey(key)).as(key).isPresent();
             }

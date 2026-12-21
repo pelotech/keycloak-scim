@@ -214,7 +214,7 @@ class ScimStorageProviderFactoryValidationTest {
 
     // --- reading a page setting, which validation cannot guarantee ---
 
-    private ComponentModel modelWithExportPageSize(String value, String unused) {
+    private ComponentModel modelWithExportPageSize(String value) {
         var model = modelWith(List.of());
         if (value != null) {
             model.getConfig().putSingle(ScimSettings.SYNC_EXPORT_PAGE_SIZE, value);
@@ -224,14 +224,14 @@ class ScimStorageProviderFactoryValidationTest {
 
     @Test
     void anUnsetPageSettingReadsAsItsDefault() {
-        var model = modelWithExportPageSize(null, null);
+        var model = modelWithExportPageSize(null);
 
         assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aStoredPageSettingIsRead() {
-        var model = modelWithExportPageSize("200", null);
+        var model = modelWithExportPageSize("200");
 
         assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(200);
     }
@@ -244,14 +244,14 @@ class ScimStorageProviderFactoryValidationTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "  ", "0", "-1", "abc", " 5", "2.5", "1_000", "50\n", "99999999999999999999"})
     void aPageSettingTheValidatorRejectsReadsAsItsDefault(String value) {
-        var model = modelWithExportPageSize(value, null);
+        var model = modelWithExportPageSize(value);
 
         assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aPageSettingWithALeadingPlusIsRead() {
-        var model = modelWithExportPageSize("+5", null);
+        var model = modelWithExportPageSize("+5");
 
         assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(5);
     }

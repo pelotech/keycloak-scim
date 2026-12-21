@@ -19,7 +19,7 @@ import org.keycloak.storage.user.SynchronizationResult;
 import sh.libre.scim.config.ScimSettings;
 
 /**
- * Pages sync-refresh through Keycloak's local user table by username, one
+ * Pages sync-export through Keycloak's local user table by username, one
  * transaction per page.
  *
  * <p>The cursor is the last username examined. Each page reads the next rows

@@ -22,7 +22,7 @@ import sh.libre.scim.core.PendingChanges;
  * {@link PendingChanges}).
  *
  * <p>A user delete is sent at once, inside the delete's transaction, so that
- * {@code rollback-strategy} works. No single event fires for every delete.
+ * {@code admin-on-failure} works. No single event fires for every delete.
  * {@code UserPreRemovedEvent} fires for deletes through the user provider,
  * and {@code UserRemovedEvent} fires for deletes through the user manager.
  * The handler listens to both and sends each user once per session.

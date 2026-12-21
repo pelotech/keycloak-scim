@@ -16,7 +16,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * message when invariants are violated, allowing Keycloak's admin console /
  * REST to surface the error to operators without saving a footgun config.
  *
- * <p>Invariants enforced (only when {@code reconciler-enabled=true}):
+ * <p>Invariants enforced (only when {@code ldap-reconciler-enabled=true}):
  * <ul>
  *   <li>interval and threshold must both be positive,
  *   <li>threshold must be strictly greater than interval (otherwise the

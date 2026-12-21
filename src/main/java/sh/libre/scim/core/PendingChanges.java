@@ -27,7 +27,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * user's SCIM body did not change since the last send.
  *
  * <p>Admin events still send at once, inside the request, so that
- * {@code rollback-strategy} works. They mark what they sent, and this class
+ * {@code admin-on-failure} works. They mark what they sent, and this class
  * then skips it. The LDAP mapper marks the users it handles, because it
  * already sends their memberships.
  *

@@ -148,8 +148,8 @@ public class UserAdapter extends Adapter<UserModel, User> {
     }
 
     /**
-     * Whether the propagation-role gate excludes this user. When the component's
-     * {@code propagation-role} is set, only users holding that realm role
+     * Whether the users-required-role gate excludes this user. When the component's
+     * {@code users-required-role} is set, only users holding that realm role
      * propagate; blank propagates everyone. A configured-but-missing role excludes
      * the user (fail-closed), so a typo can't silently leak ineligible users.
      */
@@ -278,7 +278,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
 
     /**
      * Builds the PATCH that replaces the same attributes {@link #toSCIM} sends
-     * in a PUT, so user-patchOp=true and false give the same remote state. An
+     * in a PUT, so users-update-method=patch and put give the same remote state. An
      * attribute with no value is left out: a REPLACE needs a value, and a
      * REMOVE of an attribute the server does not hold can fail on a strict
      * server.

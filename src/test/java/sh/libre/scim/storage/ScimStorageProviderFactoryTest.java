@@ -19,7 +19,7 @@ import static org.mockito.Mockito.when;
 class ScimStorageProviderFactoryTest {
 
     @Test
-    void userProvisionOnUpdate_isBooleanAndDefaultsOff() {
+    void usersCreateOnUpdate_isBooleanAndDefaultsOff() {
         var property = new ScimStorageProviderFactory().getConfigProperties().stream()
             .filter(p -> ScimSettings.USERS_CREATE_ON_UPDATE.equals(p.getName()))
             .findFirst().orElseThrow();

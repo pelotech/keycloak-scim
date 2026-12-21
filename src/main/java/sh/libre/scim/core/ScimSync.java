@@ -73,7 +73,7 @@ public final class ScimSync {
     /**
      * Runs one changed-users sync: the user refresh stage only, in
      * {@link RefreshMode#CHANGED}. It sends new users and the mapped users
-     * whose body hash changed. It needs {@code sync-refresh=true}.
+     * whose body hash changed. It needs {@code sync-export=true}.
      */
     public static SynchronizationResult runChanged(KeycloakSessionFactory sessionFactory, String realmId,
                                                    ComponentModel model) {
@@ -161,7 +161,7 @@ public final class ScimSync {
     /**
      * Runs one role refresh of a component: the user refresh stage only,
      * skipping unmapped users and users whose body hash is unchanged. It runs
-     * whatever {@code sync-refresh} says, because that setting controls the
+     * whatever {@code sync-export} says, because that setting controls the
      * periodic and manual syncs. See {@link RoleRefreshScheduler}.
      *
      * @param shutdown true once the node is stopping. The run checks it with
