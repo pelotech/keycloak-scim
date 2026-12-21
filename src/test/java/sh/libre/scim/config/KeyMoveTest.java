@@ -161,4 +161,54 @@ class KeyMoveTest {
         KeyMove.apply(in, null);
         assertThat(in.getFirst("groups-update-method")).isEqualTo("put");
     }
+
+    @Test
+    void basicToBearer_doesNotCopyBasicPasswordToBearerToken() {
+        var stored = cfg(Map.of("auth-method", "basic", "auth-mode", "BASIC_AUTH",
+            "auth-basic-password", "P", "auth-pass", "P"));
+        var in = cfg(Map.of("auth-method", "bearer", "auth-mode", "BASIC_AUTH",
+            "auth-basic-password", "P", "auth-pass", "P"));
+        KeyMove.apply(in, stored);
+        assertThat(in.containsKey("auth-bearer-token")).isFalse();
+    }
+
+    @Test
+    void bearerToBasic_doesNotCopyBearerTokenToBasicPassword() {
+        var stored = cfg(Map.of("auth-method", "bearer", "auth-mode", "BEARER",
+            "auth-bearer-token", "T", "auth-pass", "T"));
+        var in = cfg(Map.of("auth-method", "basic", "auth-mode", "BEARER", "auth-pass", "T"));
+        KeyMove.apply(in, stored);
+        assertThat(in.containsKey("auth-basic-password")).isFalse();
+    }
+
+    @Test
+    void emptyListWithStoredValue_clearsNewAndOldKeys() {
+        var stored = new MultivaluedHashMap<String, String>();
+        stored.put("users-extension-attributes", new java.util.ArrayList<>(java.util.List.of("a", "b")));
+        stored.put("user-extension-mappings", new java.util.ArrayList<>(java.util.List.of("a", "b")));
+        var in = new MultivaluedHashMap<String, String>();
+        in.put("users-extension-attributes", new java.util.ArrayList<>());
+        in.put("user-extension-mappings", new java.util.ArrayList<>(java.util.List.of("a", "b")));
+        KeyMove.apply(in, stored);
+        assertThat(in.get("users-extension-attributes")).isNullOrEmpty();
+        assertThat(in.get("user-extension-mappings")).isNullOrEmpty();
+        var again = new MultivaluedHashMap<String, String>(in);
+        KeyMove.apply(in, again);
+        assertThat(in.get("users-extension-attributes")).isNullOrEmpty();
+        assertThat(in.get("user-extension-mappings")).isNullOrEmpty();
+    }
+
+    @Test
+    void unknownNewValue_isLeftInPlace() {
+        var in = cfg(Map.of("users-update-method", "bogus"));
+        KeyMove.apply(in, null);
+        assertThat(in.getFirst("users-update-method")).isEqualTo("bogus");
+    }
+
+    @Test
+    void needsMove_treatsEmptyNewKeyListAsAbsent() {
+        var in = cfg(Map.of("group-patchOp", "false", "users-enabled", "true", "groups-enabled", "true"));
+        in.put("groups-update-method", new java.util.ArrayList<>());
+        assertThat(KeyMove.needsMove(in)).isTrue();
+    }
 }

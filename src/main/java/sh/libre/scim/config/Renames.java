@@ -26,6 +26,8 @@ public final class Renames {
         List<String> toNew(MultivaluedHashMap<String, String> cfg);
         /** Writes the old keys so that {@link #toNew} gives {@code value}. */
         void writeOld(MultivaluedHashMap<String, String> cfg, List<String> value);
+        /** Removes the old keys, when the admin clears the new key. */
+        default void clearOld(MultivaluedHashMap<String, String> cfg) { oldKeys().forEach(cfg::remove); }
         /** Every valid new value, for tests. */
         List<List<String>> validNewValues();
         /** The canonical form of a new value, for example "TRUE" → "true". An unknown value is kept. */

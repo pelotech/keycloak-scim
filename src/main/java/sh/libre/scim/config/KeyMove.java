@@ -32,8 +32,15 @@ public final class KeyMove {
             }
             List<String> fromOld = rename.toNew(incoming);
             List<String> current = incoming.get(rename.newKey());
-            // An empty list is the same as no value.
+            // An empty list is the same as no value, unless a value was stored.
+            // Then the admin cleared it: clear the old keys too.
             if (current != null && current.isEmpty()) {
+                List<String> was = stored == null ? null : stored.get(rename.newKey());
+                if (was != null && !was.isEmpty()) {
+                    incoming.remove(rename.newKey());
+                    rename.clearOld(incoming);
+                    continue;
+                }
                 current = null;
             }
             if (current != null) {
@@ -47,6 +54,10 @@ public final class KeyMove {
                 continue;
             }
             if (current == null) {
+                // The auth method changed: the old key holds the other method's secret.
+                if (stored != null && !rename.applies(stored)) {
+                    continue;
+                }
                 incoming.put(rename.newKey(), new ArrayList<>(fromOld));
                 copied.addAll(rename.oldKeys());
             } else if (fromOld == null) {
@@ -86,7 +97,8 @@ public final class KeyMove {
             return true;
         }
         return Renames.ALL.stream().anyMatch(r -> r.applies(cfg)
-            && r.toNew(cfg) != null && cfg.get(r.newKey()) == null);
+            && r.toNew(cfg) != null
+            && (cfg.get(r.newKey()) == null || cfg.get(r.newKey()).isEmpty()));
     }
 
     private KeyMove() {}
