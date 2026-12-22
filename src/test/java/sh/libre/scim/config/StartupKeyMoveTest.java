@@ -25,7 +25,9 @@ class StartupKeyMoveTest {
         m.setId(id);
         m.setProviderId(providerId);
         var config = new MultivaluedHashMap<String, String>();
-        if (moved) {
+        if (!moved) {
+            config.putSingle("group-patchOp", "false"); // an old key, no switches
+        } else {
             config.putSingle(ScimSettings.USERS_ENABLED, "true");
             config.putSingle(ScimSettings.GROUPS_ENABLED, "true");
         }
@@ -38,12 +40,15 @@ class StartupKeyMoveTest {
         var legacyA = component("a", ScimStorageProviderFactory.ID, false);
         var done = component("b", ScimStorageProviderFactory.ID, true);
         var legacyC = component("c", ScimStorageProviderFactory.ID, false);
+        // Both switches are set, but a renamed key is not copied yet.
+        var half = component("e", ScimStorageProviderFactory.ID, true);
+        half.getConfig().putSingle("group-patchOp", "false");
         var other = component("d", "ldap", false);
 
         var realm = mock(RealmModel.class);
         when(realm.getId()).thenReturn("r");
-        when(realm.getComponentsStream()).thenAnswer(i -> Stream.of(legacyA, done, legacyC, other));
-        for (var c : new ComponentModel[] {legacyA, done, legacyC}) {
+        when(realm.getComponentsStream()).thenAnswer(i -> Stream.of(legacyA, done, legacyC, half, other));
+        for (var c : new ComponentModel[] {legacyA, done, legacyC, half}) {
             when(realm.getComponent(c.getId())).thenReturn(c);
         }
         doThrow(new IllegalStateException("boom")).when(realm).updateComponent(legacyA);
@@ -61,9 +66,32 @@ class StartupKeyMoveTest {
 
         verify(realm).updateComponent(legacyA);
         verify(realm).updateComponent(legacyC);
+        verify(realm).updateComponent(half);
         verify(realm, never()).updateComponent(done);
         verify(realm, never()).updateComponent(other);
-        verify(session, org.mockito.Mockito.times(2))
+        verify(session, org.mockito.Mockito.times(3))
             .setAttribute(ScimStorageProviderFactory.KEY_MOVE_ATTRIBUTE, Boolean.TRUE);
+    }
+
+    @Test
+    void skipsAComponentThatAnotherNodeMovedInTheMeantime() {
+        var listed = component("a", ScimStorageProviderFactory.ID, false);
+        var movedNow = component("a", ScimStorageProviderFactory.ID, true);
+        var realm = mock(RealmModel.class);
+        when(realm.getId()).thenReturn("r");
+        when(realm.getComponentsStream()).thenAnswer(i -> Stream.of(listed));
+        when(realm.getComponent("a")).thenReturn(movedNow);
+        var realms = mock(RealmProvider.class);
+        when(realms.getRealmsStream()).thenAnswer(i -> Stream.of(realm));
+        when(realms.getRealm("r")).thenReturn(realm);
+        var session = mock(KeycloakSession.class);
+        when(session.getTransactionManager()).thenReturn(mock(KeycloakTransactionManager.class));
+        when(session.realms()).thenReturn(realms);
+        var factory = mock(KeycloakSessionFactory.class);
+        when(factory.create()).thenReturn(session);
+
+        StartupKeyMove.run(factory);
+
+        verify(realm, never()).updateComponent(any());
     }
 }

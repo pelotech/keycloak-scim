@@ -31,11 +31,11 @@ public final class StartupKeyMove {
                     }
                     session.setAttribute(ScimStorageProviderFactory.KEY_MOVE_ATTRIBUTE, Boolean.TRUE);
                     realm.updateComponent(c); // validateConfiguration does the move
+                    LOGGER.infof("Moved the setting keys of SCIM component %s", t[1]);
                 });
-                LOGGER.infof("Moved the setting keys of SCIM component %s", t[1]);
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "Could not move the setting keys of SCIM component %s. "
-                    + "The next startup or save moves them", t[1]);
+                    + "The next startup or save moves them if they still need it", t[1]);
             }
         }
     }
