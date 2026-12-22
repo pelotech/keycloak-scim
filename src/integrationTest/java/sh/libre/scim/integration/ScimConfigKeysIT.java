@@ -1,15 +1,18 @@
 package sh.libre.scim.integration;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.UUID;
 
 import jakarta.ws.rs.BadRequestException;
@@ -39,7 +42,7 @@ class ScimConfigKeysIT extends IntegrationTestBase {
         return admin().realm(name);
     }
 
-    /** A component with old keys only: no propagation keys, so users and groups are off. */
+    /** A component with old keys only. Groups are off. Users are on only when propagateUsers is true. */
     private RealmResource realmWithOldKeys(boolean propagateUsers) {
         var realm = newRealm();
         createScimComponentWithOldKeys(realm, cfg -> {
@@ -84,9 +87,10 @@ class ScimConfigKeysIT extends IntegrationTestBase {
         assertEquals(beforeCfg, afterCfg, "the save changes no other value");
 
         createAdminUser(realm, "ck-user", "ck-user@test.local");
-        awaitUserPostFor("ck-user");
-        wireMock.verify(postRequestedFor(urlPathEqualTo("/Users"))
-            .withHeader("Authorization", equalTo("Bearer t")));
+        await().atMost(20, SECONDS).untilAsserted(() ->
+            wireMock.verify(postRequestedFor(urlPathEqualTo("/Users"))
+                .withRequestBody(matchingJsonPath("$.userName", equalTo("ck-user")))
+                .withHeader("Authorization", equalTo("Bearer t"))));
     }
 
     @Test
@@ -96,13 +100,12 @@ class ScimConfigKeysIT extends IntegrationTestBase {
 
         var exported = realm.partialExport(false, false).getComponents().get(USER_STORAGE);
         assertNotNull(exported);
-        for (ComponentExportRepresentation c : exported) {
-            if (!"scim".equals(c.getProviderId())) {
-                continue;
-            }
-            assertNotEquals("t", c.getConfig().getFirst("auth-bearer-token"));
-            assertFalse(c.getConfig().containsKey("auth-pass"), "the old secret key is not exported");
-        }
+        var scim = exported.stream().filter(c -> "scim".equals(c.getProviderId())).toList();
+        assertEquals(1, scim.size());
+        var cfg = scim.get(0).getConfig();
+        assertTrue(cfg.values().stream().flatMap(List::stream).noneMatch("t"::equals),
+            "no exported value is the clear secret");
+        assertFalse(cfg.containsKey("auth-pass"), "the old secret key is not exported");
     }
 
     @Test
