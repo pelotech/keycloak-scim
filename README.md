@@ -24,7 +24,7 @@ What's added relative to upstream:
   [#35235](https://github.com/keycloak/keycloak/issues/35235)). Users
   deleted from LDAP no longer linger on the SCIM server.
 - **Optional missing user mapping recovery.** Each destination can enable
-  `user-provision-on-update` for eligible interactive updates, including
+  `users-create-on-update` for eligible interactive updates, including
   edits to disabled users. It defaults to off. LDAP re-imports never
   trigger recovery. For bulk provisioning use SCIM provider refresh.
   See [what triggers recovery](docs/missing-user-mappings.md) and
@@ -54,18 +54,18 @@ What's added relative to upstream:
   a Keycloak pod without building a custom image. See
   [Quick start](#quick-start) below.
 - **Group name filter.** An optional Java regular expression
-  (`group-filter`) limits SCIM propagation to groups whose display name
+  (`groups-name-regex`) limits SCIM propagation to groups whose display name
   matches the pattern. Applied on every path: admin-REST events, LDAP
   federation import, group membership changes, and sync. Groups that do
   not match are silently skipped, including their membership changes.
-  See [`docs/configuration.md`](docs/configuration.md#group-name-filter)
+  See [`docs/configuration.md`](docs/configuration.md#group-filters)
   for full semantics and examples.
 - **Group hierarchy filter.** An optional group display name
-  (`group-subgroup-of`) limits SCIM propagation to groups that are
+  (`groups-under`) limits SCIM propagation to groups that are
   direct or indirect descendants of a named container group. The
   container group itself is not propagated. Can be combined with
-  `group-filter`. See
-  [`docs/configuration.md`](docs/configuration.md#sub-group-of-filter)
+  `groups-name-regex`. See
+  [`docs/configuration.md`](docs/configuration.md#group-filters)
   for full semantics and examples.
 - **Comprehensive test coverage.** 43 unit tests and 24 integration
   tests, run with Testcontainers against real Keycloak, OpenLDAP, and
@@ -264,7 +264,8 @@ After the plugin is loaded:
 
 2. **Add a SCIM provider component.** Go to
    *Admin Console → User Federation → Add provider → scim*. Set at
-   least `endpoint`, `auth-mode`, and `auth-pass` (the token). Every
+   least `endpoint`, `auth-method`, and the fields of that method, for
+   example `auth-bearer-token`. Every
    setting is documented in
    [`docs/configuration.md`](docs/configuration.md).
 
@@ -294,7 +295,7 @@ federation-sync user creates, you can also combine many `POST /Users`
 calls into one SCIM `/Bulk` request.
 
 **Turning it on or off.** This is off by default. Per SCIM provider
-component, set `bulk-enabled = true` (*Admin Console → your SCIM
+component, set `users-bulk-create = true` (*Admin Console → your SCIM
 provider → config*, or the component API). Tune the batch size with
 `-Dscim.dispatch.bulkBatchSize=<K>` on the Keycloak process. The
 default is `20`. Set it to at most your SCIM server's advertised
@@ -334,7 +335,7 @@ plugin sends them outbound on every user create, update, refresh, and
 bulk sync. No code changes are required.
 
 **Configuring mappings.** Per SCIM provider component, add one or more
-rows to `user-extension-mappings` (*Admin Console → your SCIM provider
+rows to `users-extension-attributes` (*Admin Console → your SCIM provider
 → config*, or the component API). Each row uses this grammar:
 
 ```
@@ -365,20 +366,20 @@ The plugin rejects a malformed row at component save time, with a
 validation error. Leave the setting empty (the default) to send no
 extension attributes. The full grammar, all type tokens, and the
 Enterprise User field constraints are in
-[`docs/configuration.md`](docs/configuration.md#user-extension-attributes).
+[`docs/configuration.md`](docs/configuration.md#extension-attributes).
 
 ## Group name filter (opt-in)
 
-Limit SCIM propagation to a subset of groups by setting `group-filter` on a
+Limit SCIM propagation to a subset of groups by setting `groups-name-regex` on a
 SCIM provider component. The value is a Java regular expression evaluated
 against each group's display name using **full-match** semantics: the pattern
 must cover the entire name.
 
-**Turning it on.** Per SCIM provider component, set `group-filter` (*Admin
+**Turning it on.** Per SCIM provider component, set `groups-name-regex` (*Admin
 Console → your SCIM provider → config*, or the component API):
 
 ```
-group-filter = team-.*
+groups-name-regex = team-.*
 ```
 
 This propagates only groups whose display name starts with `team-`. Leave the
@@ -404,7 +405,8 @@ is silently skipped on every path.
 **Membership suppression.** When a group is filtered out, membership changes for
 that group (user join or leave events) are also suppressed. If the filter is
 later removed or widened, skipped memberships are **not** backfilled
-automatically. Trigger a `sync-refresh` to reconcile.
+automatically. Run a sync with `sync-export` on to
+reconcile.
 
 **Delete behavior.** The filter gates new outbound state, not existing mappings.
 If a group was synced before the filter was set, its mapping still exists. A
@@ -412,19 +414,19 @@ subsequent admin deletion of that group still propagates as `DELETE
 /Groups/{id}`, because the mapping is the signal that the group was pushed.
 
 Full reference, more examples, and the delete and backfill semantics are in
-[`docs/configuration.md`](docs/configuration.md#group-name-filter).
+[`docs/configuration.md`](docs/configuration.md#group-filters).
 
-## Sub-group-of filter (opt-in)
+## Group hierarchy filter (opt-in)
 
 Limit SCIM propagation to groups that sit under a specific container group in
-the Keycloak group hierarchy. Set `group-subgroup-of` on a SCIM provider
+the Keycloak group hierarchy. Set `groups-under` on a SCIM provider
 component to the **exact display name** or **absolute path** of the container group.
 
-**Turning it on.** Per SCIM provider component, set `group-subgroup-of`
+**Turning it on.** Per SCIM provider component, set `groups-under`
 (*Admin Console → your SCIM provider → config*, or the component API):
 
 ```text
-group-subgroup-of = Customers
+groups-under = Customers
 ```
 
 This propagates only groups that are children, grandchildren, or deeper
@@ -435,7 +437,7 @@ itself is **not** propagated — only its descendants are. Leave the field empty
 To select a specific, absolute branch when group names are reused multiple times in the group hierarchy, use a leading `/`:
 
 ```text
-group-subgroup-of = /customers/customer1
+groups-under = /customers/customer1
 ```
 
 This propagates descendants such as `/customers/customer1/team-a`, but not the
@@ -470,29 +472,32 @@ For absolute path setting value: `/Customers`:
 | `standalone` | _(top-level)_ | skipped — no ancestor |
 | `Customers` | `standalone` | skipped — not matching absolute path from root |
 
-**Combining with `group-filter`.** Both filters can be set at the same time. A
+**Combining with `groups-name-regex`.** Both filters can be set at the same time. A
 group must satisfy both to be propagated:
 
 ```text
 # Only descendants of Customers whose name starts with "customer-"
-group-subgroup-of = Customers
-group-filter      = customer-.*
+groups-under      = Customers
+groups-name-regex = customer-.*
 ```
 
 **Where the filter applies.** All propagation paths check the filter:
 admin-REST group events, group membership changes, LDAP federation import, and
 sync refresh.
 
-**Membership suppression and backfill.** The same rules as `group-filter`
+**Membership suppression and backfill.** The same rules as `groups-name-regex`
 apply: membership changes for filtered-out groups are suppressed, and skipped
-memberships are not backfilled automatically. Trigger a `sync-refresh` to
-reconcile after changing the filter.
+memberships are not backfilled automatically. Run a sync with `sync-export` on
+to reconcile after changing the filter.
 
 Full reference and additional examples are in
-[`docs/configuration.md`](docs/configuration.md#sub-group-of-filter).
+[`docs/configuration.md`](docs/configuration.md#group-filters).
 
 ## Documentation
 
+- [`docs/upgrading-config-keys.md`](docs/upgrading-config-keys.md): the
+  new names of the SCIM component settings, and what to change in realm
+  JSON and Terraform. Read it before you upgrade from 1.10.
 - [`docs/upgrading-from-1.9.md`](docs/upgrading-from-1.9.md): changes
   in 1.10: changes made inside Keycloak, the changed users sync, and
   more deletes. Read it before you upgrade from 1.9.

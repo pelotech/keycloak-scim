@@ -13,12 +13,15 @@ you already rely on.
   `JpaEntityProvider` and a Liquibase changelog, is unchanged.
   Existing local-to-remote SCIM ID mappings carry over without
   migration.
-- **SCIM provider component settings.** Every setting upstream
-  exposes has the same name and behavior here: `endpoint`,
-  `auth-mode`, `auth-user`, `auth-pass`, `propagation-user`,
-  `propagation-group`, `sync-import`, `sync-import-action`,
-  `sync-refresh`, `content-type`. Existing components keep working
-  unchanged.
+- **SCIM provider component settings.** This fork renamed most
+  settings, for example `auth-mode` is now `auth-method` and
+  `propagation-user` is now `users-enabled`. `endpoint` and
+  `content-type` keep their names. At startup, the plugin copies the
+  upstream keys of each existing component to the new keys, so existing
+  components keep working. The plugin reads the upstream keys for one
+  more release. See
+  [Upgrading the SCIM setting keys](upgrading-config-keys.md) for the
+  full table and what to change in realm JSON and Terraform.
 - **Event listener id.** The `scim` event listener registered with
   Keycloak keeps the same id. A realm that already lists it in
   `eventsListeners` needs no reconfiguration.
@@ -41,7 +44,7 @@ choose to use them.
   Without it, behavior matches upstream. See
   [`docs/ldap-federation-support.md`](ldap-federation-support.md).
 - **Reconciler** for LDAP-deletion propagation. Opt in with
-  `reconciler-enabled=true` on the SCIM provider component. It is off
+  `ldap-reconciler-enabled=true` on the SCIM provider component. It is off
   by default. See [`docs/configuration.md`](configuration.md) for its
   settings.
 - **`scim-reconcile/*` REST endpoint**, for operator-driven
@@ -56,8 +59,8 @@ behaves differently after the switch:
 
 | Setting | Default here | To keep upstream behavior |
 | --- | --- | --- |
-| `group-patchOp` | `true` | Set `false`. |
-| `delete-mode` | `deactivate` | Set `delete`. |
+| `groups-update-method` | `patch` | Set `put`. |
+| `users-removal` | `deactivate` | Set `delete`. |
 
 Every other new setting is off by default, or matches upstream. For the
 full list of settings and their defaults, see
@@ -134,7 +137,7 @@ a setting you can toggle:
    explicit `triggerFullSync`.
 7. **Optional.** If you have hit the upstream LDAP-deletion gap
    (Keycloak issue #35235), enable the reconciler on the SCIM
-   provider component with `reconciler-enabled=true`. The defaults
+   provider component with `ldap-reconciler-enabled=true`. The defaults
    are reasonable: a 24-hour interval and a 48-hour stale threshold.
 
 ## Rollback

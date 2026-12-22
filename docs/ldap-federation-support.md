@@ -36,7 +36,7 @@ recovery. To provision existing users, see
   path), scenario 3 (full sync provisions newly imported users), and scenario 5 (fail-open on a SCIM server failure). It
   also covers the admin-REST event-listener path end to end: admin
   create sends POST, admin update sends PUT, admin delete sends
-  DELETE, and `username-source=email` sends the email as the SCIM
+  DELETE, and `users-username-source=email` sends the email as the SCIM
   `userName`.
 - Fixed a pre-existing NPE (null pointer exception) in
   `ScimEventListenerProvider`'s DELETE handler. It called
@@ -233,7 +233,7 @@ side.
   changed-users sync, and both scheduled and manual full sync.
 
 This distinction applies to enabled and disabled users even with
-`user-provision-on-update=true`. A manual LDAP full sync can still create
+`users-create-on-update=true`. A manual LDAP full sync can still create
 accounts for newly discovered users. A mapped update that receives HTTP 404
 can still recreate the remote user.
 
@@ -273,13 +273,13 @@ mapping cannot prove that a remote account is absent.
 ### Failure handling
 
 The mapper queues SCIM work for after the Keycloak import commits.
-`rollback-strategy` cannot undo that import. If creation failed, check
+`admin-on-failure` cannot undo that import. If creation failed, check
 whether the remote server accepted the request before trying again.
 A later LDAP re-import will not retry the missing user creation.
 
 For an individual user, an eligible interactive update can provision
 the user if recovery is enabled. For bulk reconciliation, run a sync
-on the **SCIM provider** with `sync-refresh=true`. This can provision
+on the **SCIM provider** with `sync-export=true`. This can provision
 eligible enabled users across the realm. See
 [recovery behavior and limits](missing-user-mappings.md#recovery-behavior-and-limits).
 
@@ -295,9 +295,9 @@ Federation against the FreeIPA or OpenLDAP container, with
    Keycloak admin API (`GET /users?username=foo`). Check that the
    SCIM server received a POST.
 2. Modify a mapped user in LDAP. Run `triggerChangedUsersSync`. Check for
-   a PUT or PATCH according to `user-patchOp`.
+   a PUT or PATCH according to `users-update-method`.
 3. In a test realm, let an initial create fail with HTTP 409. Enable
-   `user-provision-on-update` and run changed-users and full LDAP syncs.
+   `users-create-on-update` and run changed-users and full LDAP syncs.
    Verify that neither retries the unmapped user's POST. Configure the
    test receiver to accept creates, then run a SCIM provider refresh and
    verify the eligible enabled user's POST.
@@ -373,7 +373,7 @@ one witness. The design leaves room for more, without a restructure.
 Active witnesses at v1:
 
 - **Timestamp witness.** `ldap-federation-last-seen` is older than
-  `reconciler-stale-threshold-hours`. This is the final word on
+  `ldap-reconciler-stale-threshold-seconds`. This is the final word on
   "stale."
 
 Before checking witnesses, the reconciler applies two preconditions
@@ -412,9 +412,9 @@ the reconciler.
 
 ### Config (shipped on the SCIM provider component)
 
-- `reconciler-enabled` (bool, default `false`)
-- `reconciler-interval-seconds` (string, default `"86400"`, 24h)
-- `reconciler-stale-threshold-seconds` (string, default `"172800"`, 48h)
+- `ldap-reconciler-enabled` (bool, default `false`)
+- `ldap-reconciler-interval-seconds` (string, default `"86400"`, 24h)
+- `ldap-reconciler-stale-threshold-seconds` (string, default `"172800"`, 48h)
 
 Values are in seconds, to match Keycloak's own federation-sync config
 convention, for example `fullSyncPeriod`. The endpoint also accepts a
@@ -423,14 +423,14 @@ convention, for example `fullSyncPeriod`. The endpoint also accepts a
 Config validation at component save time (shipped, in
 `ReconcilerConfigValidator`):
 
-- When `reconciler-enabled=false`, no validation runs. The operator
+- When `ldap-reconciler-enabled=false`, no validation runs. The operator
   has not opted in.
-- Both `reconciler-interval-seconds` and
-  `reconciler-stale-threshold-seconds` must be positive.
-- `reconciler-stale-threshold-seconds` must be strictly greater than
-  `reconciler-interval-seconds`.
+- Both `ldap-reconciler-interval-seconds` and
+  `ldap-reconciler-stale-threshold-seconds` must be positive.
+- `ldap-reconciler-stale-threshold-seconds` must be strictly greater than
+  `ldap-reconciler-interval-seconds`.
 - For every LDAP federation in the realm with `fullSyncPeriod > 0`,
-  `reconciler-stale-threshold-seconds` must be strictly greater than
+  `ldap-reconciler-stale-threshold-seconds` must be strictly greater than
   that federation's `fullSyncPeriod`. Otherwise, the reconciler would
   delete users the federation simply has not had time to see again.
   Federations with periodic sync disabled (`fullSyncPeriod <= 0`) skip
@@ -456,7 +456,7 @@ admin role. See
 ### Scheduled trigger (shipped)
 
 `ScimStorageProviderFactory` schedules a `TimerProvider` task per SCIM
-component, when `reconciler-enabled=true`. Entry points:
+component, when `ldap-reconciler-enabled=true`. Entry points:
 - `onCreate` fires when a component is added to a realm through the
   admin console or REST. Operators who configure a new SCIM provider
   get their timer scheduled without a restart.
@@ -500,7 +500,7 @@ belongs to at import time, the call sequence is:
 
 1. **Ensure the group exists in SCIM.** `ensureGroupMembership` sends
    an idempotent group create. It stops early when a local mapping
-   already exists. With `group-patchOp=false`, the mapper skips
+   already exists. With `groups-update-method=put`, the mapper skips
    federated membership propagation entirely.
 2. **Add the member with a delta PATCH.** The plugin sends a
    single-member ADD PATCH (RFC 7644) once both mappings exist. This is the same
@@ -540,21 +540,21 @@ local store Keycloak keeps for federated users.
 
 ### Operator requirement
 
-The SCIM provider component must have **both** `propagation-user=true`
-and `propagation-group=true` set. Membership resolution looks up the
+The SCIM provider component must have **both** `users-enabled=true`
+and `groups-enabled=true` set. Membership resolution looks up the
 user's SCIM resource ID under the same component. So a component
 configured for group propagation alone cannot resolve member IDs, and
 silently skips group-membership propagation. A single component that
 covers both is the supported configuration.
 
-It must also have **`group-patchOp=true`**, the default. The
+It must also have **`groups-update-method=patch`**, the default. The
 federated membership add/remove path relies on the single-member
-delta PATCH. With `group-patchOp=false`, membership would instead go
+delta PATCH. With `groups-update-method=put`, membership would instead go
 through a full-group `replace` (a PUT of the whole member list). This
 lists the federated group's members and re-imports them, an unbounded
 re-import loop. To avoid that, federated group-membership propagation
-is **skipped entirely when `group-patchOp=false`**: the `SCOPE_GROUP`
-worker does nothing. Use the default `group-patchOp=true` for
+is **skipped entirely when `groups-update-method=put`**: the `SCOPE_GROUP`
+worker does nothing. Use the default `groups-update-method=patch` for
 federated group membership.
 
 ### Lazy-import convergence
@@ -575,7 +575,7 @@ federated group that currently has zero members, or whose local
 
 ### Member-presence rule
 
-When `reconciler-enabled=true`, the reconciler checks each
+When `ldap-reconciler-enabled=true`, the reconciler checks each
 `Group`-type mapping after the user phase:
 
 - **Local model gone.** SCIM DELETE. This is a backstop for orphans,
@@ -604,9 +604,9 @@ interval bounds how long the duplicate lasts.
 
 ### No group-specific config
 
-Group reconciliation uses the existing `reconciler-enabled` flag.
+Group reconciliation uses the existing `ldap-reconciler-enabled` flag.
 There is no separate enable flag or threshold for groups. The
-`reconciler-stale-threshold-seconds` setting, and its
+`ldap-reconciler-stale-threshold-seconds` setting, and its
 `> fullSyncPeriod` check, apply only to the user phase, which uses
 timestamp staleness. The group phase does not use them.
 

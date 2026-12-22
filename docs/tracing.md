@@ -22,7 +22,7 @@ admin-REST handler that triggered the propagation. A sync produces one
 outer span, wrapping every per-resource create or replace call inside
 it.
 
-For users, a `sync-refresh` run pages through the population, one page
+For users, a `sync-export` run pages through the population, one page
 per transaction. All of those page transactions run inside the same
 outer `scim.sync.refresh` span.
 
@@ -31,12 +31,12 @@ outer `scim.sync.refresh` span.
 | `scim.create` | User or group creation propagation |
 | `scim.replace` | User or group update propagation |
 | `scim.delete` | User or group deletion propagation |
-| `scim.group.member.add` | Single user added to a group (`group-patchOp=true`) |
-| `scim.group.member.remove` | Single user removed from a group (`group-patchOp=true`) |
+| `scim.group.member.add` | Single user added to a group (`groups-update-method=patch`) |
+| `scim.group.member.remove` | Single user removed from a group (`groups-update-method=patch`) |
 | `scim.sync.refresh` | `refreshResources` (outbound triggerFullSync) |
 | `scim.sync.import` | `importResources` (inbound sync) |
-| `scim.deactivate` | User deprovisioning propagation, when `delete-mode=deactivate` |
-| `scim.bulkCreate` | Batched user-create propagation on the LDAP-import path, when `bulk-enabled=true` |
+| `scim.deactivate` | User deprovisioning propagation, when `users-removal=deactivate` |
+| `scim.bulkCreate` | Batched user-create propagation on the LDAP-import path, when `users-bulk-create=true` |
 
 ### Span attributes
 

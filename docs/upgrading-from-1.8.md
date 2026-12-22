@@ -29,14 +29,16 @@ changed, who it affects, and how to keep the 1.8.0 behavior.
 ## After you upgrade
 
 1. Start one manual sync of each SCIM provider component, with
-   `sync-refresh=true`. This sends eligible enabled users with the new
+   `sync-export=true` (`sync-refresh=true` in 1.10 and earlier). This
+   sends eligible enabled users with the new
    [effective SCIM roles](#scim-roles-include-composites-and-parent-groups).
    Until a sync or a role change sends a user, the SCIM server keeps the
    roles that 1.8.0 sent for that user.
 2. Set a periodic sync of each SCIM provider component, once a day, with
-   `sync-refresh=true`. It sends the changes that make no admin event, and
+   `sync-export=true` (`sync-refresh=true` in 1.10 and earlier). It
+   sends the changes that make no admin event, and
    the role changes that a node did not send before it stopped. See
-   [Sync behavior](configuration.md#sync-behavior).
+   [Sync](configuration.md#sync).
 
 ## Changes in behavior
 
@@ -80,7 +82,7 @@ version 1.8.0.
 - The admin console and the admin REST API now reject a `delete-mode`
   value other than `delete` or `deactivate`. A component that stores a
   bad value can no longer be saved until you correct the value. A realm
-  import does not check the value.
+  import checks the value too.
 
 **Who it affects.** Components that show `delete-mode=(unset)`, or a
 value other than `delete` or `deactivate`, in the check above.
@@ -97,9 +99,10 @@ value other than `delete` or `deactivate`, in the check above.
   stored attributes out of its GET response, the PUT can clear them.
   Such a server should use `user-patchOp=true`.
 
-See [Deprovisioning mode](configuration.md#deprovisioning-mode).
+See [When a user is removed](configuration.md#when-a-user-is-removed).
 
-**To keep the 1.8.0 behavior.** Set `delete-mode=delete`.
+**To keep the 1.8.0 behavior.** Set `users-removal=delete`
+(`delete-mode=delete` in 1.10 and earlier).
 
 ### `group-patchOp` defaults to `true`
 
@@ -122,7 +125,8 @@ check above.
 **What to check.** Your SCIM server must support PATCH on `/Groups`,
 including the filtered `remove` path above.
 
-**To keep the 1.8.0 behavior.** Set `group-patchOp=false`. With `false`,
+**To keep the 1.8.0 behavior.** Set `groups-update-method=put`
+(`group-patchOp=false` in 1.10 and earlier). With `put`,
 the plugin does not send group membership from a federated provider.
 
 ### Single-valued extension attributes are sent as scalars

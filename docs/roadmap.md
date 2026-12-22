@@ -17,7 +17,7 @@ and delete events, workflow steps, and a changed users sync that skips
 unchanged users. See [Upgrading from 1.9](upgrading-from-1.9.md).
 
 - **Group stage in the changed users sync.** Not done. The changed
-  users sync sends no groups. With `group-patchOp=false`, a deployment
+  users sync sends no groups. With `groups-update-method=put`, a deployment
   may want it to send the full member lists too.
 - **Coalesce group membership changes.** Not done. Many membership
   changes to one group in a short time each send one PATCH. A background
@@ -39,33 +39,33 @@ solution touches both.
 
 - **Incremental PATCH delta.** _Done._ `GROUP_MEMBERSHIP` events now
   dispatch `ScimClient.patchGroupMembership`. When
-  `group-patchOp=true`, this sends a single-member ADD or REMOVE
+  `groups-update-method=patch`, this sends a single-member ADD or REMOVE
   PATCH, instead of re-sending the full member list. So a user
   joining a 10k-member group produces a one-member request. REMOVE
   uses the RFC 7644 filter path `members[value eq "..."]`.
-  `group-patchOp=false` deployments fall back to the existing full
+  `groups-update-method=put` deployments fall back to the existing full
   `replace`. Verified by `GroupMembershipPatchTest` (wire shape) and
   `ScimGroupPropagationIT` (end-to-end add and remove). A group
-  **update** (rename or sync-refresh) on `group-patchOp=true` now
+  **update** (rename or export sync) on `groups-update-method=patch` now
   also PATCHes only the group's own attributes (`displayName`,
   `externalId`). `toPatchBuilder` no longer re-asserts the member
   list, which used to mean a per-member external-ID lookup plus a
   whole-list re-send on every rename. Membership is now maintained by
   the delta PATCHes. Verified by
   `GroupMembershipPatchTest.groupUpdatePatchCarriesOnlyAttributesNotMembers`.
-  (The `group-patchOp=false` full PUT still must send the whole
+  (The `groups-update-method=put` full PUT still must send the whole
   resource. It cannot be a partial update.)
 - **LDAP-federated group membership.** _Done._ Federated users'
   current group memberships now propagate to SCIM, through
   `ScimLdapStorageMapper.onImportUserFromLDAP` calling
   `ScimClient.ensureGroupMembership`. For each group the imported
   user belongs to, the mapper first ensures the SCIM group exists (an
-  idempotent create, skipped when `group-patchOp=false` because the
+  idempotent create, skipped when `groups-update-method=put` because the
   `replace` fallback already covers it), then adds the member with a
   single-member delta PATCH. Additions are delta-driven; see
   "membership removal" below, only newly added groups get a PATCH.
   This requires the SCIM provider component to enable both
-  `propagation-user=true` and `propagation-group=true`. Membership
+  `users-enabled=true` and `groups-enabled=true`. Membership
   resolution looks up the user's SCIM mapping under the same
   component ID, so a group-only component cannot resolve members.
   Verified by `EnsureGroupMembershipTest` (unit) and
@@ -104,8 +104,8 @@ solution touches both.
   limitations: rename produces a new SCIM ID, and SCIM briefly holds
   both the old and new group, for the window between the rename sync
   and the next reconcile pass. Group reconciliation uses the existing
-  `reconciler-enabled` flag. No group-specific threshold is needed;
-  the `reconciler-stale-threshold-seconds` setting and its
+  `ldap-reconciler-enabled` flag. No group-specific threshold is needed;
+  the `ldap-reconciler-stale-threshold-seconds` setting and its
   `> fullSyncPeriod` check apply only to the user phase. A
   provisioned group that legitimately loses all its LDAP members is
   also deleted, and re-provisioned when it gains a member again.
@@ -179,7 +179,7 @@ deferred until a concrete identity provider needs it.
 ## SCIM protocol features
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
-  federation sync can use `/Bulk` (opt-in, `bulk-enabled`; see the
+  federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
   README). Every other change still sends one HTTP request. Bulk could
   also cover the replaces of a full sync.
 
@@ -197,7 +197,7 @@ deferred until a concrete identity provider needs it.
   and `scim-skip`. `ensureGroupMembership` now calls this instead of
   the member-enumerating `create`/`apply`. Re-measured: 2 invocations
   and about 1 PATCH per 2-member sync, with zero re-import recursion
-  on `scim-dispatch` threads, on the default `group-patchOp=true`
+  on `scim-dispatch` threads, on the default `groups-update-method=patch`
   path. A separate *steady-state* per-sync re-assertion remained
   after the loop fix: additions re-asserted one ADD per member per
   group on every sync (measured at +1 ADD per member per sync, since
@@ -207,23 +207,23 @@ deferred until a concrete identity provider needs it.
   sends zero PATCHes
   (`ScimLdapStorageMapperTest.noMembershipChangeEmitsNoScimCalls`,
   `ScimLdapGroupMembershipIT.unchangedResyncSendsNoRedundantMemberPatches`).
-  **`group-patchOp=false` residual: handled.** Inspection confirmed
+  **`groups-update-method=put` residual: handled.** Inspection confirmed
   that on that non-default path, both add and remove fall back to a
   full `replace` (`GroupAdapter.apply(GroupModel)` calling
   `getGroupMembersStream`), which re-imports the federated group's
   members, the same loop. A full member-list PUT *inherently* needs
-  the member list. The member-less fix used for `group-patchOp=true`
+  the member list. The member-less fix used for `groups-update-method=patch`
   does not apply here, and deriving the list without
   `getGroupMembersStream` costs O(mapped users) per group. So
   federated group-membership propagation is **gated on
-  `group-patchOp=true`**: the `SCOPE_GROUP` worker does nothing when
+  `groups-update-method=patch`**: the `SCOPE_GROUP` worker does nothing when
   `ScimClient.isGroupMembershipDeltaEnabled()` is false, so the loop
   cannot happen. The admin `GROUP_MEMBERSHIP`-event path shares the
   same `replace` fallback, so `patchGroupMembership` also skips it for
-  a **federated** group when `group-patchOp=false` (detected through
+  a **federated** group when `groups-update-method=put` (detected through
   `StorageId.isLocalStorage(group.getId())`). Local groups still
   `replace` as before, since their members are already local and do
-  not re-import. The rare cost is that with `group-patchOp=false`, a
+  not re-import. The rare cost is that with `groups-update-method=put`, a
   federated group's memberships do not propagate. This is documented
   in [`docs/ldap-federation-support.md`](ldap-federation-support.md).
   Verified by
