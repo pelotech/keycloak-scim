@@ -150,6 +150,7 @@ there is a concrete need:
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
+| `users-bulk-batch-size` | whole number | `20` | The most user creates in one `/Bulk` request. Set it at or below the server's `maxOperations`. It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -232,8 +233,17 @@ operations into SCIM `/Bulk` requests, instead of one `POST /Users` for
 each user.
 
 - The SCIM server must support `/Bulk`.
-- Set `scim.dispatch.bulkBatchSize` at or below the server's
-  `maxOperations`. See [JVM system properties](#jvm-system-properties).
+- Set `users-bulk-batch-size` at or below the server's
+  `maxOperations`. An oversize request gets a `413` or `400` for the
+  whole request, and its creates are lost for that round. The plugin
+  does not find this limit on its own.
+- The bulk lane takes up to `bulk-drain-size` operations from its queue
+  at once, for all components. It groups them by component, and sends
+  each group in requests of at most that component's
+  `users-bulk-batch-size`. So a save rejects a `users-bulk-batch-size`
+  larger than the `bulk-drain-size` of the node that handles the save.
+  Set `bulk-drain-size` the same on all nodes. See
+  [Node settings](#node-settings).
 - Only the LDAP create path uses `/Bulk`. Replace, delete, and
   membership operations still go one at a time.
 - The save rejects `users-bulk-create` on with `admin-on-failure` other
@@ -598,8 +608,8 @@ The plugin sends roles by name, so these changes cannot change a role.
 
 A role refresh works as follows:
 
-- It runs about `scim.roles.refreshDelaySeconds` after the first request
-  (default 60 seconds). A request that comes before the refresh starts
+- It runs about `role-refresh-delay-seconds` after the first request
+  (default 60 seconds). This is a [node setting](#node-settings). A request that comes before the refresh starts
   joins it. So many changes in a short time make one refresh.
 - It runs for each SCIM component with `enabled=true` and
   `users-enabled=true`. It runs even if `sync-export` is `false`.
@@ -1123,23 +1133,76 @@ token endpoint with the `client_credentials` grant.
 | `scim-skip` | operator (manual) | `UserAdapter.apply`, `GroupAdapter.apply` | Set this to `"true"` on a user or group to opt it out of SCIM propagation. The mapper still fires for it, but propagation stops there. Useful for service accounts, internal admin users, or to exclude one member of a `users-required-role`-eligible group. |
 | `ldap-federation-last-seen` | `ScimLdapStorageMapper.onImportUserFromLDAP` | `StaleAttributeWitness` (the reconciler) | ISO-8601 timestamp of the last time Keycloak's LDAP federation observed this user. The reconciler treats a user as absent when this attribute is older than `ldap-reconciler-stale-threshold-seconds`, and propagates deprovisioning (SCIM DELETE, or deactivation under `users-removal=deactivate`). |
 
+## Node settings
+
+These settings apply to one Keycloak node, for all realms and all SCIM
+components. They are options of the Keycloak SPI `events-listener`,
+provider `scim`. Keycloak reads them at startup. A change needs a
+restart, not a rebuild (`kc.sh build`).
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes, commit-time changes, and the reconciler's deletes. The bulk lane has its own pool of the same size. So with `users-bulk-create` on, the node has about twice this many SCIM threads. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
+| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
+| `dispatch-block-warn-seconds` | `10` | How long a producer waits on a full queue before each back-pressure WARN. Many WARNs mean a slow SCIM server holds up the sync. |
+| `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
+| `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
+| `bulk-drain-size` | `100` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
+
+Each value must be a whole number greater than zero. A bad value stops
+Keycloak at startup, with one error that names the option and the
+value. A `bulk-drain-size` larger than `dispatch-queue-capacity` stops
+it too.
+
+Set an option in one of these ways. The examples set `dispatch-threads`
+to 16.
+
+| Where | Form |
+| --- | --- |
+| `conf/keycloak.conf` | `spi-events-listener-scim-dispatch-threads=16` |
+| Command line | `kc.sh start --spi-events-listener-scim-dispatch-threads=16` |
+| Environment | `KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS=16` |
+
+Keycloak 26.3 and later also accept a form with two dashes between the
+SPI, the provider, and the option:
+`spi-events-listener--scim--dispatch-threads=16` and
+`KC_SPI_EVENTS_LISTENER__SCIM__DISPATCH_THREADS=16`. These versions
+still accept the form with one dash, with no warning.
+
+At startup, the plugin logs one INFO line with each value and where it
+came from: `option`, `old -D property`, or `default`. Keycloak does not
+show these options in its server info, so use this line to check them.
+
+```text
+SCIM node settings: dispatch-threads=16 (option), dispatch-queue-capacity=256 (default), ...
+```
+
+### Old -D properties
+
+Before this release, JVM system properties set these values. The -D
+properties still work, with a WARN that names the new option. An option
+wins over its -D property. See
+[Upgrading the setting keys](upgrading-config-keys.md#node-settings).
+
+| Old -D property | New option |
+| --- | --- |
+| `scim.dispatch.threads` | `dispatch-threads` |
+| `scim.dispatch.queueCapacity` | `dispatch-queue-capacity` |
+| `scim.dispatch.blockWarnMs` | `dispatch-block-warn-seconds` (the old value is in milliseconds; the plugin rounds it up to seconds) |
+| `scim.http.maxConcurrent` | `http-max-concurrent` |
+| `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` |
+| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. When the -D value is larger than 100, it is also the default of `bulk-drain-size`, up to `dispatch-queue-capacity`. |
+
 ## JVM system properties
 
-The plugin reads these settings from `System.getProperty(...)` at
-runtime. Set them with `-D…` JVM flags on the Keycloak process.
+Test aids and test settings. Leave them unset in production.
 
 | Property | Default | Where used | Description |
 | --- | --- | --- | --- |
-| `scim.dispatch.threads` | `8` | `ScimDispatcher` | Size of the worker pool that processes async SCIM operations (LDAP-import propagation and reconciler-batch deletes). This pool is JVM-global. It also sizes the `/Bulk` lane's worker pool when `users-bulk-create` is on. So with bulk enabled, the total dispatch thread budget is roughly double: one pool per lane. Higher values increase parallel throughput against the SCIM server, at the cost of more concurrent connections. Most SCIM servers tolerate 8 to 16 threads. Raise this only if you have headroom on both sides. |
-| `scim.dispatch.queueCapacity` | `256` | `ScimDispatcher` / bulk lane | Bounded queue depth between producers and the worker pool. Each lane has its own queue of this size. When the queue is full, the producer **blocks** (back-pressure) instead of buffering without limit. This is what bounds the dispatch memory footprint to roughly this many tasks, regardless of sync size. Raising it loosens the memory bound, for more burst headroom. |
-| `scim.dispatch.blockWarnMs` | `10000` | `ScimDispatcher` / bulk lane | How long a producer may stay blocked on a full queue before the plugin logs a back-pressure WARN and bumps a counter. A rising count signals a slow or wedged SCIM server that is throttling syncs. |
-| `scim.dispatch.bulkBatchSize` | `20` | bulk lane | Maximum number of SCIM operations the plugin combines into one `/Bulk` request (K). Must be at most the SCIM server's advertised `maxOperations`. An oversize batch draws a whole-request `413` or `400`, and that batch's creates are lost for that round. Set K conservatively. The plugin does not auto-discover this limit. Only relevant when a component has `users-bulk-create=true`. |
-| `scim.roles.refreshDelaySeconds` | `60` | `RoleRefreshScheduler` | Seconds between a role-structure change and the role refresh it requests. Several changes within this time make one refresh. |
-| `scim.http.maxConcurrent` | `32` | `KeycloakWireTransport` | The most SCIM requests that can be open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a transient fault and is retried. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy mappings, the truststore, and the hostname verification policy for these requests. Applies to every SCIM request. |
 | `scim.sync.lease.simulateCrash` | `false` | `ScimSync` | Test aid. When `true`, a sync run takes its lease and then behaves as a crashed holder: no heartbeat, no release. Later syncs of that component are refused for 120 seconds, and a run longer than that can overlap the next one. The plugin logs a warning on every sync while it is set. Leave it unset in production. |
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.0.8` | integration tests | Overrides the Keycloak container image the test harness uses. The CI matrix uses this to verify both the minimum and the latest tested 26.x release. Not relevant to production. |
-| `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets `scim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
+| `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the old `-Dscim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
 | `-PitSharedKeycloak` (Gradle) | `true` | `integrationTest` | When `true`, each test fork keeps one Keycloak across test classes, and each class deletes its realms at the end. When `false`, each class runs in a new JVM with its own Keycloak: full isolation, but about 30% slower. The directory server and the SCIM sink start once per class in both modes. Not relevant to production. |
 | `-PitForks` (Gradle) | one per two CPU cores, 1 to 4 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
 

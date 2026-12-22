@@ -22,7 +22,9 @@ For what each setting does, see [Configuration](configuration.md).
    is ignored. See [Realm JSON, Terraform, and the REST API](#realm-json-terraform-and-the-rest-api).
 4. Check the new [save checks](#new-checks-on-save). A realm import of an
    old file with no `endpoint` now fails.
-5. The next major release removes the old keys.
+5. The node settings are now Keycloak options. The old -D properties
+   still work, with a WARN. See [Node settings](#node-settings).
+6. The next major release removes the old keys.
 
 ## Old and new keys
 
@@ -58,6 +60,7 @@ are removed.
 | `delete-mode` | `users-removal` | same |
 | `user-extension-mappings` | `users-extension-attributes` | same |
 | `bulk-enabled` | `users-bulk-create` | same |
+| `-Dscim.dispatch.bulkBatchSize` (a JVM property for the node) | `users-bulk-batch-size` (for each component) | same. A component without `users-bulk-batch-size` still uses the -D value, then 20 |
 
 ### Groups
 
@@ -205,6 +208,7 @@ a realm import, every value is new, so every check runs.
 | `auth-method=bearer` has `auth-bearer-token` | the missing key |
 | `users-required-role`, when set, names a realm role that exists | `users-required-role` |
 | `sync-export-page-max-seconds` is less than 300 | `sync-export-page-max-seconds` |
+| `users-bulk-batch-size`, when set, is 1 or more and not larger than the node's `bulk-drain-size` | `users-bulk-batch-size` |
 | On create, no secret setting is the literal `**********` | the secret key |
 
 The checks that existed before still run on each save, under the new key
@@ -213,6 +217,45 @@ the client ID, the client secret, and the token URL.
 
 **A realm import of an old file with no `endpoint` now fails.** Add
 `endpoint` to the component in the file before you import it.
+
+## Node settings
+
+The settings for one node are now options of the Keycloak SPI
+`events-listener`, provider `scim`. Before, JVM system properties set
+them. The -D properties still work, with a WARN that names the new
+option. When both are set, the option wins.
+
+| Old -D property | New option | Default |
+| --- | --- | --- |
+| `scim.dispatch.threads` | `dispatch-threads` | `8` |
+| `scim.dispatch.queueCapacity` | `dispatch-queue-capacity` | `256` |
+| `scim.dispatch.blockWarnMs` | `dispatch-block-warn-seconds` (seconds, not milliseconds; the plugin rounds the old value up) | `10` |
+| `scim.http.maxConcurrent` | `http-max-concurrent` | `32` |
+| `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` | `60` |
+| none | `bulk-drain-size` | `100`, or the -D `scim.dispatch.bulkBatchSize` when it is larger |
+| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size` | `20` |
+
+For example, `-Dscim.dispatch.threads=16` becomes one of these:
+
+- `keycloak.conf`: `spi-events-listener-scim-dispatch-threads=16`
+- Command line: `--spi-events-listener-scim-dispatch-threads=16`
+- Environment: `KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS=16`
+
+Keycloak 26.3 and later also accept
+`spi-events-listener--scim--dispatch-threads` and
+`KC_SPI_EVENTS_LISTENER__SCIM__DISPATCH_THREADS`.
+
+A change needs a restart, not a rebuild. At startup, the plugin logs one
+INFO line with each value and its source.
+
+Two changes can stop a node that started before:
+
+- A value that is not a whole number greater than zero now stops
+  Keycloak at startup. Before, the plugin used the default in silence.
+- A `bulk-drain-size` option larger than `dispatch-queue-capacity`
+  stops Keycloak at startup.
+
+See [Node settings](configuration.md#node-settings).
 
 ## Rolling upgrade
 

@@ -105,7 +105,7 @@ The remaining gap to no-plugin throughput (about 245 versus about
 3636 per second) comes from the 8-worker concurrency cap on a roughly
 43 ms/request HTTP path: 8 / 0.043 is about 186, close to what we
 observe. To push further, raise the pool size (the
-`scim.dispatch.threads` system property), or lower the per-request
+`dispatch-threads` node option), or lower the per-request
 HTTP cost.
 
 Correctness note: workers run in their own Keycloak sessions, opened
@@ -154,7 +154,7 @@ Wall-clock time at 10k users is **within run-to-run noise** of the
 pre-keepalive numbers, though. At 8 workers times 34 ms per request,
 the run saturates at about 235 req/sec: the worker-pool ceiling, not
 the HTTP ceiling. To use the per-request reduction, raise
-`scim.dispatch.threads` (default 8).
+the `dispatch-threads` node option (default 8).
 
 Lazy import sees a bigger per-request improvement (−37%), because its
 concurrent request count is lower. Each `users().search()` is a
@@ -227,7 +227,7 @@ after that change: JDK 0.46 ms, Apache 0.23 ms, the plugin's path
   10 ms round-trip time, 8 workers give about an 800 req/sec
   ceiling. On a fast LAN with 1 to 2 ms round-trip time, the worker
   pool is far more than realistic propagation volumes need.
-- Raise `scim.dispatch.threads` when targeting a high-latency SCIM
+- Raise the `dispatch-threads` node option when targeting a high-latency SCIM
   server, since the per-worker rate is `1 / RTT`. This is not to
   compensate for overhead the plugin adds.
 
@@ -456,15 +456,16 @@ amortization.
 
 ### K-sensitivity (analytic)
 
-`scim.dispatch.bulkBatchSize` (K) is read in the Keycloak
-**container** JVM, and the shared perf container starts once. So K
-cannot vary per cell on it. The effect of K is therefore reported
+The batch size K was a JVM property (`-Dscim.dispatch.bulkBatchSize`)
+of the Keycloak **container** when we measured, and the shared perf
+container starts once. So K could not vary per cell on it. K is now the
+component setting `users-bulk-batch-size`, so a later run can vary it
+for each component. The effect of K is therefore reported
 **analytically**: bulk request count scales as **⌈N/K⌉**. The
 measured request ratio at K=20 (about 18, once batches fill) shows
 the mechanism at work: halving K doubles requests, and doubling K
-halves them, all else equal. A dedicated container, started with
-`JAVA_OPTS_APPEND=-Dscim.dispatch.bulkBatchSize=<k>`, could measure
-other K values directly later.
+halves them, all else equal. A later run can set `users-bulk-batch-size` on each component to
+measure other K values directly.
 
 ### Takeaway: where /Bulk pays off
 

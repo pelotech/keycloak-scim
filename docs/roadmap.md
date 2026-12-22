@@ -145,7 +145,7 @@ deferred until a concrete identity provider needs it.
 
 - **Drain the SCIM queue on shutdown.** Not done. The dispatch pool
   and the bulk lane use daemon threads, and no `close()` stops or drains
-  them. On a graceful stop, up to `scim.dispatch.queueCapacity` (256)
+  them. On a graceful stop, up to `dispatch-queue-capacity` (256)
   queued tasks are lost: LDAP mapper sends, commit-time sends
   (memberships, brokered logins, role changes), and bulk-lane creates.
   Deletes are not affected, because they are sent inside the delete's
