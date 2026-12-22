@@ -200,6 +200,30 @@ class KeyMoveTest {
     }
 
     @Test
+    void clearedValue_staysCleared() {
+        // Keycloak removed the blank new key and kept the old key.
+        var raw = cfg(Map.of("users-required-role", "sales", "propagation-role", "sales"));
+        var in = cfg(Map.of("propagation-role", "sales"));
+        var stored = new MultivaluedHashMap<String, String>(raw);
+        KeyMove.apply(stored, stored);
+        KeyMove.markCleared(in, raw);
+        KeyMove.apply(in, stored);
+        assertThat(in.get("users-required-role")).isNullOrEmpty();
+        assertThat(in.get("propagation-role")).isNullOrEmpty();
+    }
+
+    @Test
+    void firstSaveAfterUpgrade_isNotAClear() {
+        var raw = cfg(Map.of("propagation-role", "sales"));
+        var in = cfg(Map.of("propagation-role", "sales"));
+        var stored = new MultivaluedHashMap<String, String>(raw);
+        KeyMove.apply(stored, stored);
+        KeyMove.markCleared(in, raw);
+        KeyMove.apply(in, stored);
+        assertThat(in.getFirst("users-required-role")).isEqualTo("sales");
+    }
+
+    @Test
     void emptyListWithStoredValue_clearsNewAndOldKeys() {
         var stored = new MultivaluedHashMap<String, String>();
         stored.put("users-extension-attributes", new java.util.ArrayList<>(java.util.List.of("a", "b")));

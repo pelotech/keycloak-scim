@@ -327,6 +327,9 @@ public class ScimStorageProviderFactory
             KeyMove.apply(stored, stored);
         }
         MultivaluedHashMap<String, String> cfg = model.getConfig();
+        if (storedModel != null) {
+            KeyMove.markCleared(cfg, storedModel.getConfig());
+        }
         for (String oldKey : KeyMove.apply(cfg, stored)) {
             LOGGER.warnf("SCIM component %s: old setting key %s is moved; use %s",
                 model.getId(), oldKey, Renames.newKeyFor(oldKey, cfg));

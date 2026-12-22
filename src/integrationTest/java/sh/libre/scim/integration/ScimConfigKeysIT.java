@@ -137,6 +137,22 @@ class ScimConfigKeysIT extends IntegrationTestBase {
     }
 
     @Test
+    void clearingAValueKeepsItCleared() {
+        var realm = realmWithOldKeys(false);
+        var c = scimComponent(realm);
+        c.getConfig().putSingle("sync-export-page-size", "7");
+        realm.components().component(c.getId()).update(c);
+
+        // Keycloak removes a blank key and keeps the undeclared old key.
+        var cleared = scimComponent(realm);
+        cleared.getConfig().putSingle("sync-export-page-size", "");
+        realm.components().component(cleared.getId()).update(cleared);
+
+        assertFalse(scimComponent(realm).getConfig().containsKey("sync-export-page-size"),
+            "the old key must not bring the value back");
+    }
+
+    @Test
     void theRequiredRoleMustExist() {
         var realm = realmWithOldKeys(false);
         ComponentRepresentation c = scimComponent(realm);

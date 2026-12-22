@@ -83,6 +83,26 @@ public final class KeyMove {
     }
 
     /**
+     * Keycloak removes a key that an update sends blank, and keeps each
+     * old key, because the form does not show it. So a new key that was
+     * stored before and is missing now was cleared. Mark it with an empty
+     * list, which {@link #apply} reads as a clear. Call this before apply.
+     * A new key that was never stored is not a clear: the move adds it.
+     *
+     * @param rawStored the stored config before the move
+     */
+    public static void markCleared(MultivaluedHashMap<String, String> incoming,
+                                   MultivaluedHashMap<String, String> rawStored) {
+        for (var rename : Renames.ALL) {
+            List<String> was = rawStored.get(rename.newKey());
+            if (rename.applies(incoming) && was != null && !was.isEmpty()
+                    && incoming.get(rename.newKey()) == null) {
+                incoming.put(rename.newKey(), new ArrayList<>());
+            }
+        }
+    }
+
+    /**
      * A missing switch was read as off before this release, and the form
      * showed on. Store the value, so a later save never has to guess.
      * An update that leaves out a switch keeps the stored value.

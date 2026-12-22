@@ -215,9 +215,15 @@ The plugin moves keys in two places:
      read the stale new key.
    - So the upgrade notes say: do not edit SCIM components while nodes
      on the old version are running.
-   - `users-enabled` and `groups-enabled` are always written. A
-     component with old keys and neither the old nor the new switch (an
-     import of old realm JSON, or an existing component) gets `false`,
+   - A clear: Keycloak removes a key that an update sends blank, and
+     keeps the old key, because it is undeclared. So a new key that the
+     raw stored config had, and the update does not have, was cleared.
+     The plugin then removes the old key too. Without this, the old key
+     brings the value back. A new key that was never stored is not a
+     clear: the move adds it.
+   - `users-enabled` and `groups-enabled` are always written. An
+     existing component, or a new one with old keys (an import of old
+     realm JSON), that has neither the old nor the new switch gets `false`,
      its old effective value. A component with only new keys gets the
      new default, `true`. Because the value is then stored, a later save
      never has to guess.
