@@ -58,11 +58,11 @@ run. The tables below give the checks for each setting.
 | `content-type` | list | `application/scim+json` | The Content-Type of requests that have a body. Options: `application/scim+json`, `application/json`. Use `application/json` only if the server rejects `application/scim+json`. |
 | `auth-method` | list | `none` | How the plugin signs in to the SCIM server. Options: `none`, `basic`, `bearer`, `oauth-client-credentials`. Use `none` only for local development. |
 | `auth-basic-username` | string | — | The username for `basic`. Required when `auth-method` is `basic`. |
-| `auth-basic-password` | secret | — | The password for `basic`. Required when `auth-method` is `basic`. |
-| `auth-bearer-token` | secret | — | The static token for `bearer`. Required when `auth-method` is `bearer`. |
+| `auth-basic-password` | secret | — | The password for `basic`. Required when `auth-method` is `basic`. Accepts a [vault reference](#vault-references). |
+| `auth-bearer-token` | secret | — | The static token for `bearer`. Required when `auth-method` is `bearer`. Accepts a [vault reference](#vault-references). |
 | `auth-oauth-token-url` | string | — | The OAuth 2.0 token endpoint, for example `https://keycloak.example.com/realms/main/protocol/openid-connect/token`. Required when `auth-method` is `oauth-client-credentials`. It must be an absolute `http` or `https` URL with a host. |
 | `auth-oauth-client-id` | string | — | The OAuth client ID. Required when `auth-method` is `oauth-client-credentials`. |
-| `auth-oauth-client-secret` | secret | — | The OAuth client secret. Required when `auth-method` is `oauth-client-credentials`. |
+| `auth-oauth-client-secret` | secret | — | The OAuth client secret. Required when `auth-method` is `oauth-client-credentials`. Accepts a [vault reference](#vault-references). |
 | `auth-oauth-scope` | string | — | Optional. Scopes, separated by spaces. When set, the plugin sends it as the `scope` parameter of the token request. When empty, the plugin sends no `scope`. |
 
 The plugin ignores the fields of the methods that `auth-method` does not
@@ -74,6 +74,29 @@ secret, send `**********` back unchanged in an update. Keycloak then
 keeps the stored value. On create, the plugin rejects the literal value
 `**********`, because it is not a real secret. A full `kc.sh export`
 still writes all settings in clear text.
+
+#### Vault references
+
+The three secret settings accept a reference to the
+[Keycloak vault](https://www.keycloak.org/server/vault), for example
+`${vault.scim-token}`. The plugin reads the vault each time it builds
+the credential, so a changed vault secret is used from the next request.
+For `oauth-client-credentials`, the plugin reads the vault each time it
+asks for a new token. A value that is not a vault reference is used as
+it is.
+
+Keycloak stores the reference, not the secret. So a full `kc.sh export`
+writes only the reference.
+
+The save does not read the vault. When the vault has no value for the
+reference, each request fails, and Keycloak logs an error that names the
+setting and the reference. The plugin never sends the reference as a
+credential.
+
+With the file vault (`--vault=file --vault-dir=<dir>`), the secret for
+`${vault.scim-token}` in realm `myrealm` is the file
+`<dir>/myrealm_scim-token`. Write each `_` in the realm name or the key
+as `__`.
 
 #### OAuth 2.0 client credentials
 
