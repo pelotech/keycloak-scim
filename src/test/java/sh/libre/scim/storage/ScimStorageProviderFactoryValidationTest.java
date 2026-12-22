@@ -3,6 +3,7 @@ package sh.libre.scim.storage;
 import sh.libre.scim.config.ScimSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
@@ -819,13 +820,30 @@ class ScimStorageProviderFactoryValidationTest {
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
+    /** A mapped list value is moved to lower case, so another case is accepted. */
     @Test
-    void aListValue_inAnotherCase_passes() {
+    void aMappedListValue_inAnotherCase_isAccepted() {
         var model = modelWith(List.of());
-        model.getConfig().putSingle(ScimSettings.CONTENT_TYPE, "Application/JSON");
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "BASIC");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_PASSWORD, "p");
         model.getConfig().putSingle(ScimSettings.GROUPS_UPDATE_METHOD, "PUT");
 
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+        assertThat(model.getConfig().getFirst(ScimSettings.AUTH_METHOD)).isEqualTo("basic");
         assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_UPDATE_METHOD)).isEqualTo("put");
+    }
+
+    /** These values are not moved to lower case, and the runtime matches them exactly. */
+    @ParameterizedTest
+    @CsvSource({"sync-on-failure, STOP", "users-username-source, EMAIL", "content-type, Application/JSON"})
+    void anUnmappedListValue_inAnotherCase_whenChanged_isRejected(String key, String value) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(key, value);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(key)
+            .hasMessageContaining(value);
     }
 }

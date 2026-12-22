@@ -39,7 +39,11 @@ public class ScimStorageProviderFactory
         implements UserStorageProviderFactory<ScimStorageProvider>, ImportSynchronization {
     private static final Logger LOGGER = Logger.getLogger(ScimStorageProviderFactory.class);
     public final static String ID = "scim";
-    /** A session attribute. When TRUE, a save only moves old keys and runs no checks. */
+    /**
+     * A session attribute. When TRUE, a save only moves old keys and runs no
+     * checks. Set it only in a session that does nothing but the startup move:
+     * a session attribute stays for the whole session.
+     */
     public static final String KEY_MOVE_ATTRIBUTE = "scim.config.keyMove";
 
     public static String reconcilerTaskName(String componentId) {
@@ -420,11 +424,13 @@ public class ScimStorageProviderFactory
 
         for (var p : configMetadata) {
             String value = model.get(p.getName());
+            // A blank value reads as the default on new nodes. During a rolling upgrade, old nodes keep the old key.
             if (!ProviderConfigProperty.LIST_TYPE.equals(p.getType())
                     || value == null || value.isBlank() || !changed.test(p.getName())) {
                 continue;
             }
-            if (p.getOptions().stream().noneMatch(value::equalsIgnoreCase)) {
+            // Exact match: the runtime reads these values exactly. KeyMove already moved mapped values to lower case.
+            if (!p.getOptions().contains(value)) {
                 throw new ComponentValidationException(
                     p.getName() + " must be one of " + p.getOptions() + " (got '" + forMessage(value) + "')");
             }
