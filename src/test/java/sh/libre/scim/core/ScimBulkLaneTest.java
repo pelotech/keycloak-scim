@@ -41,6 +41,33 @@ class ScimBulkLaneTest {
     }
 
     @Test
+    void aFailedGroupDoesNotDropTheOtherComponents() throws Exception {
+        var gate = new CountDownLatch(1);
+        var sent = new ConcurrentLinkedQueue<String>();
+        var seenB = new CountDownLatch(1);
+        var lane = ScimBulkLane.forTest(10, 1, group -> {
+            String c = group.get(0).componentId();
+            if (c.equals("comp-gate")) {
+                try { gate.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return;
+            }
+            if (c.equals("comp-A")) {
+                throw new IllegalStateException("send failed");
+            }
+            group.forEach(o -> sent.add(o.kcUserId()));
+            seenB.countDown();
+        });
+        // Hold the only thread, so A and B land in one drain.
+        lane.submit(new BulkUserOp("r", "comp-gate", "g"));
+        lane.submit(new BulkUserOp("r", "comp-A", "a1"));
+        lane.submit(new BulkUserOp("r", "comp-B", "b1"));
+        gate.countDown();
+        assertThat(seenB.await(5, TimeUnit.SECONDS)).isTrue();
+        lane.close();
+        assertThat(sent).containsExactly("b1");
+    }
+
+    @Test
     void pendingCountsAnOpUntilItsBatchIsSent() throws Exception {
         var release = new CountDownLatch(1);
         var sent = new CountDownLatch(1);

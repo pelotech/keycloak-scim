@@ -124,11 +124,15 @@ final class ScimBulkLane implements AutoCloseable {
             try {
                 Map<String, List<BulkUserOp>> byComponent =
                     batch.stream().collect(Collectors.groupingBy(BulkUserOp::componentId));
+                // A failed group must not drop the groups of other components.
                 for (var group : byComponent.values()) {
-                    componentGroupSink.accept(group);
+                    try {
+                        componentGroupSink.accept(group);
+                    } catch (RuntimeException e) {
+                        LOGGER.errorf(e, "scim bulk lane: %d operations for component %s failed",
+                            group.size(), group.get(0).componentId());
+                    }
                 }
-            } catch (RuntimeException e) {
-                LOGGER.errorf(e, "scim bulk lane: batch failed");
             } finally {
                 pending.addAndGet(-batch.size());
             }
@@ -138,15 +142,21 @@ final class ScimBulkLane implements AutoCloseable {
     /**
      * Sends one component's group in chunks of that component's
      * users-bulk-batch-size, each chunk in its own transaction. A failed chunk
-     * does not undo the mappings of the chunks before it.
+     * does not undo the mappings of the chunks before it, and does not stop
+     * the chunks after it.
      */
     private static void sendGroup(KeycloakSessionFactory factory, List<BulkUserOp> group) {
         int[] batchSize = {0};
         withComponent(factory, group, (session, component) ->
             batchSize[0] = ScimSettings.of(component).usersBulkBatchSize());
         for (var chunk : chunks(group, batchSize[0])) {
-            withComponent(factory, chunk, (session, component) ->
-                new ScimClient(component, session).bulkCreateUsers(chunk));
+            try {
+                withComponent(factory, chunk, (session, component) ->
+                    new ScimClient(component, session).bulkCreateUsers(chunk));
+            } catch (RuntimeException e) {
+                LOGGER.errorf(e, "scim bulk lane: a chunk of %d operations for component %s failed",
+                    chunk.size(), chunk.get(0).componentId());
+            }
         }
     }
 

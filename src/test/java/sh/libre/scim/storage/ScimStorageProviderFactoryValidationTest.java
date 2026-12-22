@@ -98,7 +98,7 @@ class ScimStorageProviderFactoryValidationTest {
     // --- users-bulk-batch-size ---
 
     @ParameterizedTest
-    @ValueSource(strings = {"0", "-1", "x", "101"})
+    @ValueSource(strings = {"0", "-1", "x", "21"})
     void usersBulkBatchSize_outsideOneToDrainSize_isRejected(String value) {
         NodeSettings.install(NodeSettings.read(k -> null, k -> null));
         var model = modelWith(List.of());
@@ -110,7 +110,7 @@ class ScimStorageProviderFactoryValidationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"1", "20", "100"})
+    @ValueSource(strings = {"1", "10", "20"})
     void usersBulkBatchSize_withinDrainSize_passes(String value) {
         NodeSettings.install(NodeSettings.read(k -> null, k -> null));
         var model = modelWith(List.of());

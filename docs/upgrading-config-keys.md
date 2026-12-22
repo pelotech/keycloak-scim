@@ -232,7 +232,7 @@ option. When both are set, the option wins.
 | `scim.dispatch.blockWarnMs` | `dispatch-block-warn-seconds` (seconds, not milliseconds; the plugin rounds the old value up) | `10` |
 | `scim.http.maxConcurrent` | `http-max-concurrent` | `32` |
 | `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` | `60` |
-| none | `bulk-drain-size` | `100`, or the -D `scim.dispatch.bulkBatchSize` when it is larger |
+| none | `bulk-drain-size` | `20`, or the -D `scim.dispatch.bulkBatchSize` when it is larger |
 | `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size` | `20` |
 
 For example, `-Dscim.dispatch.threads=16` becomes one of these:

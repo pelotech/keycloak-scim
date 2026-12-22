@@ -24,8 +24,8 @@ class NodeSettingsTest {
         assertThat(s.dispatchBlockWarnSeconds()).isEqualTo(10);
         assertThat(s.httpMaxConcurrent()).isEqualTo(32);
         assertThat(s.roleRefreshDelaySeconds()).isEqualTo(60);
-        assertThat(s.bulkDrainSize()).isEqualTo(100);
-        assertThat(s.summary()).contains("dispatch-threads=8 (default)", "bulk-drain-size=100 (default)");
+        assertThat(s.bulkDrainSize()).isEqualTo(20);
+        assertThat(s.summary()).contains("dispatch-threads=8 (default)", "bulk-drain-size=20 (default)");
     }
 
     @Test
@@ -60,7 +60,7 @@ class NodeSettingsTest {
 
     @Test
     void oldBulkBatchSizeRaisesTheDrainSize() {
-        assertThat(read(Map.of(), Map.of("scim.dispatch.bulkBatchSize", "50")).bulkDrainSize()).isEqualTo(100);
+        assertThat(read(Map.of(), Map.of("scim.dispatch.bulkBatchSize", "50")).bulkDrainSize()).isEqualTo(50);
         var s = read(Map.of(), Map.of("scim.dispatch.bulkBatchSize", "150"));
         assertThat(s.bulkDrainSize()).isEqualTo(150);
         assertThat(s.summary()).contains("bulk-drain-size=150 (old -D property)");
@@ -68,7 +68,7 @@ class NodeSettingsTest {
 
     @Test
     void derivedDrainSizeStaysWithinTheQueue() {
-        assertThat(read(Map.of("dispatch-queue-capacity", "64"), Map.of()).bulkDrainSize()).isEqualTo(64);
+        assertThat(read(Map.of("dispatch-queue-capacity", "8"), Map.of()).bulkDrainSize()).isEqualTo(8);
         assertThat(read(Map.of(), Map.of("scim.dispatch.bulkBatchSize", "1000")).bulkDrainSize()).isEqualTo(256);
     }
 

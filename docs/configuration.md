@@ -1147,7 +1147,7 @@ restart, not a rebuild (`kc.sh build`).
 | `dispatch-block-warn-seconds` | `10` | How long a producer waits on a full queue before each back-pressure WARN. Many WARNs mean a slow SCIM server holds up the sync. |
 | `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
-| `bulk-drain-size` | `100` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
+| `bulk-drain-size` | `20` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
 
 Each value must be a whole number greater than zero. A bad value stops
 Keycloak at startup, with one error that names the option and the
@@ -1191,7 +1191,7 @@ wins over its -D property. See
 | `scim.dispatch.blockWarnMs` | `dispatch-block-warn-seconds` (the old value is in milliseconds; the plugin rounds it up to seconds) |
 | `scim.http.maxConcurrent` | `http-max-concurrent` |
 | `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` |
-| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. When the -D value is larger than 100, it is also the default of `bulk-drain-size`, up to `dispatch-queue-capacity`. |
+| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. When the -D value is larger than 20, it is also the default of `bulk-drain-size`, up to `dispatch-queue-capacity`. |
 
 ## JVM system properties
 

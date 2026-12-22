@@ -59,8 +59,6 @@ class ScimBulkBatchSizeIT extends IntegrationTestBase {
         assertEquals(IMPORTED, distinctBulkIds("/b/Bulk"), "component b creates every user once");
         assertTrue(sizesA.stream().allMatch(n -> n <= 5), "component a sizes: " + sizesA);
         assertTrue(sizesB.stream().allMatch(n -> n <= 10), "component b sizes: " + sizesB);
-        assertTrue(sizesA.contains(5), "component a sends full requests of 5: " + sizesA);
-        assertTrue(sizesB.contains(10), "component b sends full requests of 10: " + sizesB);
     }
 
     private List<Integer> requestSizes(String path) {

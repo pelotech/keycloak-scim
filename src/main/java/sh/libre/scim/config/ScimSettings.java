@@ -142,7 +142,7 @@ public final class ScimSettings {
     /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
     public int usersBulkBatchSize() {
         return positiveInt(USERS_BULK_BATCH_SIZE,
-            Integer.getInteger(NodeSettings.OLD_BULK_BATCH_SIZE, DEFAULT_USERS_BULK_BATCH_SIZE));
+            NodeSettings.oldBulkBatchSize(DEFAULT_USERS_BULK_BATCH_SIZE));
     }
     public boolean groupsEnabled() { return bool(GROUPS_ENABLED, false); }
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }

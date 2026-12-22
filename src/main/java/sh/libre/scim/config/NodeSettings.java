@@ -26,7 +26,8 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     public static final String BULK_DRAIN_SIZE = "bulk-drain-size";
     /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */
     public static final String OLD_BULK_BATCH_SIZE = "scim.dispatch.bulkBatchSize";
-    static final int DEFAULT_BULK_DRAIN_SIZE = 100;
+    // The same as the default users-bulk-batch-size: a burst then spreads over all lane threads.
+    static final int DEFAULT_BULK_DRAIN_SIZE = 20;
 
     private static final Logger LOGGER = Logger.getLogger(NodeSettings.class);
     private static final String OPTION_PREFIX = "spi-events-listener-scim-";
@@ -87,7 +88,7 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
         String oldBatch = property.apply(OLD_BULK_BATCH_SIZE);
         long oldBatchSize = 0;
         if (oldBatch != null) {
-            oldBatchSize = parse("-D" + OLD_BULK_BATCH_SIZE, oldBatch);
+            oldBatchSize = toInt("-D" + OLD_BULK_BATCH_SIZE, oldBatch, parse("-D" + OLD_BULK_BATCH_SIZE, oldBatch));
             LOGGER.warnf("-D%s is deprecated. Set the component setting users-bulk-batch-size and the option %s%s. "
                 + "A component without users-bulk-batch-size still uses the -D value.",
                 OLD_BULK_BATCH_SIZE, OPTION_PREFIX, BULK_DRAIN_SIZE);
@@ -110,6 +111,13 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
         }
         summary.add(BULK_DRAIN_SIZE + "=" + drain + " (" + source + ")");
         return new NodeSettings(threads, capacity, blockWarn, http, roleDelay, drain, summary.toString());
+    }
+
+    /** The old -D batch size, read with the same rules as at startup, or {@code dflt} when it is not set. */
+    public static int oldBulkBatchSize(int dflt) {
+        String value = System.getProperty(OLD_BULK_BATCH_SIZE);
+        String name = "-D" + OLD_BULK_BATCH_SIZE;
+        return value == null ? dflt : toInt(name, value, parse(name, value));
     }
 
     private static int read(UnaryOperator<String> option, UnaryOperator<String> property, StringJoiner summary,
