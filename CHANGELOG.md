@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.11.0](https://github.com/pelotech/keycloak-scim/compare/v1.10.0...v1.11.0) (2026-12-22)
+
+
+### Features
+
+* page the sync import and send bulk creates on Keycloak's HTTP client ([#102](https://github.com/pelotech/keycloak-scim/issues/102)) ([3a30a77](https://github.com/pelotech/keycloak-scim/commit/3a30a779ba6aa5634af5d9e106d4f51d9043d9e9))
+* send OAuth token requests with Keycloak's HTTP client ([#100](https://github.com/pelotech/keycloak-scim/issues/100)) ([14b4911](https://github.com/pelotech/keycloak-scim/commit/14b49115f528698df8c98ee6767425af1f45c927))
+
+
+### Refactors
+
+* add a sans-I/O SCIM wire layer and a Keycloak HTTP transport ([#99](https://github.com/pelotech/keycloak-scim/issues/99)) ([54587cd](https://github.com/pelotech/keycloak-scim/commit/54587cdaf14d00aebdd3b2fbc3cb9336e496d5b2))
+* remove the SCIM SDK client ([#103](https://github.com/pelotech/keycloak-scim/issues/103)) ([202a6a2](https://github.com/pelotech/keycloak-scim/commit/202a6a234d7dc5803d1ed729956a60d02d4576c2))
+* send single-resource SCIM requests on Keycloak's HTTP client ([#101](https://github.com/pelotech/keycloak-scim/issues/101)) ([d7aabc1](https://github.com/pelotech/keycloak-scim/commit/d7aabc18d215a1f684672e1bdcc146efee11cd64))
+
+
+### Tests
+
+* cover workflow steps without events, org member removal, and IdP role grants ([#96](https://github.com/pelotech/keycloak-scim/issues/96)) ([b124e4e](https://github.com/pelotech/keycloak-scim/commit/b124e4e237027accaee34643d0548bc5f73f4927))
+
 ## [1.10.0](https://github.com/pelotech/keycloak-scim/compare/v1.9.0...v1.10.0) (2026-12-19)
 
 
