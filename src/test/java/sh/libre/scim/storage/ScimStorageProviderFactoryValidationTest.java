@@ -769,6 +769,16 @@ class ScimStorageProviderFactoryValidationTest {
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
+    /** The save does not read the vault: a reference is stored as it is. */
+    @Test
+    void aVaultReferenceAsTheBearerToken_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "bearer");
+        model.getConfig().putSingle(ScimSettings.AUTH_BEARER_TOKEN, "${vault.not-there}");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
     /** The old secret does not move from basic to bearer, so the switch needs a token. */
     @Test
     void aSwitchFromBasicToBearer_withoutAToken_isRejected() {
