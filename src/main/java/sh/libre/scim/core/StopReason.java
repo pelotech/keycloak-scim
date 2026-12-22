@@ -9,7 +9,7 @@ enum StopReason {
     /** Ran to completion. */
     NONE,
     /**
-     * {@code sync-on-error} decided the run should stop. A page reports this
+     * {@code sync-on-failure} decided the run should stop. A page reports this
      * after a resource returns {@link RefreshOutcome#STOP}.
      */
     POLICY,
@@ -19,7 +19,7 @@ enum StopReason {
      * The endpoint throttled a full page of resources in a row. A page counts
      * the resources that return {@link RefreshOutcome#THROTTLED}.
      *
-     * <p>This stops the run even under {@code sync-on-error=continue}. It is a
+     * <p>This stops the run even under {@code sync-on-failure=continue}. It is a
      * guard against a run that achieves nothing, not an error policy. An
      * operator who asks the run to continue through failures still gets a
      * stopped run when the endpoint throttles a whole page, and the log says

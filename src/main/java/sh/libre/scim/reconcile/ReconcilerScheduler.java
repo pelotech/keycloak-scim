@@ -9,6 +9,7 @@ import org.keycloak.timer.TimerProvider;
 
 import java.time.Duration;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -33,15 +34,15 @@ public final class ReconcilerScheduler {
             KeycloakSession session,
             String realmId,
             ComponentModel component) {
-        if (!"true".equalsIgnoreCase(component.get(ScimStorageProviderFactory.RECONCILER_ENABLED))) {
+        if (!ScimSettings.of(component).ldapReconcilerEnabled()) {
             cancel(session, component);
             return;
         }
 
         long intervalSeconds = parseLong(
-            component.get(ScimStorageProviderFactory.RECONCILER_INTERVAL_SECONDS), 86400L);
+            ScimSettings.of(component).ldapReconcilerIntervalSeconds(), 86400L);
         long thresholdSeconds = parseLong(
-            component.get(ScimStorageProviderFactory.RECONCILER_STALE_THRESHOLD_SECONDS), 172800L);
+            ScimSettings.of(component).ldapReconcilerStaleThresholdSeconds(), 172800L);
         Duration threshold = Duration.ofSeconds(thresholdSeconds);
 
         String componentId = component.getId();
@@ -58,7 +59,7 @@ public final class ReconcilerScheduler {
             var latest = realm.getComponent(componentId);
             if (latest == null
                 || !ScimStorageProviderFactory.ID.equals(latest.getProviderId())
-                || !"true".equalsIgnoreCase(latest.get(ScimStorageProviderFactory.RECONCILER_ENABLED))) {
+                || !ScimSettings.of(latest).ldapReconcilerEnabled()) {
                 LOGGER.debugf("Reconciler task %s: component missing or disabled; skipping", taskName);
                 return;
             }

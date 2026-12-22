@@ -119,7 +119,7 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
     @Test
     void runtimeReconcilerConfigChangeReschedules() throws Exception {
         // Verifies the onUpdate hook reschedules the reconciler timer when
-        // the operator flips reconciler-enabled or changes the interval at
+        // the operator flips ldap-reconciler-enabled or changes the interval at
         // runtime — not just at component-create time. Without this, an
         // operator would have to delete + recreate the component (or
         // restart Keycloak) to apply config changes.
@@ -129,8 +129,8 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
         // Start with reconciler disabled.
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             // This test checks the DELETE path, not the default.
-            cfg.putSingle("delete-mode", "delete");
-            cfg.putSingle("reconciler-enabled", "false");
+            cfg.putSingle("users-removal", "delete");
+            cfg.putSingle("ldap-reconciler-enabled", "false");
         });
 
         // Lazy-import alice so a mapping exists for the reconciler to find.
@@ -141,7 +141,7 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
         try {
             r.realm().users().search("alice", 0, 10);
 
-            // With reconciler-enabled=false, we expect zero deletions even
+            // With ldap-reconciler-enabled=false, we expect zero deletions even
             // after a long wait. Confirm by sleeping then counting.
             sleepQuietly(4);
             int beforeUpdate = wireMock.countRequestsMatching(
@@ -157,9 +157,9 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
             var scimComp = components.stream()
                 .filter(c -> "scim".equals(c.getProviderId()))
                 .findFirst().orElseThrow();
-            scimComp.getConfig().putSingle("reconciler-enabled", "true");
-            scimComp.getConfig().putSingle("reconciler-interval-seconds", "2");
-            scimComp.getConfig().putSingle("reconciler-stale-threshold-seconds", "4");
+            scimComp.getConfig().putSingle("ldap-reconciler-enabled", "true");
+            scimComp.getConfig().putSingle("ldap-reconciler-interval-seconds", "2");
+            scimComp.getConfig().putSingle("ldap-reconciler-stale-threshold-seconds", "4");
             r.realm().components().component(scimComp.getId()).update(scimComp);
 
             // The onUpdate hook should reschedule. Wait for the timer to
@@ -187,10 +187,10 @@ class ScimMultiTenancyIT extends IntegrationTestBase {
         scim.setProviderId("scim");
         var cfg = new MultivaluedHashMap<String, String>();
         cfg.putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port() + pathPrefix);
-        cfg.putSingle("auth-mode", "NONE");
+        cfg.putSingle("auth-method", "none");
         cfg.putSingle("content-type", "application/scim+json");
-        cfg.putSingle("propagation-user", "true");
-        cfg.putSingle("propagation-group", "false");
+        cfg.putSingle("users-enabled", "true");
+        cfg.putSingle("groups-enabled", "false");
         cfg.putSingle("enabled", "true");
         scim.setConfig(cfg);
         try (var resp = realm.components().add(scim)) {

@@ -290,7 +290,7 @@ deletion volumes most deployments see.
    Even a single membership change re-sends the full membership list.
    Incremental PATCH (`op=ADD` or `op=REMOVE` on `members`), instead
    of a full replace, is the right shape. This exists as a config
-   setting (`group-patchOp`), but the client-side code still rebuilds
+   setting (`groups-update-method`), but the client-side code still rebuilds
    the full member list instead of patching only the change.
 4. **LDAP-group-membership-from-LDAP gap.** The scim-ldap-sync mapper
    has no `onImportGroupFromLDAP` hook. Groups federated from LDAP do

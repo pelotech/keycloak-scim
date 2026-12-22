@@ -91,10 +91,10 @@ class ScimOidcAuthIT extends IntegrationTestBase {
      */
     @Test
     void harnessLoadsAndComponentConfiguresCleanly() {
-        // SCIM provider component has CLIENT_CREDENTIALS auth-mode and correct client-id.
+        // SCIM provider component has oauth-client-credentials auth-method and correct client-id.
         var componentRep = realm.components().component(scimComponentId).toRepresentation();
-        assertThat(componentRep.getConfig().getFirst("auth-mode")).isEqualTo("CLIENT_CREDENTIALS");
-        assertThat(componentRep.getConfig().getFirst("oauth-client-id")).isEqualTo(SA_CLIENT_ID);
+        assertThat(componentRep.getConfig().getFirst("auth-method")).isEqualTo("oauth-client-credentials");
+        assertThat(componentRep.getConfig().getFirst("auth-oauth-client-id")).isEqualTo(SA_CLIENT_ID);
 
         // Service-account client exists in the realm with the right config.
         List<ClientRepresentation> clients = realm.clients().findByClientId(SA_CLIENT_ID);
@@ -419,7 +419,7 @@ class ScimOidcAuthIT extends IntegrationTestBase {
         // Set oauth-scope on the SCIM provider component.
         var componentRes = realm.components().component(scimComponentId);
         var rep = componentRes.toRepresentation();
-        rep.getConfig().putSingle("oauth-scope", "scim:write");
+        rep.getConfig().putSingle("auth-oauth-scope", "scim:write");
         componentRes.update(rep);
 
         // Stub the SCIM sink.
@@ -457,7 +457,7 @@ class ScimOidcAuthIT extends IntegrationTestBase {
     protected void useWireMockTokenEndpoint(String stubPath) {
         var componentResource = realm.components().component(scimComponentId);
         var rep = componentResource.toRepresentation();
-        rep.getConfig().putSingle("oauth-token-endpoint",
+        rep.getConfig().putSingle("auth-oauth-token-url",
             "http://host.testcontainers.internal:" + wireMock.port() + stubPath);
         componentResource.update(rep);
     }
@@ -566,13 +566,13 @@ class ScimOidcAuthIT extends IntegrationTestBase {
         var cfg = new MultivaluedHashMap<String, String>();
         cfg.putSingle("endpoint",
             "http://host.testcontainers.internal:" + wireMock.port());
-        cfg.putSingle("auth-mode", "CLIENT_CREDENTIALS");
-        cfg.putSingle("oauth-client-id", SA_CLIENT_ID);
-        cfg.putSingle("oauth-client-secret", SA_CLIENT_SECRET);
-        cfg.putSingle("oauth-token-endpoint", tokenEndpoint);
+        cfg.putSingle("auth-method", "oauth-client-credentials");
+        cfg.putSingle("auth-oauth-client-id", SA_CLIENT_ID);
+        cfg.putSingle("auth-oauth-client-secret", SA_CLIENT_SECRET);
+        cfg.putSingle("auth-oauth-token-url", tokenEndpoint);
         cfg.putSingle("content-type", "application/scim+json");
-        cfg.putSingle("propagation-user", "true");
-        cfg.putSingle("propagation-group", "false");
+        cfg.putSingle("users-enabled", "true");
+        cfg.putSingle("groups-enabled", "false");
         cfg.putSingle("enabled", "true");
         scim.setConfig(cfg);
         try (Response r = targetRealm.components().add(scim)) {

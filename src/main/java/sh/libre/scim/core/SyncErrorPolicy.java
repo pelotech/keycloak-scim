@@ -4,7 +4,7 @@ import sh.libre.scim.core.exceptions.ScimPropagationException;
 
 /**
  * Whether a per-resource failure in a batch sync skips the record or aborts the
- * run. Configured via the {@code sync-on-error} component property.
+ * run. Configured via the {@code sync-on-failure} component property.
  *
  * <p>{@code auto} is category-aware: a permanent failure (bad mapping, malformed
  * data) skips the offending record; a transient failure (endpoint down, 5xx)

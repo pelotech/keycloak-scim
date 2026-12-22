@@ -15,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * End-to-end test for {@code sync-on-error=auto} batch-sync behavior.
+ * End-to-end test for {@code sync-on-failure=auto} batch-sync behavior.
  *
  * <p>{@code ImportSynchronization} drives {@code ScimClient.refreshResources}, which PUTs each
  * mapped user. Under {@code auto}, a transient 503 aborts the whole run — skipping the remaining
@@ -64,9 +64,9 @@ class ScimSyncStopOnErrorIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-on-error", "auto");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-on-failure", "auto");
         });
         enableScimEventListener(r.realm());
 
@@ -86,9 +86,9 @@ class ScimSyncStopOnErrorIT extends IntegrationTestBase {
         wireMock.resetAll();
         stubScimUserUpdate503();
 
-        // sync-refresh=true causes refreshResources to PUT each mapped user.
+        // sync-export=true causes refreshResources to PUT each mapped user.
         // The first PUT hits 503; after resilience4j exhausts its retry budget
-        // the transient exception escapes and sync-on-error=auto aborts the run.
+        // the transient exception escapes and sync-on-failure=auto aborts the run.
         r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
 
         // Wait for at least one PUT, then for idle, before asserting
@@ -101,7 +101,7 @@ class ScimSyncStopOnErrorIT extends IntegrationTestBase {
 
         Set<String> touched = distinctPutUserNames();
         assertEquals(1, touched.size(),
-            "sync-on-error=auto must STOP the run on the first transient failure: "
+            "sync-on-failure=auto must STOP the run on the first transient failure: "
                 + "only one of the two users should have been written, but PUTs targeted "
                 + touched);
     }

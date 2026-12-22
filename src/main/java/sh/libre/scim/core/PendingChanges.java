@@ -12,6 +12,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.RealmModel;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -26,7 +27,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * user's SCIM body did not change since the last send.
  *
  * <p>Admin events still send at once, inside the request, so that
- * {@code rollback-strategy} works. They mark what they sent, and this class
+ * {@code admin-on-failure} works. They mark what they sent, and this class
  * then skips it. The LDAP mapper marks the users it handles, because it
  * already sends their memberships.
  *
@@ -69,8 +70,11 @@ public final class PendingChanges implements KeycloakTransaction {
     /** The enabled SCIM components of the realm that propagate users or groups. */
     private static List<String> componentIds(RealmModel realm) {
         return realm.getComponentsStream()
-            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()) && m.get("enabled", true))
-            .filter(m -> m.get("propagation-user", false) || m.get("propagation-group", false))
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+            .filter(m -> {
+                var s = ScimSettings.of(m);
+                return s.enabled() && (s.usersEnabled() || s.groupsEnabled());
+            })
             .map(ComponentModel::getId)
             .toList();
     }
@@ -233,7 +237,7 @@ public final class PendingChanges implements KeycloakTransaction {
             List<Membership> memberships) {
         var realm = workerSession.getContext().getRealm();
         var component = realm.getComponent(client.getComponentId());
-        if (component.get("propagation-user", false)) {
+        if (ScimSettings.of(component).usersEnabled()) {
             users.forEach((userId, mode) -> {
                 var user = workerSession.users().getUserById(realm, userId);
                 if (user == null) {
@@ -250,7 +254,7 @@ public final class PendingChanges implements KeycloakTransaction {
                 }
             });
         }
-        if (component.get("propagation-group", false)) {
+        if (ScimSettings.of(component).groupsEnabled()) {
             for (var m : memberships) {
                 try {
                     client.patchGroupMembership(GroupAdapter::new, m.groupId(), m.userId(), m.isAdd());

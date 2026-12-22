@@ -30,7 +30,7 @@ class ScimMissingMappingIT extends IntegrationTestBase {
         admin().realms().create(rep);
         var realm = admin().realm(name);
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("users-create-on-update", "true");
             configure.accept(cfg);
         });
         enableUnmanagedUserAttributes(realm);
@@ -89,8 +89,8 @@ class ScimMissingMappingIT extends IntegrationTestBase {
             .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/scim+json")
                 .withBody("{\"id\":\"recovered-id\",\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"]}")));
         var setup = unmapped(active, cfg -> {
-            cfg.putSingle("user-patchOp", Boolean.toString(usePatch));
-            cfg.put("user-extension-mappings", List.of("department = " + ENTERPRISE + ":department"));
+            cfg.putSingle("users-update-method", (usePatch ? "patch" : "put"));
+            cfg.put("users-extension-attributes", List.of("department = " + ENTERPRISE + ":department"));
         });
         var role = new RoleRepresentation();
         role.setName("scim-role");
@@ -129,13 +129,13 @@ class ScimMissingMappingIT extends IntegrationTestBase {
     }
 
     @ParameterizedTest
-    @CsvSource({"never,409,false", "always,409,true", "critical-only,409,false",
-        "never,503,false", "always,503,true", "critical-only,503,true"})
+    @CsvSource({"keep-change,409,false", "undo-change,409,true", "undo-if-temporary,409,false",
+        "keep-change,503,false", "undo-change,503,true", "undo-if-temporary,503,true"})
     void recoveryFailureUsesRollbackPolicyAndLeavesNoMapping(String policy, int status, boolean rollback) {
         wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(status)
             .withHeader("Content-Type", "application/scim+json")
             .withBody("{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"status\":\"" + status + "\"}")));
-        var setup = unmapped(true, cfg -> cfg.putSingle("rollback-strategy", policy));
+        var setup = unmapped(true, cfg -> cfg.putSingle("admin-on-failure", policy));
         enable(setup);
         assertEquals(rollback ? 400 : 204, touchStatus(setup, "Failed"));
         assertEquals(rollback ? "Before" : "Failed",
@@ -148,15 +148,15 @@ class ScimMissingMappingIT extends IntegrationTestBase {
     }
 
     @ParameterizedTest
-    @CsvSource({"never,409,false,false", "never,503,false,false", "always,409,true,false",
-        "always,503,true,false", "critical-only,409,false,false", "critical-only,503,true,false",
-        "never,409,false,true", "never,503,false,true", "always,409,true,true",
-        "always,503,true,true", "critical-only,409,false,true", "critical-only,503,true,true"})
+    @CsvSource({"keep-change,409,false,false", "keep-change,503,false,false", "undo-change,409,true,false",
+        "undo-change,503,true,false", "undo-if-temporary,409,false,false", "undo-if-temporary,503,true,false",
+        "keep-change,409,false,true", "keep-change,503,false,true", "undo-change,409,true,true",
+        "undo-change,503,true,true", "undo-if-temporary,409,false,true", "undo-if-temporary,503,true,true"})
     void mappedUpdateFailureUsesRollbackPolicy(String policy, int status, boolean rollback, boolean usePatch) {
         acceptCreate("/Users", "mapped-id");
         var setup = unmapped(true, cfg -> {
-            cfg.putSingle("rollback-strategy", policy);
-            cfg.putSingle("user-patchOp", Boolean.toString(usePatch));
+            cfg.putSingle("admin-on-failure", policy);
+            cfg.putSingle("users-update-method", (usePatch ? "patch" : "put"));
         });
         enable(setup);
         touch(setup, "Mapped");
@@ -193,7 +193,7 @@ class ScimMissingMappingIT extends IntegrationTestBase {
                 .withBody("{\"id\":\"first-id\",\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"]}")));
         wireMock.stubFor(post(urlPathEqualTo("/second/Users"))
             .willReturn(aResponse().withStatus(409)));
-        var setup = unmapped(true, cfg -> cfg.putSingle("rollback-strategy", "never"));
+        var setup = unmapped(true, cfg -> cfg.putSingle("admin-on-failure", "keep-change"));
         var second = scimComponent(setup.realm());
         second.setId(null);
         second.setName("second-destination");
@@ -219,8 +219,8 @@ class ScimMissingMappingIT extends IntegrationTestBase {
         second.setId(null);
         second.setName("default-off-destination");
         second.getConfig().putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port() + "/second");
-        if (policy == null) second.getConfig().remove("user-provision-on-update");
-        else second.getConfig().putSingle("user-provision-on-update", policy);
+        if (policy == null) second.getConfig().remove("users-create-on-update");
+        else second.getConfig().putSingle("users-create-on-update", policy);
         try (var response = setup.realm().components().add(second)) {
             assertEquals(201, response.getStatus());
         }
@@ -235,9 +235,9 @@ class ScimMissingMappingIT extends IntegrationTestBase {
     @CsvSource({"skip", "role", "provider", "propagation"})
     void exclusionsDoNotProvision(String exclusion) {
         var setup = unmapped(true, cfg -> {
-            if (exclusion.equals("role")) cfg.putSingle("propagation-role", "not-granted");
+            if (exclusion.equals("role")) cfg.putSingle("users-required-role", "not-granted");
             if (exclusion.equals("provider")) cfg.putSingle("enabled", "false");
-            if (exclusion.equals("propagation")) cfg.putSingle("propagation-user", "false");
+            if (exclusion.equals("propagation")) cfg.putSingle("users-enabled", "false");
         });
         if (exclusion.equals("skip")) {
             var rep = setup.realm().users().get(setup.userId()).toRepresentation();

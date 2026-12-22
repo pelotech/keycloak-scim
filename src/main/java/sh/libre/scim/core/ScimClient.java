@@ -39,6 +39,7 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
@@ -56,8 +57,6 @@ import sh.libre.scim.wire.WireTransport;
 
 public class ScimClient {
     private static final ScimTracingBridge TRACING = ScimTracingBridge.create();
-    private static final String GROUP_PATCH_OP_KEY = "group-patchOp";
-    private static final String USER_PATCH_OP_KEY = "user-patchOp";
 
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
@@ -115,7 +114,7 @@ public class ScimClient {
                        int socketTimeoutSeconds) {
         this.model = model;
         this.session = session;
-        this.scimApplicationBaseUrl = model.get("endpoint");
+        this.scimApplicationBaseUrl = ScimSettings.of(model).endpoint();
         this.auth = auth;
         this.timeouts = new WireTransport.Timeouts(
             connectTimeoutSeconds * 1000, socketTimeoutSeconds * 1000, requestTimeoutSeconds * 1000);
@@ -170,7 +169,7 @@ public class ScimClient {
      * the person wait about 37 seconds, or several minutes.
      *
      * <p>A server slower than 10 seconds per write now fails the call. Under
-     * {@code rollback-strategy=never} the change still saves, and the next sync
+     * {@code admin-on-failure=keep-change} the change still saves, and the next sync
      * sends it. Under {@code always} or {@code critical-only}, such a failure
      * rolls the person's change back.
      */
@@ -238,7 +237,7 @@ public class ScimClient {
 
     /**
      * Whether this component sends single-member delta PATCHes for group
-     * membership ({@code group-patchOp=true}, the default). When false,
+     * membership ({@code groups-update-method=patch}, the default). When put,
      * membership changes go through a full-group {@code replace} (PUT the whole
      * member list), which enumerates a federated group's members and re-imports
      * them — an unbounded re-import loop. The federated-import membership path
@@ -250,15 +249,15 @@ public class ScimClient {
 
     /**
      * Whether a replace of this resource type goes out as PATCH. Groups use
-     * PATCH by default ({@code group-patchOp=true}); users use PUT by default
-     * ({@code user-patchOp=false}).
+     * PATCH by default ({@code groups-update-method=patch}); users use PUT by default
+     * ({@code users-update-method=put}).
      */
     static boolean usesPatch(ComponentModel model, String type) {
         if ("Group".equals(type)) {
-            return model.get(GROUP_PATCH_OP_KEY, true);
+            return ScimSettings.of(model).groupsUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
         }
         if ("User".equals(type)) {
-            return model.get(USER_PATCH_OP_KEY, false);
+            return ScimSettings.of(model).usersUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
         }
         return false;
     }
@@ -329,7 +328,7 @@ public class ScimClient {
      * attribute); the default mode is {@code deactivate}. Package-private for tests.
      */
     static boolean shouldDeactivate(ComponentModel model, String adapterType) {
-        return "deactivate".equals(ScimStorageProviderFactory.deleteMode(model)) && "User".equals(adapterType);
+        return "deactivate".equals(ScimSettings.of(model).usersRemoval()) && "User".equals(adapterType);
     }
 
     protected String genScimUrl(String scimEndpoint, String resourcePath) {
@@ -526,7 +525,7 @@ public class ScimClient {
      * After a create stores a live mapping, drop any tombstone rows
      * (DEACTIVATED_AT set) with the same external id: the returning user's old
      * mapping under a former KC id. If those stuck around and the component
-     * were later flipped back to delete-mode=delete, the reconciler could
+     * were later flipped back to users-removal=delete, the reconciler could
      * DELETE a remote id that a live mapping still points to, so this runs on
      * every create-path save no matter the current mode. Tombstones whose
      * external id never comes back are kept.
@@ -892,7 +891,7 @@ public class ScimClient {
     private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
             Adapter<?, S> adapter, boolean allowRecovery) {
         boolean recoveryEligible = allowRecovery && "User".equals(adapter.getType())
-            && model.get("user-provision-on-update", false);
+            && ScimSettings.of(model).usersCreateOnUpdate();
         var mapping = findMappingForReplace(adapter, recoveryEligible);
         if (mapping != null) return new ProvisioningOutcome(false, mapping);
         if (!recoveryEligible) throw missingMappingForReplace(adapter);
@@ -1006,10 +1005,10 @@ public class ScimClient {
     }
 
     /**
-     * delete-mode=deactivate: set {@code active: false} on the remote user
+     * users-removal=deactivate: set {@code active: false} on the remote user
      * instead of DELETE, and keep the mapping row (flagged with DEACTIVATED_AT)
      * so a returning user reactivates under the same remote id. With
-     * user-patchOp on this is a single PATCH; otherwise GET plus a full PUT
+     * users-update-method on this is a single PATCH; otherwise GET plus a full PUT
      * with the flag flipped, skipping the PUT if the user is already inactive.
      *
      * <p>A 404 anywhere means the remote user is already gone, which is the
@@ -1094,7 +1093,7 @@ public class ScimClient {
      * via {@link #replace}. Only the {@code GROUP_MEMBERSHIP} event path uses
      * this; group attribute changes still go through {@code replace}.
      *
-     * <p>When {@code group-patchOp} is disabled (the remote doesn't support
+     * <p>When {@code groups-update-method} is put (the remote doesn't support
      * PATCH), this falls back to a full {@code replace} so behaviour is
      * unchanged for those deployments. A missing group or user mapping (e.g.
      * the user was never synced) is logged and skipped, mirroring {@link #delete}.
@@ -1115,18 +1114,18 @@ public class ScimClient {
         if (!isGroupMembershipDeltaEnabled()) {
             var group = session.groups().getGroupById(
                     session.getContext().getRealm(), groupId);
-            // group-patchOp=false propagates a membership change via a full-group
+            // groups-update-method=put propagates a membership change via a full-group
             // `replace` (PUT the whole member list). For a FEDERATED (non-local)
             // group, building that list enumerates the group's members and can
             // re-import any not-yet-imported member (re-import loop). Local groups
             // enumerate already-local members and are safe. So skip the replace
             // for a federated group — membership for federated groups requires
-            // group-patchOp=true (see docs/ldap-federation-support.md).
+            // groups-update-method=patch (see docs/ldap-federation-support.md).
             if (group == null || !StorageId.isLocalStorage(group.getId())) {
                 if (group != null) {
                     LOGGER.warnf("Skipping membership change for federated group %s: "
-                            + "group-patchOp=false cannot propagate it without a re-import "
-                            + "loop; requires group-patchOp=true", groupId);
+                            + "groups-update-method=put cannot propagate it without a re-import "
+                            + "loop; requires groups-update-method=patch", groupId);
                 }
                 return true;
             }
@@ -1146,7 +1145,7 @@ public class ScimClient {
 
         var adapter = getAdapter(factory);
         // The PATCH below is built from the stored mapping, so check the group's
-        // exclusions (scim-skip, group-filter, group-subgroup-of) here. An
+        // exclusions (scim-skip, groups-name-regex, groups-under) here. An
         // excluded group has nothing to send and nothing to retry.
         var group = session.groups().getGroupById(session.getContext().getRealm(), groupId);
         if (group != null) {
@@ -1226,12 +1225,12 @@ public class ScimClient {
      * member and re-fires {@code onImportUserFromLDAP} (an unbounded re-import
      * loop).
      *
-     * <p>When {@code group-patchOp=false}, {@link #patchGroupMembership} falls
+     * <p>When {@code groups-update-method=put}, {@link #patchGroupMembership} falls
      * back to a full {@code replace} that itself provisions the group and the
      * membership, so the explicit member-less provisioning is redundant and
      * skipped. NOTE: that {@code replace} path <em>does</em> enumerate members
      * (via {@code GroupAdapter.apply(GroupModel)}), so the re-import loop can
-     * still occur on the non-default {@code group-patchOp=false} path — a known
+     * still occur on the non-default {@code groups-update-method=put} path — a known
      * residual (see docs/roadmap.md). A missing local group is logged and skipped.
      *
      * @return {@code true} when the membership is now propagated; {@code false}
@@ -1270,7 +1269,7 @@ public class ScimClient {
             SynchronizationResult syncRes,
             Runnable progress) {
         LOGGER.info("Refresh resources");
-        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(this.model.get("sync-on-error"));
+        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(ScimSettings.of(this.model).syncOnFailure());
         try (var ignored = TRACING.startSpan("scim.sync.refresh", getAdapter(factory).getType(), scimApplicationBaseUrl)) {
             // Use a plain for-loop (not forEach) so a returned
             // RefreshOutcome.STOP can stop the whole run instead of just
@@ -1291,7 +1290,7 @@ public class ScimClient {
     /**
      * Refreshes one local resource: creates it remotely when it has no mapping,
      * replaces it when it does. Resources that are not propagated (the
-     * {@code admin} user, {@code scim-skip}, {@code propagation-role}
+     * {@code admin} user, {@code scim-skip}, {@code users-required-role}
      * exclusions, deactivated mappings) are left alone and not counted. A
      * propagation failure is counted, and returns {@link RefreshOutcome#STOP}
      * when {@code policy} says the run should stop.
@@ -1420,7 +1419,7 @@ public class ScimClient {
             LOGGER.warnf(e, "SCIM sync: resource %s failed (%s)",
                 adapter.getId(), e.getClass().getSimpleName());
             syncRes.increaseFailed();
-            // Test the policy first. Under sync-on-error=stop a throttled push
+            // Test the policy first. Under sync-on-failure=stop a throttled push
             // must also stop the run.
             if (policy.shouldStopRun(e)) {
                 LOGGER.errorf("SCIM sync aborted after %s on resource %s",
@@ -1508,9 +1507,7 @@ public class ScimClient {
             String endpoint = adapter.getSCIMEndpoint();
             Class<S> resourceClass = adapter.getResourceClass();
             var retry = registry.retry("list");
-            int pageSize = ScimStorageProviderFactory.positiveIntSetting(model,
-                ScimStorageProviderFactory.SYNC_IMPORT_PAGE_SIZE,
-                ScimStorageProviderFactory.DEFAULT_SYNC_IMPORT_PAGE_SIZE);
+            int pageSize = ScimSettings.of(model).syncImportPageSize();
             long startIndex = 1;
             while (true) {
                 long start = startIndex;
@@ -1550,7 +1547,7 @@ public class ScimClient {
     /** @return false when the error policy stops the run */
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> boolean importListed(
             AdapterFactory<M, S, A> factory, List<S> resources, SynchronizationResult syncRes, Runnable progress) {
-        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(this.model.get("sync-on-error"));
+        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(ScimSettings.of(this.model).syncOnFailure());
         // Declared before the loop so the propagation catch below always has
         // an adapter to read the failed resource's id from.
         A adapter = getAdapter(factory);
@@ -1599,8 +1596,8 @@ public class ScimClient {
                             resource.getId().orElse("?"));
                         continue;
                     }
-                    switch (this.model.get("sync-import-action")) {
-                        case "CREATE_LOCAL":
+                    switch (ScimSettings.of(this.model).syncImportMode()) {
+                        case CREATE_LOCAL:
                             LOGGER.info("Create local resource");
                             try {
                                 adapter.createEntity();
@@ -1610,7 +1607,7 @@ public class ScimClient {
                                 LOGGER.error(e);
                             }
                             break;
-                        case "DELETE_REMOTE":
+                        case DELETE_REMOTE:
                             LOGGER.info("Delete remote resource");
                             var deleted = send(ScimWire.delete(adapter.getSCIMEndpoint(), resource.getId().get()),
                                 adapter.getResourceClass());

@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * End-to-end coverage of the SCIM {@code /Bulk} user-create path: when the SCIM
- * component has {@code bulk-enabled=true}, federation-import creates must be
+ * component has {@code users-bulk-create=true}, federation-import creates must be
  * coalesced into {@code POST /Bulk} requests (one op per user) rather than
  * per-user {@code POST /Users} calls.
  *
@@ -46,7 +46,7 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
         stubScimUserUpdateOk();
 
         seedLdapUsers("bulk", USER_COUNT);
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("bulk-enabled", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-bulk-create", "true"));
 
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
 
@@ -71,7 +71,7 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
         // PRIMARY: zero per-op /Users POSTs on the create sync — the bulk path
         // fully replaced per-op creates.
         assertEquals(0, perUserPostCount(),
-            "with bulk-enabled=true, the create sync must go through /Bulk, not POST /Users");
+            "with users-bulk-create=true, the create sync must go through /Bulk, not POST /Users");
 
         // SECONDARY (mapping persistence): the first sync must have bulk-created
         // EVERY federated user. Each /Bulk op carries the kcUserId as its bulkId,

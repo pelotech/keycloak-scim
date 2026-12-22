@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * delete-mode=deactivate on the event paths: admin user deletion becomes
- * GET + PUT active:false (or a single PATCH with user-patchOp=true), never
+ * users-removal=deactivate on the event paths: admin user deletion becomes
+ * GET + PUT active:false (or a single PATCH with users-update-method=patch), never
  * DELETE; a 404 counts as already deprovisioned; a Case-B resurrection purges
  * the stale tombstone so a later mode flip cannot DELETE a live user's
  * resource. Also covers sync-import: inactive unmatched remote users are
@@ -28,9 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
 
-    /** Fresh realm with delete-mode=deactivate and the scim event listener enabled. */
+    /** Fresh realm with users-removal=deactivate and the scim event listener enabled. */
     private TestRealm deactivateRealm() {
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "deactivate"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "deactivate"));
         enableScimEventListener(r.realm());
         return r;
     }
@@ -129,9 +129,9 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         // WireMock. Wait for it before the mode changes.
         awaitScimIdle();
 
-        // Flip the component to delete-mode=delete.
+        // Flip the component to users-removal=delete.
         ComponentRepresentation scim = scimComponent(r.realm());
-        scim.getConfig().putSingle("delete-mode", "delete");
+        scim.getConfig().putSingle("users-removal", "delete");
         r.realm().components().component(scim.getId()).update(scim);
 
         // A surviving tombstone would look like an orphan to the reconciler (its
@@ -168,8 +168,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         stubScimUserDeleteOk();
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("delete-mode", "deactivate");
-            cfg.putSingle("user-patchOp", "true");
+            cfg.putSingle("users-removal", "deactivate");
+            cfg.putSingle("users-update-method", "patch");
         });
         enableScimEventListener(r.realm());
 
@@ -224,9 +224,8 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         stubScimUserDeleteOk();
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("delete-mode", "deactivate");
-            cfg.putSingle("sync-import", "true");
-            cfg.putSingle("sync-import-action", "DELETE_REMOTE");
+            cfg.putSingle("users-removal", "deactivate");
+            cfg.putSingle("sync-import-mode", "delete-remote");
         });
         String scimId = scimComponent(r.realm()).getId();
 
@@ -241,7 +240,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
 
         // Same tombstone scoping with the other import action.
         ComponentRepresentation scim = scimComponent(r.realm());
-        scim.getConfig().putSingle("sync-import-action", "CREATE_LOCAL");
+        scim.getConfig().putSingle("sync-import-mode", "create-local");
         r.realm().components().component(scim.getId()).update(scim);
         r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
         await().atMost(20, SECONDS).until(() -> wireMock.countRequestsMatching(

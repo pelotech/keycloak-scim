@@ -40,7 +40,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * {@code {"deleted": N, "groupsDeleted": D, "userDeleteMode": "delete"|"deactivate"}}.
  * {@code deleted} counts user deprovision operations issued: SCIM DELETE
  * calls, or {@code active:false} deactivations when the component is
- * configured with {@code delete-mode=deactivate}; {@code userDeleteMode} says
+ * configured with {@code users-removal=deactivate}; {@code userDeleteMode} says
  * which. {@code groupsDeleted} reports the number of federated groups with
  * zero local members deleted by the group phase.
  *

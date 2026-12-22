@@ -22,6 +22,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.utils.KeycloakModelUtils;
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 public class GroupAdapter extends Adapter<GroupModel, Group> {
@@ -52,7 +53,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     /**
      * Returns {@code true} when the group is not a descendant of the group
-     * identified by the {@code group-subgroup-of} configuration setting, meaning the
+     * identified by the {@code groups-under} configuration setting, meaning the
      * group should be excluded from SCIM propagation.
      *
      * <p>The check walks the ancestor chain upward from the group's immediate
@@ -66,15 +67,15 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      * <p>When no setting is configured (absent, {@code null}, or blank), this
      * method always returns {@code false} and all groups are propagated.
      *
-     * <p><strong>Interaction with {@code group-filter}:</strong> when both
-     * {@code group-subgroup-of} and {@code group-filter} are set, a group must
+     * <p><strong>Interaction with {@code groups-name-regex}:</strong> when both
+     * {@code groups-under} and {@code groups-name-regex} are set, a group must
      * satisfy <em>both</em> conditions to be propagated. Each check contributes
      * independently to the {@code skip} flag via a logical OR.
      *
      * <p><strong>Membership note:</strong> when a group is excluded by this
      * filter, its membership changes are also suppressed on all paths.
      * Memberships skipped while the filter is active are <em>not</em>
-     * backfilled automatically; a {@code sync-refresh} must be triggered
+     * backfilled automatically; a {@code sync-export} must be triggered
      * manually to reconcile missing memberships after the filter is changed.
      *
      * @param group the Keycloak group model being evaluated
@@ -83,7 +84,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      */
     boolean skippedBySubgroupOf(GroupModel group) {
         var model = getModel();
-        String container = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+        String container = model == null ? null : ScimSettings.of(model).groupsUnder();
         if (container == null || container.isBlank()) {
             return false;
         }
@@ -101,7 +102,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     /**
      * Returns {@code true} when this group's display name does not match the
-     * configured {@code group-filter} regular expression, meaning the group
+     * configured {@code groups-name-regex} regular expression, meaning the group
      * should be excluded from SCIM propagation.
      *
      * <p>The pattern uses <em>full-match</em> semantics ({@link java.util.regex.Matcher#matches()}),
@@ -120,7 +121,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      * suppressed on all paths — admin-REST events, LDAP federation import, and
      * sync. Memberships skipped while the filter is active are <em>not</em>
      * backfilled automatically when the filter is later removed or changed; a
-     * {@code sync-refresh} must be triggered manually to reconcile missing
+     * {@code sync-export} must be triggered manually to reconcile missing
      * memberships.
      *
      * @param group the Keycloak group model being evaluated
@@ -129,7 +130,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      */
     boolean skippedByGroupFilter(GroupModel group) {
         var model = getModel();
-        String pattern = model == null ? null : model.get(ScimStorageProviderFactory.GROUP_FILTER);
+        String pattern = model == null ? null : ScimSettings.of(model).groupsNameRegex();
         if (pattern == null || pattern.isBlank()) {
             return false;
         }
@@ -270,7 +271,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     @Override
     public PatchOpRequest toPatch() {
-        // A group UPDATE (rename / sync-refresh) carries only the group's own
+        // A group UPDATE (rename / sync-export) carries only the group's own
         // attributes — never the member list. Membership is maintained
         // independently by single-member GROUP_MEMBERSHIP delta PATCHes and the
         // federated-import diff, so re-asserting the whole member list here (a

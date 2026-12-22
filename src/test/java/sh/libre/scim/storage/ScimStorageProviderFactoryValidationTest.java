@@ -1,7 +1,9 @@
 package sh.libre.scim.storage;
 
+import sh.libre.scim.config.ScimSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
@@ -10,7 +12,9 @@ import org.keycloak.models.GroupModel;
 import org.keycloak.models.GroupProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.RoleModel;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
@@ -27,12 +31,20 @@ class ScimStorageProviderFactoryValidationTest {
     private ComponentModel modelWith(List<String> mappings) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
-        config.put("user-extension-mappings", mappings);
+        config.putSingle(ScimSettings.AUTH_METHOD, "none");
+        config.putSingle(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
+        config.put(ScimSettings.USERS_EXTENSION_ATTRIBUTES, mappings);
         model.setConfig(config);
         model.setId("comp");
         return model;
     }
+
+    /** The saved component, or null for a create. */
+    private ComponentModel stored;
+    /** Whether the save is the startup move. */
+    private boolean startupMove;
+    /** The realm roles that exist. */
+    private final List<String> roles = new ArrayList<>();
 
     private void validate(ComponentModel model, GroupModel... groups) {
         var session = mock(KeycloakSession.class);
@@ -41,7 +53,21 @@ class ScimStorageProviderFactoryValidationTest {
         when(session.groups()).thenReturn(groupProvider);
         when(groupProvider.getGroupsStream(realm)).thenAnswer(invocation -> Stream.of(groups));
         when(realm.getComponentsStream()).thenReturn(Stream.empty());
+        if (stored != null) {
+            // Keycloak gives a detached copy.
+            when(realm.getComponent(stored.getId())).thenAnswer(invocation -> copyOf(stored));
+        }
+        if (startupMove) {
+            when(session.getAttribute(ScimStorageProviderFactory.KEY_MOVE_ATTRIBUTE)).thenReturn(Boolean.TRUE);
+        }
+        roles.forEach(name -> when(realm.getRole(name)).thenReturn(mock(RoleModel.class)));
         new ScimStorageProviderFactory().validateConfiguration(session, realm, model);
+    }
+
+    private static ComponentModel copyOf(ComponentModel model) {
+        var copy = new ComponentModel(model);
+        copy.setConfig(new MultivaluedHashMap<>(model.getConfig()));
+        return copy;
     }
 
     @Test
@@ -68,59 +94,64 @@ class ScimStorageProviderFactoryValidationTest {
             .isInstanceOf(ComponentValidationException.class);
     }
 
-    // --- rollback-strategy + bulk-enabled incompatibility ---
+    // --- admin-on-failure + users-bulk-create incompatibility ---
 
-    private ComponentModel modelWithRollbackAndBulk(String rollbackStrategy, boolean bulkEnabled) {
-        var model = new ComponentModel();
-        var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
-        config.put("user-extension-mappings", List.of());
-        if (rollbackStrategy != null) {
-            config.putSingle("rollback-strategy", rollbackStrategy);
+    private ComponentModel modelWithAdminOnFailureAndBulk(String adminOnFailure, boolean bulkCreate) {
+        var model = modelWith(List.of());
+        if (adminOnFailure != null) {
+            model.getConfig().putSingle(ScimSettings.ADMIN_ON_FAILURE, adminOnFailure);
         }
-        config.putSingle("bulk-enabled", String.valueOf(bulkEnabled));
-        model.setConfig(config);
-        model.setId("comp-rollback");
+        model.getConfig().putSingle(ScimSettings.USERS_BULK_CREATE, String.valueOf(bulkCreate));
         return model;
     }
 
-    @Test
-    void rollbackAlways_withBulkEnabled_throwsComponentValidationException() {
-        assertThatThrownBy(() -> validate(modelWithRollbackAndBulk("always", true)))
+    @ParameterizedTest
+    @ValueSource(strings = {"undo-change", "undo-if-temporary"})
+    void anUndo_withBulkCreate_isRejected(String adminOnFailure) {
+        assertThatThrownBy(() -> validate(modelWithAdminOnFailureAndBulk(adminOnFailure, true)))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("rollback-strategy=always")
-            .hasMessageContaining("bulk-enabled");
+            .hasMessageContaining("admin-on-failure=" + adminOnFailure)
+            .hasMessageContaining("users-bulk-create");
     }
 
     @Test
-    void rollbackCriticalOnly_withBulkEnabled_throwsComponentValidationException() {
-        assertThatThrownBy(() -> validate(modelWithRollbackAndBulk("critical-only", true)))
-            .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("rollback-strategy=critical-only")
-            .hasMessageContaining("bulk-enabled");
-    }
-
-    @Test
-    void rollbackNever_withBulkEnabled_passes() {
-        assertThatCode(() -> validate(modelWithRollbackAndBulk("never", true)))
+    void keepChange_withBulkCreate_passes() {
+        assertThatCode(() -> validate(modelWithAdminOnFailureAndBulk("keep-change", true)))
             .doesNotThrowAnyException();
     }
 
     @Test
-    void rollbackAlways_withBulkDisabled_passes() {
-        assertThatCode(() -> validate(modelWithRollbackAndBulk("always", false)))
+    void anUndo_withoutBulkCreate_passes() {
+        assertThatCode(() -> validate(modelWithAdminOnFailureAndBulk("undo-change", false)))
             .doesNotThrowAnyException();
     }
 
-    // --- sync-page-size + sync-page-max-seconds ---
+    /** Old keys are moved first, then checked under their new names. */
+    @Test
+    void oldRollbackAndBulkKeys_areMovedThenRejected() {
+        var model = new ComponentModel();
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
+        config.putSingle("rollback-strategy", "always");
+        config.putSingle("bulk-enabled", "true");
+        model.setConfig(config);
+        model.setId("comp");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("admin-on-failure=undo-change")
+            .hasMessageContaining("users-bulk-create");
+    }
+
+    // --- sync-export-page-size + sync-export-page-max-seconds ---
 
     private ComponentModel modelWithPaging(String pageSize, String pageMaxSeconds) {
         var model = modelWith(List.of());
         if (pageSize != null) {
-            model.getConfig().putSingle("sync-page-size", pageSize);
+            model.getConfig().putSingle("sync-export-page-size", pageSize);
         }
         if (pageMaxSeconds != null) {
-            model.getConfig().putSingle("sync-page-max-seconds", pageMaxSeconds);
+            model.getConfig().putSingle("sync-export-page-max-seconds", pageMaxSeconds);
         }
         return model;
     }
@@ -141,8 +172,8 @@ class ScimStorageProviderFactoryValidationTest {
 
         validate(model);
 
-        assertThat(model.getConfig().getFirst("sync-page-size")).isEqualTo("50");
-        assertThat(model.getConfig().getFirst("sync-page-max-seconds")).isEqualTo("45");
+        assertThat(model.getConfig().getFirst("sync-export-page-size")).isEqualTo("50");
+        assertThat(model.getConfig().getFirst("sync-export-page-max-seconds")).isEqualTo("45");
     }
 
     @Test
@@ -179,7 +210,7 @@ class ScimStorageProviderFactoryValidationTest {
     void pageSize_notAPositiveWholeNumber_isRejected(String value) {
         assertThatThrownBy(() -> validate(modelWithPaging(value, null)))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("sync-page-size");
+            .hasMessageContaining("sync-export-page-size");
     }
 
     @ParameterizedTest
@@ -187,7 +218,7 @@ class ScimStorageProviderFactoryValidationTest {
     void pageMaxSeconds_notAPositiveWholeNumber_isRejected(String value) {
         assertThatThrownBy(() -> validate(modelWithPaging(null, value)))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("sync-page-max-seconds");
+            .hasMessageContaining("sync-export-page-max-seconds");
     }
 
     @Test
@@ -209,20 +240,26 @@ class ScimStorageProviderFactoryValidationTest {
 
     // --- reading a page setting, which validation cannot guarantee ---
 
+    private ComponentModel modelWithExportPageSize(String value) {
+        var model = modelWith(List.of());
+        if (value != null) {
+            model.getConfig().putSingle(ScimSettings.SYNC_EXPORT_PAGE_SIZE, value);
+        }
+        return model;
+    }
+
     @Test
     void anUnsetPageSettingReadsAsItsDefault() {
-        var model = modelWithPaging(null, null);
+        var model = modelWithExportPageSize(null);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(50);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aStoredPageSettingIsRead() {
-        var model = modelWithPaging("200", null);
+        var model = modelWithExportPageSize("200");
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(200);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(200);
     }
 
     /**
@@ -233,25 +270,29 @@ class ScimStorageProviderFactoryValidationTest {
     @ParameterizedTest
     @ValueSource(strings = {"", "  ", "0", "-1", "abc", " 5", "2.5", "1_000", "50\n", "99999999999999999999"})
     void aPageSettingTheValidatorRejectsReadsAsItsDefault(String value) {
-        var model = modelWithPaging(value, null);
+        var model = modelWithExportPageSize(value);
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(50);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void aPageSettingWithALeadingPlusIsRead() {
-        var model = modelWithPaging("+5", null);
+        var model = modelWithExportPageSize("+5");
 
-        assertThat(ScimStorageProviderFactory.positiveIntSetting(
-            model, ScimStorageProviderFactory.SYNC_PAGE_SIZE, 50)).isEqualTo(5);
+        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(5);
     }
 
-    // --- delete-mode ---
+    // --- users-removal ---
 
     private ComponentModel modelWithDeleteMode(String deleteMode) {
         var model = modelWith(List.of());
-        model.getConfig().putSingle(ScimStorageProviderFactory.DELETE_MODE, deleteMode);
+        model.getConfig().putSingle(ScimSettings.USERS_REMOVAL, deleteMode);
+        return model;
+    }
+
+    private ComponentModel modelWithUsersRemoval(String value) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_REMOVAL, value);
         return model;
     }
 
@@ -275,7 +316,7 @@ class ScimStorageProviderFactoryValidationTest {
     void deleteModeUnknownValue_isRejected(String value) {
         assertThatThrownBy(() -> validate(modelWithDeleteMode(value)))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("delete-mode");
+            .hasMessageContaining("users-removal");
     }
 
     @Test
@@ -289,31 +330,31 @@ class ScimStorageProviderFactoryValidationTest {
 
     @Test
     void anUnsetDeleteModeReadsAsDeactivate() {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWith(List.of()))).isEqualTo("deactivate");
+        assertThat(ScimSettings.of(modelWith(List.of())).usersRemoval()).isEqualTo("deactivate");
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"delete", "deactivate"})
     void aKnownDeleteModeIsRead(String value) {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWithDeleteMode(value))).isEqualTo(value);
+        assertThat(ScimSettings.of(modelWithUsersRemoval(value)).usersRemoval()).isEqualTo(value);
     }
 
     /** A realm import skips the validator. A bad value must not hard-delete users. */
     @ParameterizedTest
     @ValueSource(strings = {"", "Delete", "DELETE", " delete", "deleted"})
     void anUnknownDeleteModeReadsAsDeactivate(String value) {
-        assertThat(ScimStorageProviderFactory.deleteMode(modelWithDeleteMode(value))).isEqualTo("deactivate");
+        assertThat(ScimSettings.of(modelWithUsersRemoval(value)).usersRemoval()).isEqualTo("deactivate");
     }
 
     @Test
     void theAdminConsoleDefaultIsDeactivate() {
         var property = new ScimStorageProviderFactory().getConfigProperties().stream()
-            .filter(p -> ScimStorageProviderFactory.DELETE_MODE.equals(p.getName()))
+            .filter(p -> ScimSettings.USERS_REMOVAL.equals(p.getName()))
             .findFirst().orElseThrow();
         assertThat(property.getDefaultValue()).isEqualTo("deactivate");
     }
 
-    // --- group-filter validation ---
+    // --- groups-name-regex validation ---
 
     private GroupModel groupNamed(String name) {
         var group = mock(GroupModel.class);
@@ -324,7 +365,7 @@ class ScimStorageProviderFactoryValidationTest {
     private ComponentModel modelWithGroupFilter(String pattern) {
         var model = modelWith(List.of());
         if (pattern != null) {
-            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, pattern);
+            model.getConfig().putSingle(ScimSettings.GROUPS_NAME_REGEX, pattern);
         }
         return model;
     }
@@ -382,7 +423,7 @@ class ScimStorageProviderFactoryValidationTest {
     void groupFilterNoMatchingGroup_throwsComponentValidationException(String pattern) {
         assertThatThrownBy(() -> validate(modelWithGroupFilter(pattern), groupNamed("uk-engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER)
+            .hasMessageContaining(ScimSettings.GROUPS_NAME_REGEX)
             .hasMessageContaining("does not match any existing group in this realm");
     }
 
@@ -397,7 +438,7 @@ class ScimStorageProviderFactoryValidationTest {
     void groupFilterInvalidRegex_throwsComponentValidationException() {
         assertThatThrownBy(() -> validate(modelWithGroupFilter("[unclosed")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_FILTER);
+            .hasMessageContaining(ScimSettings.GROUPS_NAME_REGEX);
     }
 
     @Test
@@ -407,12 +448,12 @@ class ScimStorageProviderFactoryValidationTest {
             .hasMessageContaining("valid Java regular expression");
     }
 
-    // --- group-subgroup-of validation ---
+    // --- groups-under validation ---
 
     private ComponentModel modelWithSubgroupOf(String name) {
         var model = modelWith(List.of());
         if (name != null) {
-            model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_SUBGROUP_OF, name);
+            model.getConfig().putSingle(ScimSettings.GROUPS_UNDER, name);
         }
         return model;
     }
@@ -452,7 +493,7 @@ class ScimStorageProviderFactoryValidationTest {
     void subgroupOfNoExactMatch_throwsComponentValidationException(String name) {
         assertThatThrownBy(() -> validate(modelWithSubgroupOf(name), groupNamed("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining(ScimSettings.GROUPS_UNDER)
             .hasMessageContaining("does not match any existing group in this realm");
     }
 
@@ -477,7 +518,7 @@ class ScimStorageProviderFactoryValidationTest {
 
         assertThatThrownBy(() -> validate(modelWithSubgroupOf(path), parent, container))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(ScimSettings.GROUPS_UNDER);
     }
 
     @Test
@@ -490,7 +531,7 @@ class ScimStorageProviderFactoryValidationTest {
 
         assertThatThrownBy(() -> validate(modelWithSubgroupOf("/customers/customer1"), root, parent, container))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(ScimSettings.GROUPS_UNDER);
     }
 
     @Test
@@ -503,14 +544,14 @@ class ScimStorageProviderFactoryValidationTest {
     void subgroupOfEmptyRealm_throwsComponentValidationException() {
         assertThatThrownBy(() -> validate(modelWithSubgroupOf("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF)
+            .hasMessageContaining(ScimSettings.GROUPS_UNDER)
             .hasMessageContaining("Create or import a matching group first");
     }
 
     @Test
     void bothGroupFiltersMatching_passes() {
         var model = modelWithSubgroupOf("departments");
-        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        model.getConfig().putSingle(ScimSettings.GROUPS_NAME_REGEX, "engineering.*");
 
         assertThatCode(() -> validate(model, groupNamed("departments"), groupNamed("engineering")))
             .doesNotThrowAnyException();
@@ -519,19 +560,290 @@ class ScimStorageProviderFactoryValidationTest {
     @Test
     void matchingGroupFilterDoesNotBypassMissingSubgroupOf() {
         var model = modelWithSubgroupOf("departments");
-        model.getConfig().putSingle(ScimStorageProviderFactory.GROUP_FILTER, "engineering.*");
+        model.getConfig().putSingle(ScimSettings.GROUPS_NAME_REGEX, "engineering.*");
 
         assertThatThrownBy(() -> validate(model, groupNamed("engineering")))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimStorageProviderFactory.GROUP_SUBGROUP_OF);
+            .hasMessageContaining(ScimSettings.GROUPS_UNDER);
     }
 
     @Test
     void groupFilterPropertyIsRegistered() {
         var property = new ScimStorageProviderFactory().getConfigProperties().stream()
-            .filter(p -> ScimStorageProviderFactory.GROUP_FILTER.equals(p.getName()))
+            .filter(p -> ScimSettings.GROUPS_NAME_REGEX.equals(p.getName()))
             .findFirst();
         assertThat(property).isPresent();
         assertThat(property.get().getType()).isEqualTo(org.keycloak.provider.ProviderConfigProperty.STRING_TYPE);
+    }
+
+    // --- moving old keys ---
+
+    /** A config as an old release saved it: old keys only. */
+    private ComponentModel oldKeysModel() {
+        var model = new ComponentModel();
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
+        config.putSingle("auth-mode", "NONE");
+        config.putSingle("group-patchOp", "false");
+        config.putSingle("sync-page-size", "50");
+        model.setConfig(config);
+        model.setId("comp");
+        return model;
+    }
+
+    @Test
+    void oldKeysOnCreate_areMovedToNewKeys() {
+        var model = oldKeysModel();
+
+        validate(model);
+
+        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_UPDATE_METHOD)).isEqualTo("put");
+        assertThat(model.getConfig().getFirst(ScimSettings.AUTH_METHOD)).isEqualTo("none");
+        assertThat(model.getConfig().getFirst(ScimSettings.SYNC_EXPORT_PAGE_SIZE)).isEqualTo("50");
+    }
+
+    @Test
+    void startupMove_movesKeysAndSkipsTheChecks() {
+        var model = oldKeysModel();
+        model.getConfig().putSingle("group-filter", "nothing-matches");
+        stored = copyOf(model);
+        startupMove = true;
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_NAME_REGEX)).isEqualTo("nothing-matches");
+    }
+
+    @Test
+    void anOrdinarySave_stillRunsAnExistingCheckOnAnUnchangedValue() {
+        var model = oldKeysModel();
+        model.getConfig().putSingle("group-filter", "nothing-matches");
+        stored = copyOf(model);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.GROUPS_NAME_REGEX)
+            .hasMessageContaining("does not match any existing group in this realm");
+    }
+
+    /** The moved copy of the stored config makes the old role count as unchanged. */
+    @Test
+    void anUnmovedComponent_withAMissingRole_canSaveAnotherField() {
+        var old = oldKeysModel();
+        old.getConfig().putSingle("propagation-role", "gone");
+        stored = old;
+        var model = copyOf(old);
+        model.getConfig().putSingle(ScimSettings.SYNC_EXPORT_PAGE_SIZE, "100");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+        assertThat(model.getConfig().getFirst("sync-page-size")).isEqualTo("100");
+    }
+
+    // --- users-required-role ---
+
+    @Test
+    void aMissingRequiredRole_whenChanged_isRejected() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_REQUIRED_ROLE, "gone");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.USERS_REQUIRED_ROLE);
+    }
+
+    @Test
+    void aMissingRequiredRole_whenUnchanged_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_REQUIRED_ROLE, "gone");
+        stored = copyOf(model);
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void anExistingRequiredRole_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_REQUIRED_ROLE, "scim-user");
+        roles.add("scim-user");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    // --- endpoint ---
+
+    @ParameterizedTest
+    @ValueSource(strings = {"ftp://x", "", "/scim/v2", "https://", "not a url"})
+    void anEndpointThatIsNotAnHttpUrl_whenChanged_isRejected(String endpoint) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.ENDPOINT, endpoint);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.ENDPOINT);
+    }
+
+    @Test
+    void aMissingEndpoint_onCreate_isRejected() {
+        var model = modelWith(List.of());
+        model.getConfig().remove(ScimSettings.ENDPOINT);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.ENDPOINT);
+    }
+
+    @Test
+    void aBadEndpoint_whenUnchanged_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.ENDPOINT, "ftp://x");
+        stored = copyOf(model);
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    // --- auth-method fields ---
+
+    @Test
+    void basicWithoutPassword_isRejected() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "basic");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.AUTH_BASIC_PASSWORD);
+    }
+
+    @Test
+    void basicWithUsernameAndPassword_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "basic");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_PASSWORD, "p");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    /** The old secret does not move from basic to bearer, so the switch needs a token. */
+    @Test
+    void aSwitchFromBasicToBearer_withoutAToken_isRejected() {
+        var old = modelWith(List.of());
+        old.getConfig().putSingle(ScimSettings.AUTH_METHOD, "basic");
+        old.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
+        old.getConfig().putSingle(ScimSettings.AUTH_BASIC_PASSWORD, "p");
+        stored = old;
+        var model = copyOf(old);
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "bearer");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.AUTH_BEARER_TOKEN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {ScimSettings.AUTH_BASIC_PASSWORD, ScimSettings.AUTH_BEARER_TOKEN,
+        ScimSettings.AUTH_OAUTH_CLIENT_SECRET})
+    void theMaskValueAsASecret_onCreate_isRejected(String key) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(key, "**********");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(key);
+    }
+
+    @Test
+    void oauthWithoutClientId_isRejected() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "oauth-client-credentials");
+        model.getConfig().putSingle(ScimSettings.AUTH_OAUTH_TOKEN_URL, "https://idp.example.com/token");
+        model.getConfig().putSingle(ScimSettings.AUTH_OAUTH_CLIENT_SECRET, "s");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.AUTH_OAUTH_CLIENT_ID);
+    }
+
+    @Test
+    void oauthWithAnFtpTokenUrl_isRejected() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "oauth-client-credentials");
+        model.getConfig().putSingle(ScimSettings.AUTH_OAUTH_TOKEN_URL, "ftp://idp.example.com/token");
+        model.getConfig().putSingle(ScimSettings.AUTH_OAUTH_CLIENT_ID, "c");
+        model.getConfig().putSingle(ScimSettings.AUTH_OAUTH_CLIENT_SECRET, "s");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.AUTH_OAUTH_TOKEN_URL);
+    }
+
+    // --- sync-export-page-max-seconds limit ---
+
+    @Test
+    void aPageTimeLimitOf300_whenChanged_isRejected() {
+        var model = modelWithPaging(null, "300");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS);
+    }
+
+    @Test
+    void aPageTimeLimitOf300_whenUnchanged_passes() {
+        var model = modelWithPaging(null, "300");
+        stored = copyOf(model);
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    // --- list options ---
+
+    @ParameterizedTest
+    @ValueSource(strings = {ScimSettings.AUTH_METHOD, ScimSettings.USERS_USERNAME_SOURCE,
+        ScimSettings.USERS_UPDATE_METHOD, ScimSettings.GROUPS_UPDATE_METHOD, ScimSettings.ADMIN_ON_FAILURE,
+        ScimSettings.SYNC_IMPORT_MODE, ScimSettings.SYNC_ON_FAILURE, ScimSettings.CONTENT_TYPE})
+    void anUnknownListValue_whenChanged_isRejected(String key) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(key, "bogus");
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(key)
+            .hasMessageContaining("bogus");
+    }
+
+    @Test
+    void anUnknownListValue_whenUnchanged_passes() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.SYNC_ON_FAILURE, "bogus");
+        stored = copyOf(model);
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    /** A mapped list value is moved to lower case, so another case is accepted. */
+    @Test
+    void aMappedListValue_inAnotherCase_isAccepted() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "BASIC");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
+        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_PASSWORD, "p");
+        model.getConfig().putSingle(ScimSettings.GROUPS_UPDATE_METHOD, "PUT");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+        assertThat(model.getConfig().getFirst(ScimSettings.AUTH_METHOD)).isEqualTo("basic");
+        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_UPDATE_METHOD)).isEqualTo("put");
+    }
+
+    /** These values are not moved to lower case, and the runtime matches them exactly. */
+    @ParameterizedTest
+    @CsvSource({"sync-on-failure, STOP", "users-username-source, EMAIL", "content-type, Application/JSON"})
+    void anUnmappedListValue_inAnotherCase_whenChanged_isRejected(String key, String value) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(key, value);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(key)
+            .hasMessageContaining(value);
     }
 }

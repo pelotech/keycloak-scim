@@ -45,6 +45,18 @@ class UserAdapterTest {
     @Mock JpaConnectionProvider jpaConnectionProvider;
     @Mock EntityManager entityManager;
 
+    // ScimSettings reads getConfig(), so the stub must fill the config map.
+    private final MultivaluedHashMap<String, String> stubbedConfig = new MultivaluedHashMap<>();
+
+    private void config(String key, String value) {
+        if (value == null) {
+            stubbedConfig.remove(key);
+        } else {
+            stubbedConfig.putSingle(key, value);
+        }
+        when(component.getConfig()).thenReturn(stubbedConfig);
+    }
+
     private UserAdapter adapter;
 
     @BeforeEach
@@ -63,7 +75,7 @@ class UserAdapterTest {
     @Test
     void toScimUsesUsernameByDefault() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("username-source")).thenReturn(null);
+        config("username-source", null);
 
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
@@ -75,7 +87,7 @@ class UserAdapterTest {
     @Test
     void toScimUsesEmailWhenConfigured() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("username-source")).thenReturn("email");
+        config("username-source", "email");
 
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
@@ -87,7 +99,7 @@ class UserAdapterTest {
     @Test
     void toScimFallsBackToUsernameWhenEmailSourceConfiguredButEmailMissing() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("username-source")).thenReturn("email");
+        config("username-source", "email");
 
         adapter.setUsername("alice");
         // no email set
@@ -138,7 +150,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleBlankDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("propagation-role")).thenReturn("");
+        config("propagation-role", "");
 
         assertFalse(adapter.skippedByPropagationRole(mock(UserModel.class)));
     }
@@ -146,7 +158,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUnsetDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("propagation-role")).thenReturn(null);
+        config("propagation-role", null);
 
         assertFalse(adapter.skippedByPropagationRole(mock(UserModel.class)));
     }
@@ -154,7 +166,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUserHasItDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("propagation-role")).thenReturn("scim-push");
+        config("propagation-role", "scim-push");
         var role = mock(RoleModel.class);
         when(realm.getRole("scim-push")).thenReturn(role);
         var user = mock(UserModel.class);
@@ -166,7 +178,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUserLacksItSkips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("propagation-role")).thenReturn("scim-push");
+        config("propagation-role", "scim-push");
         var role = mock(RoleModel.class);
         when(realm.getRole("scim-push")).thenReturn(role);
         var user = mock(UserModel.class);
@@ -178,7 +190,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleNotFoundFailsClosedAndSkips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("propagation-role")).thenReturn("typo-role");
+        config("propagation-role", "typo-role");
         when(realm.getRole("typo-role")).thenReturn(null);
 
         assertTrue(adapter.skippedByPropagationRole(mock(UserModel.class)));
@@ -240,7 +252,7 @@ class UserAdapterTest {
     @Test
     void patchUserNameFollowsUsernameSource() throws Exception {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        when(component.get("username-source")).thenReturn("email");
+        config("username-source", "email");
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
 

@@ -7,6 +7,7 @@ import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.GroupAdapter;
 import sh.libre.scim.core.ScimClient;
 import sh.libre.scim.core.ScimDispatcher;
@@ -26,7 +27,7 @@ import java.util.concurrent.CompletionException;
  * One reconciliation pass for a single SCIM provider component: walks the
  * realm's federation-linked users, evaluates configured witnesses, and issues
  * a SCIM DELETE (or an active:false deactivation, under
- * delete-mode=deactivate) via the existing {@link ScimClient} for each user
+ * users-removal=deactivate) via the existing {@link ScimClient} for each user
  * every witness agrees is absent.
  *
  * <p>Scope note: we do not delete the local {@code UserModel}. That is
@@ -69,7 +70,7 @@ public class ReconcilerRunner {
         );
 
         boolean deactivateMode = "deactivate".equals(
-            ScimStorageProviderFactory.deleteMode(scimProvider));
+            ScimSettings.of(scimProvider).usersRemoval());
 
         // Iterate our own mappings rather than Keycloak's user list. Walking
         // Keycloak's users triggers federation enumeration, which can silently

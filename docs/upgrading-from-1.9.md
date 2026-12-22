@@ -4,7 +4,9 @@ Version 1.10 sends more Keycloak changes to the SCIM server: changes that
 happen inside Keycloak, without an admin event. It also changes what the
 *changed users sync* does. Read this page before you upgrade from 1.9.
 If you upgrade from 1.8.0 or earlier, read
-[Upgrading from 1.8](upgrading-from-1.8.md) first.
+[Upgrading from 1.8](upgrading-from-1.8.md) first. If you upgrade to a
+version 2.0 or later, also read
+[Upgrading the SCIM setting keys](upgrading-config-keys.md).
 
 ## Before you upgrade
 
@@ -13,13 +15,14 @@ If you upgrade from 1.8.0 or earlier, read
    See [The changed users sync](#the-changed-users-sync).
 2. Find out which Keycloak version you run. Some new events need Keycloak
    26.4 or 26.6. See [Events by Keycloak version](#events-by-keycloak-version).
-3. If a component uses `delete-mode=delete` or a `rollback-strategy` other
-   than `never`, read [More deletes reach the SCIM server](#more-deletes-reach-the-scim-server).
+3. If a component uses `delete-mode=delete` (now `users-removal`) or a
+   `rollback-strategy` other than `never` (now `admin-on-failure` other
+   than `keep-change`), read [More deletes reach the SCIM server](#more-deletes-reach-the-scim-server).
 
 ## After you upgrade
 
 1. Set two periodic syncs for each SCIM provider component, with
-   `sync-refresh=true`:
+   `sync-export=true` (`sync-refresh=true` in 1.11 and earlier):
    - *Full sync* once a day. It sends every user, and repairs changes that
      someone made directly on the SCIM server.
    - *Changed users sync* every 15 minutes. It sends only new users and
@@ -69,15 +72,16 @@ and for account self-deletion. In 1.10 it also sends the delete for:
   users*, on by default).
 
 The delete follows the component's
-[`delete-mode`](configuration.md#deprovisioning-mode). With
-`delete-mode=delete`, these are hard deletes on the SCIM server.
+[`delete-mode`](configuration.md#when-a-user-is-removed) (now
+`users-removal`). With `delete-mode=delete`, these are hard deletes on the
+SCIM server.
 
 The delete goes out inside the delete's transaction. With a
-[`rollback-strategy`](configuration.md#failure-handling-on-interactive-events)
-other than `never`, a failed SCIM delete can now also stop these deletes in
-Keycloak, for example a workflow step or the removal of an invalid LDAP
-user. Keycloak tries the removal of an invalid LDAP user again at the next
-read of that user.
+[`rollback-strategy`](configuration.md#failures-during-admin-changes)
+(now `admin-on-failure`) other than `never`, a failed SCIM delete can
+now also stop these deletes in Keycloak, for example a workflow step or
+the removal of an invalid LDAP user. Keycloak tries the removal of an
+invalid LDAP user again at the next read of that user.
 
 ### Events by Keycloak version
 

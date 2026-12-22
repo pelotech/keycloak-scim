@@ -26,7 +26,7 @@ import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.SynchronizationResultRepresentation;
 
 /**
- * End-to-end cover for sync-refresh, which pages through the local users by
+ * End-to-end cover for sync-export, which pages through the local users by
  * username and commits one page per transaction.
  *
  * <p>Each test gets a fresh realm. Nothing enables the SCIM event listener, so
@@ -143,8 +143,8 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     void refreshPagesThroughEveryUser() {
         stubScimUserCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
         });
         var names = List.of("page-a", "page-b", "page-c", "page-d", "page-e");
         for (String n : names) {
@@ -166,13 +166,10 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     void aPageOfExcludedUsersDoesNotEndTheRun() {
         stubScimUserCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
-            cfg.putSingle("propagation-role", "scim-eligible");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+            cfg.putSingle("users-required-role", "scim-eligible");
         });
-        var role = new RoleRepresentation();
-        role.setName("scim-eligible");
-        r.realm().roles().create(role);
         var excluded = List.of("skip-a", "skip-b", "skip-c", "skip-d");
         for (String n : excluded) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -185,7 +182,7 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
 
         assertEquals(1, postsFor("zz-eligible"), "the eligible user is created once");
         for (String n : excluded) {
-            assertEquals(0, postsFor(n), n + " is excluded by propagation-role");
+            assertEquals(0, postsFor(n), n + " is excluded by users-required-role");
         }
         assertEquals(1, result.getUpdated(), "excluded users must not be counted as updated");
         assertEquals(0, result.getFailed(), "a page of excluded users is not a failure");
@@ -196,8 +193,8 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
         });
         var uids = seedLdapUsers("rmnc", 4);
         try {
@@ -230,9 +227,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         stubScimUserUpdateOk();
         stubScimUserDeleteOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
+            cfg.putSingle("sync-export", "true");
             // This test counts DELETEs, so it uses the DELETE path, not the default.
-            cfg.putSingle("delete-mode", "delete");
+            cfg.putSingle("users-removal", "delete");
         });
         var uids = seedLdapUsers("rmc", 2);
         try {
@@ -266,7 +263,7 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     @Test
     void serviceAccountsAndDisabledUsersAreNotRefreshed() {
         stubScimUserCreateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         createServiceAccountClient(r.name(), "it-sa-client", false);
         String disabledId = createAdminUser(r.realm(), "disabled-user", "disabled-user@test.local");
         var disabled = r.realm().users().get(disabledId).toRepresentation();
@@ -285,7 +282,7 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     @Test
     void refreshDoesNotImportDirectoryUsers() throws Exception {
         stubScimUserCreateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         var uids = seedLdapUsers("noimp", 1);
         try {
             syncScim(r);
@@ -301,9 +298,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     @Test
     void aStoppedRunKeepsTheMappingsItCommitted() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
-            cfg.putSingle("sync-on-error", "auto");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+            cfg.putSingle("sync-on-failure", "auto");
         });
         for (String n : List.of("keep-a", "keep-b", "keep-c", "keep-d")) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -333,9 +330,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     void aThrottledPageEndsTheRunButOneThrottledUserDoesNot() {
         stubScimUserCreate429();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
-            cfg.putSingle("sync-on-error", "auto");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+            cfg.putSingle("sync-on-failure", "auto");
         });
         for (String n : List.of("thr-a", "thr-b", "thr-c", "thr-d")) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -358,9 +355,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         stubScimUserCreate429();
         stubScimUserCreateOkFor("carry-a");
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "3");
-            cfg.putSingle("sync-on-error", "auto");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "3");
+            cfg.putSingle("sync-on-failure", "auto");
         });
         for (String n : List.of("carry-a", "carry-b", "carry-c", "carry-d", "carry-e", "carry-f")) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -381,9 +378,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         // A page that stops on policy still commits. Only a page that cannot
         // commit loses its work, so the two outcomes must stay apart.
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
-            cfg.putSingle("sync-on-error", "auto");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+            cfg.putSingle("sync-on-failure", "auto");
         });
         for (String n : List.of("halt-a", "halt-b")) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -412,9 +409,9 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserList500();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-import", "true");
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
+            cfg.putSingle("sync-import-mode", "match-only");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
         });
         var names = List.of("cont-a", "cont-b", "cont-c");
         for (String n : names) {
@@ -434,8 +431,8 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     void aRolledBackPageReportsNothingItDiscarded() {
         stubScimUserCreateOversizedId();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "3");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "3");
         });
         for (String n : List.of("lost-a", "lost-b", "lost-c")) {
             createAdminUser(r.realm(), n, n + "@test.local");
@@ -461,15 +458,15 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
 
     @Test
     void rollbackStrategyDoesNotAffectASync() {
-        // A sync no longer runs through the dispatcher, so rollback-strategy
+        // A sync no longer runs through the dispatcher, so admin-on-failure
         // cannot mark a page transaction rollback-only. Were it still able to,
         // the first failed push would end the page and the run.
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", "2");
-            cfg.putSingle("sync-on-error", "continue");
-            cfg.putSingle("rollback-strategy", "always");
-            cfg.putSingle("bulk-enabled", "false");
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+            cfg.putSingle("sync-on-failure", "continue");
+            cfg.putSingle("admin-on-failure", "undo-change");
+            cfg.putSingle("users-bulk-create", "false");
         });
         for (String n : List.of("roll-a", "roll-b", "roll-c", "roll-d")) {
             createAdminUser(r.realm(), n, n + "@test.local");

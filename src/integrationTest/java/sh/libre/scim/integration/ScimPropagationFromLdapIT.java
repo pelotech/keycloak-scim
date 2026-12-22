@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * End-to-end propagation scenarios for users — LDAP federation paths
  * (lazy import, change sync, full sync, sink failure) and the admin-REST
- * event-listener path (create/update/delete, username-source). Plus the
+ * event-listener path (create/update/delete, users-username-source). Plus the
  * deletion-reconciler integration tests (endpoint and scheduled timer).
  *
  * <p>Group propagation lives in {@code ScimGroupPropagationIT}; resilience
@@ -65,19 +65,16 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
 
     @Test
     void propagationRoleGatesUserPropagationOnSync() {
-        // With propagation-role set, only users holding that realm role propagate.
+        // With users-required-role set, only users holding that realm role propagate.
         // Checked on the sync path: a role-holder is pushed, a non-holder is not.
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-role", "scim-push");
-            cfg.putSingle("sync-refresh", "true");
+            cfg.putSingle("users-required-role", "scim-push");
+            cfg.putSingle("sync-export", "true");
         });
         enableScimEventListener(r.realm());
 
-        var role = new org.keycloak.representations.idm.RoleRepresentation();
-        role.setName("scim-push");
-        r.realm().roles().create(role);
         var roleRep = r.realm().roles().get("scim-push").toRepresentation();
 
         String withId = createAdminUser(r.realm(), "has-role", "has-role@test.local");
@@ -98,7 +95,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
             postRequestedFor(urlPathEqualTo("/Users"))
                 .withRequestBody(matchingJsonPath("$.userName", equalTo("no-role"))).build()).getCount();
         assertEquals(0, noRolePosts,
-            "user without propagation-role must not be propagated, got " + noRolePosts + " POSTs");
+            "user without users-required-role must not be propagated, got " + noRolePosts + " POSTs");
     }
 
     @Test
@@ -227,7 +224,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserDeleteOk();
         // This test checks the DELETE path, not the default.
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "delete"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "delete"));
         enableScimEventListener(r.realm());
 
         String aliceId = r.realm().users().search("alice", 0, 10).get(0).getId();
@@ -254,7 +251,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserDeleteOk();
         // This test checks the DELETE path, not the default.
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "delete"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "delete"));
 
         // Lazy-import alice; this stamps ldap-federation-last-seen and creates
         // her SCIM mapping via onImportUserFromLDAP.
@@ -305,10 +302,10 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         stubScimUserDeleteOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             // This test checks the DELETE path, not the default.
-            cfg.putSingle("delete-mode", "delete");
-            cfg.putSingle("reconciler-enabled", "true");
-            cfg.putSingle("reconciler-interval-seconds", "2");
-            cfg.putSingle("reconciler-stale-threshold-seconds", "4");
+            cfg.putSingle("users-removal", "delete");
+            cfg.putSingle("ldap-reconciler-enabled", "true");
+            cfg.putSingle("ldap-reconciler-interval-seconds", "2");
+            cfg.putSingle("ldap-reconciler-stale-threshold-seconds", "4");
         });
 
         r.realm().users().search("alice", 0, 10);
@@ -336,8 +333,8 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         wireMock.stubFor(post(urlPathEqualTo("/Users"))
             .willReturn(aResponse().withStatus(409)));
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("user-provision-on-update", "true");
-            cfg.putSingle("sync-refresh", "true");
+            cfg.putSingle("users-create-on-update", "true");
+            cfg.putSingle("sync-export", "true");
         });
         r.realm().users().search("alice", 0, 10);
         awaitUserPostFor("alice");
@@ -408,7 +405,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
     void usernameSourceEmailEmitsEmailAsScimUserName() {
         stubScimUserCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg ->
-            cfg.putSingle("username-source", "email")
+            cfg.putSingle("users-username-source", "email")
         );
         enableScimEventListener(r.realm());
 
@@ -422,7 +419,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
             assertTrue(posts.size() >= 1, "expected a SCIM POST");
             String body = posts.get(0).getRequest().getBodyAsString();
             assertTrue(body.contains("\"userName\":\"erin@test.local\""),
-                "userName must be email with username-source=email, body was: " + body);
+                "userName must be email with users-username-source=email, body was: " + body);
         });
     }
 
@@ -433,7 +430,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserDeleteOk();
         // This test checks the DELETE path, not the default.
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "delete"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "delete"));
         enableScimEventListener(r.realm());
 
         String userId = createAdminUser(r.realm(), "frank", "frank@test.local");

@@ -146,7 +146,7 @@ class ScimRoleAndWorkflowEventsIT extends IntegrationTestBase {
 
     private TestRealm newRealm() {
         var r = newRealmWithScimAndLdapAndConfig(cfg ->
-            cfg.put("user-extension-mappings", List.of("kcDept = " + ENTERPRISE_URN + ":department")));
+            cfg.put("users-extension-attributes", List.of("kcDept = " + ENTERPRISE_URN + ":department")));
         enableScimEventListener(r.realm());
         enableUnmanagedUserAttributes(r.realm());
         return r;

@@ -35,8 +35,8 @@ class ScimResilienceIT extends IntegrationTestBase {
         String token = "secret-token-" + UUID.randomUUID();
         stubScimUserCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("auth-mode", "BEARER");
-            cfg.putSingle("auth-pass", token);
+            cfg.putSingle("auth-method", "bearer");
+            cfg.putSingle("auth-bearer-token", token);
         });
         enableScimEventListener(r.realm());
 

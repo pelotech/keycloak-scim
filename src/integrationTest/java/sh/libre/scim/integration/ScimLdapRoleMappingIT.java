@@ -80,7 +80,7 @@ class ScimLdapRoleMappingIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
 
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         addLdapRoleMapper(r.realm(), r.ldapId());
 
         // Full LDAP sync imports alice and materializes directory-role as a
@@ -96,7 +96,7 @@ class ScimLdapRoleMappingIT extends IntegrationTestBase {
         rep.setAttributes(Map.of("scim", List.of("true")));
         r.realm().roles().get("directory-role").update(rep);
 
-        // Sync the SCIM component: sync-refresh replaces every mapped user, so
+        // Sync the SCIM component: sync-export replaces every mapped user, so
         // alice's push should now carry the role.
         String scimComponentId = scimComponent(r.realm()).getId();
         r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");

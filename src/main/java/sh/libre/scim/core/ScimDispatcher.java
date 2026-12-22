@@ -23,6 +23,7 @@ import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.UserStorageUtil;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -160,11 +161,16 @@ public class ScimDispatcher implements AutoCloseable {
         this.session = session;
     }
 
+    /** The component is on, and it propagates this scope ("user" or "group"). */
+    private static boolean scopeEnabled(ComponentModel m, String scope) {
+        var s = ScimSettings.of(m);
+        return s.enabled() && (SCOPE_USER.equals(scope) ? s.usersEnabled() : s.groupsEnabled());
+    }
+
     public void run(String scope, Consumer<ScimClient> f) {
         session.getContext().getRealm().getComponentsStream()
                 .filter(m -> {
-                    return ScimStorageProviderFactory.ID.equals(m.getProviderId()) && m.get("enabled", true)
-                            && m.get("propagation-" + scope, false);
+                    return ScimStorageProviderFactory.ID.equals(m.getProviderId()) && scopeEnabled(m, scope);
                 })
                 .forEach(m -> runOne(m, f));
     }
@@ -176,12 +182,11 @@ public class ScimDispatcher implements AutoCloseable {
         try {
             f.accept(client);
         } catch (ScimPropagationException e) {
-            String strategy = m.get("rollback-strategy", "never");
-            boolean rollback = switch (strategy) {
-                case "always" -> true;
-                // Unlike sync-on-error, this still counts a 429 as critical: isTransient() has no throttle carve-out here.
-                case "critical-only" -> e.isTransient();
-                default -> false; // "never"
+            boolean rollback = switch (ScimSettings.of(m).adminOnFailure()) {
+                case UNDO_CHANGE -> true;
+                // Unlike sync-on-failure, this still counts a 429 as critical: isTransient() has no throttle carve-out here.
+                case UNDO_IF_TEMPORARY -> e.isTransient();
+                default -> false;
             };
             if (rollback) {
                 LOGGER.errorf(e, "SCIM critical-path failure on component %s (%s); marking rollback-only and vetoing commit",
@@ -257,8 +262,7 @@ public class ScimDispatcher implements AutoCloseable {
         // worker.
         List<String> componentIds = realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId())
-                && m.get("enabled", true)
-                && m.get("propagation-" + scope, false))
+                && scopeEnabled(m, scope))
             .map(ComponentModel::getId)
             .toList();
         if (componentIds.isEmpty()) return;
@@ -338,8 +342,8 @@ public class ScimDispatcher implements AutoCloseable {
     }
 
     /**
-     * Route a federation-imported user CREATE. Per propagation-user component:
-     * bulk-enabled → submit an id-only op to the bulk lane on commit; otherwise →
+     * Route a federation-imported user CREATE. Per users-enabled component:
+     * users-bulk-create → submit an id-only op to the bulk lane on commit; otherwise →
      * the existing per-op create worker. Mirrors runAsync's afterCompletion deferral
      * (rollback → skip). Does NOT reuse runAsync (which would re-include bulk
      * components and double-create). Payload is built in the worker, not eagerly
@@ -352,14 +356,14 @@ public class ScimDispatcher implements AutoCloseable {
 
         var components = realm.getComponentsStream()
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId())
-                && m.get("enabled", true) && m.get("propagation-user", false))
+                && scopeEnabled(m, SCOPE_USER))
             .toList();
         if (components.isEmpty()) return;
 
         var bulkOps = new ArrayList<BulkUserOp>();
         var perOpComponentIds = new ArrayList<String>();
         for (var component : components) {
-            if (component.get("bulk-enabled", false)) {
+            if (ScimSettings.of(component).usersBulkCreate()) {
                 bulkOps.add(new BulkUserOp(realmId, component.getId(), userId));
             } else {
                 perOpComponentIds.add(component.getId());
@@ -441,7 +445,7 @@ public class ScimDispatcher implements AutoCloseable {
 
     /**
      * Asks for one role refresh of every SCIM component in the realm that has
-     * enabled=true and propagation-user=true. The request is made after the
+     * enabled=true and users-enabled=true. The request is made after the
      * caller's transaction commits, so the refresh reads the change it serves.
      * A rollback makes no request.
      */

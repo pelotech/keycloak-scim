@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * membership changes flow from Keycloak admin REST events through
  * {@code ScimEventListenerProvider} to the SCIM sink.
  *
- * <p>All tests configure the SCIM provider with {@code propagation-group=true}
+ * <p>All tests configure the SCIM provider with {@code groups-enabled=true}
  * and enable the {@code scim} event listener on the realm. The event listener
  * fires the group adapter on GROUP_CREATE / GROUP_UPDATE / GROUP_DELETE
  * events, and on GROUP_MEMBERSHIP it always dispatches a group write, plus a
@@ -37,13 +37,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ScimGroupPropagationIT extends IntegrationTestBase {
 
     /**
-     * Group PUT path: group-patchOp=false, so a group write is a full PUT.
+     * Group PUT path: groups-update-method=put, so a group write is a full PUT.
      * See {@link #setupRealmWithGroupPatchOp} for the PATCH path, the default.
      */
     private TestRealm setupRealmWithGroupPropagation() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "false");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "put");
         });
         enableScimEventListener(r.realm());
         return r;
@@ -205,9 +205,9 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
         stubScimGroupUpdateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", Boolean.toString(patch));
-            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", (patch ? "patch" : "put"));
+            cfg.putSingle("users-create-on-update", "true");
         });
         // Create the user before enabling the listener so only the group is mapped.
         var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
@@ -242,10 +242,10 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         stubScimGroupCreateOk();
         wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(409)));
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
-            cfg.putSingle("propagation-user", Boolean.toString(!scenario.equals("user-propagation-off")));
-            cfg.putSingle("user-provision-on-update", Boolean.toString(!scenario.equals("disabled")));
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
+            cfg.putSingle("users-enabled", Boolean.toString(!scenario.equals("user-propagation-off")));
+            cfg.putSingle("users-create-on-update", Boolean.toString(!scenario.equals("disabled")));
         });
         var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
         enableScimEventListener(r.realm());
@@ -267,17 +267,17 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
     void recoveryCannotSupplyAnotherDestinationsMissingMemberId() {
         stubScimGroupCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("propagation-user", "false");
-            cfg.putSingle("group-patchOp", "true");
-            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("users-enabled", "false");
+            cfg.putSingle("groups-update-method", "patch");
+            cfg.putSingle("users-create-on-update", "true");
         });
         var second = scimComponent(r.realm());
         second.setId(null);
         second.setName("users-only");
         second.getConfig().putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port() + "/second");
-        second.getConfig().putSingle("propagation-user", "true");
-        second.getConfig().putSingle("propagation-group", "false");
+        second.getConfig().putSingle("users-enabled", "true");
+        second.getConfig().putSingle("groups-enabled", "false");
         try (var response = r.realm().components().add(second)) {
             assertEquals(201, response.getStatus());
         }
@@ -302,8 +302,8 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
 
     private TestRealm setupRealmWithGroupPatchOp() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
         enableScimEventListener(r.realm());
         return r;
@@ -322,7 +322,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         String groupId = createGroup(r.realm(), "admins");
         awaitGroupPostFor("admins");
 
-        // With group-patchOp=true, GROUP_MEMBERSHIP/CREATE dispatches a
+        // With groups-update-method=patch, GROUP_MEMBERSHIP/CREATE dispatches a
         // single-member delta PATCH (op=add) rather than a full-list PUT.
         r.realm().users().get(userId).joinGroup(groupId);
 
@@ -334,7 +334,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
 
     /**
      * A user created with groups gets one membership add per group. With
-     * group-patchOp=true a group replace carries no members, so the
+     * groups-update-method=patch a group replace carries no members, so the
      * memberships must not go out as a group replace.
      */
     @Test

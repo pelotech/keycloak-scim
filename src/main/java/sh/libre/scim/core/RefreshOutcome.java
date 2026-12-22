@@ -15,7 +15,7 @@ enum RefreshOutcome {
      */
     THROTTLED,
     /**
-     * {@code sync-on-error} decided the run should stop. A page turns this into
+     * {@code sync-on-failure} decided the run should stop. A page turns this into
      * {@link StopReason#POLICY}.
      */
     STOP

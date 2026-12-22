@@ -16,9 +16,10 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.user.SynchronizationResult;
+import sh.libre.scim.config.ScimSettings;
 
 /**
- * Pages sync-refresh through Keycloak's local user table by username, one
+ * Pages sync-export through Keycloak's local user table by username, one
  * transaction per page.
  *
  * <p>The cursor is the last username examined. Each page reads the next rows
@@ -136,7 +137,7 @@ final class RefreshPageStep implements PageStep<String> {
         this.leaseLost = Objects.requireNonNull(leaseLost, "leaseLost");
         this.progressReporter = Objects.requireNonNull(progressReporter, "progressReporter");
         this.mode = Objects.requireNonNull(mode, "mode");
-        this.policy = SyncErrorPolicy.fromConfig(model.get("sync-on-error"));
+        this.policy = SyncErrorPolicy.fromConfig(ScimSettings.of(model).syncOnFailure());
     }
 
     @Override

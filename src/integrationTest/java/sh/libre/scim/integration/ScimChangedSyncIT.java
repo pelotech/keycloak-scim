@@ -51,7 +51,7 @@ class ScimChangedSyncIT extends IntegrationTestBase {
     void aChangedSyncSendsOnlyNewAndChangedUsers() {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         String aId = createAdminUser(r.realm(), "cs-a", "cs-a@test.local");
         createAdminUser(r.realm(), "cs-b", "cs-b@test.local");
 
@@ -77,7 +77,7 @@ class ScimChangedSyncIT extends IntegrationTestBase {
     void aUserDisabledWithoutAnEventIsSentOnceAsInactive() {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         String dId = createAdminUser(r.realm(), "cs-d", "cs-d@test.local");
         String eId = createAdminUser(r.realm(), "cs-e", "cs-e@test.local");
         update(r, eId, u -> u.setEnabled(false));

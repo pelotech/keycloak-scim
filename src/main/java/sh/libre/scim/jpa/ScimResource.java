@@ -46,7 +46,7 @@ public class ScimResource {
 
         /**
          * Epoch millis when the remote resource was deactivated under
-         * delete-mode=deactivate; null means the mapping is live. Not part of
+         * users-removal=deactivate; null means the mapping is live. Not part of
          * the composite PK (see the changelog comment for why).
          */
         @Column(name = "DEACTIVATED_AT")

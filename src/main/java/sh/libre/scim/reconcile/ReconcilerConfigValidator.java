@@ -5,6 +5,7 @@ import org.keycloak.component.ComponentValidationException;
 
 import java.util.List;
 
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -15,7 +16,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * message when invariants are violated, allowing Keycloak's admin console /
  * REST to surface the error to operators without saving a footgun config.
  *
- * <p>Invariants enforced (only when {@code reconciler-enabled=true}):
+ * <p>Invariants enforced (only when {@code ldap-reconciler-enabled=true}):
  * <ul>
  *   <li>interval and threshold must both be positive,
  *   <li>threshold must be strictly greater than interval (otherwise the
@@ -38,34 +39,34 @@ public final class ReconcilerConfigValidator {
     private ReconcilerConfigValidator() {}
 
     public static void validate(ComponentModel scim, List<ComponentModel> ldapFederations) {
-        if (!"true".equalsIgnoreCase(scim.get(ScimStorageProviderFactory.RECONCILER_ENABLED))) {
+        if (!ScimSettings.of(scim).ldapReconcilerEnabled()) {
             return;
         }
 
         long interval = parseLong(
-            scim.get(ScimStorageProviderFactory.RECONCILER_INTERVAL_SECONDS), 86400L);
+            ScimSettings.of(scim).ldapReconcilerIntervalSeconds(), 86400L);
         long threshold = parseLong(
-            scim.get(ScimStorageProviderFactory.RECONCILER_STALE_THRESHOLD_SECONDS), 172800L);
+            ScimSettings.of(scim).ldapReconcilerStaleThresholdSeconds(), 172800L);
 
         if (interval <= 0) {
             throw new ComponentValidationException(
-                "reconciler-interval-seconds must be a positive integer when the reconciler is enabled (got " + interval + ")");
+                "ldap-reconciler-interval-seconds must be a positive integer when the reconciler is enabled (got " + interval + ")");
         }
         if (threshold <= 0) {
             throw new ComponentValidationException(
-                "reconciler-stale-threshold-seconds must be a positive integer when the reconciler is enabled (got " + threshold + ")");
+                "ldap-reconciler-stale-threshold-seconds must be a positive integer when the reconciler is enabled (got " + threshold + ")");
         }
         if (threshold <= interval) {
             throw new ComponentValidationException(
-                "reconciler-stale-threshold-seconds (" + threshold
-                + ") must be greater than reconciler-interval-seconds (" + interval + ")");
+                "ldap-reconciler-stale-threshold-seconds (" + threshold
+                + ") must be greater than ldap-reconciler-interval-seconds (" + interval + ")");
         }
 
         for (ComponentModel ldap : ldapFederations) {
             long fullSync = parseLong(ldap.get("fullSyncPeriod"), -1L);
             if (fullSync > 0 && fullSync >= threshold) {
                 throw new ComponentValidationException(
-                    "reconciler-stale-threshold-seconds (" + threshold
+                    "ldap-reconciler-stale-threshold-seconds (" + threshold
                     + ") must be greater than the fullSyncPeriod (" + fullSync
                     + ") of LDAP federation '" + ldap.getName()
                     + "' — otherwise the reconciler would delete users the federation hasn't had a chance to re-sync");

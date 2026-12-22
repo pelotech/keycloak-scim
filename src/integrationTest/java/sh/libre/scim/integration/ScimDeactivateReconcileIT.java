@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * delete-mode=deactivate on the reconciler paths: a threshold-stale mapped user
+ * users-removal=deactivate on the reconciler paths: a threshold-stale mapped user
  * is deactivated once (GET + PUT active:false, never DELETE), repeat passes are
- * zero-HTTP for flagged mappings, sync-refresh skips them, and a normal LDAP
+ * zero-HTTP for flagged mappings, sync-export skips them, and a normal LDAP
  * full sync of an untouched entry re-links (same entryUUID) and reactivates the
  * remote resource while clearing the flag.
  */
@@ -118,7 +118,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
         // armed so a leaked DELETE gets counted below instead of 404ing into retries
         stubScimUserDeleteOk();
 
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "deactivate"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "deactivate"));
         String scimComponentId = scimComponent(r.realm()).getId();
 
         try {
@@ -151,26 +151,26 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             assertEquals(before, totalUsersTraffic(),
                 "second reconcile pass must be zero-HTTP for flagged mappings");
 
-            // ---- Phase 2: sync-refresh does not resurrect ----
+            // ---- Phase 2: sync-export does not resurrect ----
             int alicePutsAfterP1 = userPutCountFor("ext-alice");
             int bobPutsAfterP1 = userPutCountFor("ext-bob");
 
             ComponentRepresentation scim = scimComponent(r.realm());
-            scim.getConfig().putSingle("sync-refresh", "true");
+            scim.getConfig().putSingle("sync-export", "true");
             r.realm().components().component(scim.getId()).update(scim);
 
-            // Sync the SCIM component (not the LDAP one): sync-refresh PUTs
+            // Sync the SCIM component (not the LDAP one): sync-export PUTs
             // every mapped user except flagged ones, which it skips.
             r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
             awaitScimIdle();
             assertEquals(0, activePutCount("ext-alice", true),
-                "sync-refresh must not resurrect deactivated users");
+                "sync-export must not resurrect deactivated users");
             assertEquals(0, activePutCount("ext-bob", true),
-                "sync-refresh must not resurrect deactivated users");
+                "sync-export must not resurrect deactivated users");
             assertEquals(alicePutsAfterP1, userPutCountFor("ext-alice"),
-                "sync-refresh must skip flagged mappings entirely (no PUT of any kind)");
+                "sync-export must skip flagged mappings entirely (no PUT of any kind)");
             assertEquals(bobPutsAfterP1, userPutCountFor("ext-bob"),
-                "sync-refresh must skip flagged mappings entirely (no PUT of any kind)");
+                "sync-export must skip flagged mappings entirely (no PUT of any kind)");
 
             // ---- Phase 3: Case-A re-import reactivates bob ----
             // Bob's LDAP entry was never touched, so a full sync re-links his
@@ -212,7 +212,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
     }
 
     /**
-     * Deactivate/reactivate in a bulk-enabled realm. This does not exercise the
+     * Deactivate/reactivate in a users-bulk-create realm. This does not exercise the
      * bulk-lane routing: re-imported linked users take the isCreate=false
      * replace path and never enter bulkCreateUsers, which only serves freshly
      * created local users.
@@ -226,8 +226,8 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
         stubScimUserDeleteOk();
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("delete-mode", "deactivate");
-            cfg.putSingle("bulk-enabled", "true");
+            cfg.putSingle("users-removal", "deactivate");
+            cfg.putSingle("users-bulk-create", "true");
         });
         String scimComponentId = scimComponent(r.realm()).getId();
 

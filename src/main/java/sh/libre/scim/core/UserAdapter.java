@@ -23,6 +23,7 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.RoleUtils;
+import sh.libre.scim.config.ScimSettings;
 
 public class UserAdapter extends Adapter<UserModel, User> {
 
@@ -141,29 +142,28 @@ public class UserAdapter extends Adapter<UserModel, User> {
         // the config map. Realm-cached ComponentModels share that map across
         // dispatch threads, and racing HashMap.compute throws
         // ConcurrentModificationException out of this method.
-        var extConfig = extModel == null ? null : extModel.getConfig().get("user-extension-mappings");
         this.extensionMappings = ExtensionAttributeMappings.fromConfig(
-            extConfig == null ? List.of() : extConfig);
+            extModel == null ? List.of() : ScimSettings.of(extModel).usersExtensionAttributes());
         this.extensionValues = this.extensionMappings.read(user);
     }
 
     /**
-     * Whether the propagation-role gate excludes this user. When the component's
-     * {@code propagation-role} is set, only users holding that realm role
+     * Whether the users-required-role gate excludes this user. When the component's
+     * {@code users-required-role} is set, only users holding that realm role
      * propagate; blank propagates everyone. A configured-but-missing role excludes
      * the user (fail-closed), so a typo can't silently leak ineligible users.
      */
     // package-private for tests
     boolean skippedByPropagationRole(UserModel user) {
         var model = getModel();
-        String propagationRole = model == null ? null : model.get("propagation-role");
+        String propagationRole = model == null ? null : ScimSettings.of(model).usersRequiredRole();
         if (propagationRole == null || propagationRole.isBlank()) {
             return false;
         }
         String roleName = propagationRole.trim();
         RoleModel role = realm.getRole(roleName);
         if (role == null) {
-            LOGGER.warnf("propagation-role '%s' not found in realm %s; not propagating user %s",
+            LOGGER.warnf("users-required-role '%s' not found in realm %s; not propagating user %s",
                 roleName, realmId, user.getUsername());
             return true;
         }
@@ -186,7 +186,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
         var user = new User();
         user.setExternalId(id);
         var model = getModel();
-        String usernameSource = model != null ? model.get("username-source") : null;
+        String usernameSource = model != null ? ScimSettings.of(model).usernameSource() : null;
         user.setUserName("email".equals(usernameSource) && email != null ? email : username);
         user.setId(externalId);
         user.setDisplayName(displayName);
@@ -278,7 +278,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
 
     /**
      * Builds the PATCH that replaces the same attributes {@link #toSCIM} sends
-     * in a PUT, so user-patchOp=true and false give the same remote state. An
+     * in a PUT, so users-update-method=patch and put give the same remote state. An
      * attribute with no value is left out: a REPLACE needs a value, and a
      * REMOVE of an attribute the server does not hold can fail on a strict
      * server.

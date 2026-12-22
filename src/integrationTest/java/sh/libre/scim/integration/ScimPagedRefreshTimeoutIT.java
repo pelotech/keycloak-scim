@@ -23,7 +23,7 @@ import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.representations.idm.RealmRepresentation;
 
 /**
- * A sync-refresh run longer than the transaction timeout fails at Keycloak's
+ * A sync-export run longer than the transaction timeout fails at Keycloak's
  * own commit. Each page committed on its own before that, so every user was
  * pushed and kept its mapping.
  *
@@ -105,8 +105,8 @@ class ScimPagedRefreshTimeoutIT extends IntegrationTestBase {
         shortTimeoutAdmin.realms().create(realmRep);
         RealmResource realm = shortTimeoutAdmin.realm(realmName);
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", PAGE_SIZE);
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", PAGE_SIZE);
         });
         return realm;
     }

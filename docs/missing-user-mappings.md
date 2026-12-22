@@ -1,6 +1,6 @@
 # Missing user mapping recovery
 
-**Default off, per SCIM destination.** Enable `user-provision-on-update` to
+**Default off, per SCIM destination.** Enable `users-create-on-update` to
 let an eligible user update create a remote account when its local mapping
 is missing. Check the destination for an existing account before enabling
 this option. A missing mapping alone cannot tell you whether the account exists.
@@ -20,7 +20,7 @@ ordinary operation as well as a migration:
   provisioning to SCIM, existing Keycloak users do not automatically have
   mappings. Some may also have existing downstream accounts that need
   reconciliation rather than creation.
-- **Initial provisioning fails.** Under the default `rollback-strategy=never`,
+- **Initial provisioning fails.** Under the default `admin-on-failure=keep-change`,
   the plugin does not request rollback when the SCIM create fails. A rejected request,
   exhausted retries, or an invalid response can leave the user without a
   mapping. The remote user may already exist if creation succeeded but the
@@ -48,13 +48,13 @@ before opting in.
 ## Enable recovery for a destination
 
 In the Admin Console, open *User Federation → your SCIM provider* and enable
-**Provision unmapped users on update**. The component configuration key is
-`user-provision-on-update` (boolean, default `false`). For admin REST or realm
+**Users: create a missing user on update**. The component configuration key is
+`users-create-on-update` (boolean, default `false`). For admin REST or realm
 configuration, its entry in the component's `config` object is:
 
 ```json
 {
-  "user-provision-on-update": ["true"]
+  "users-create-on-update": ["true"]
 }
 ```
 
@@ -90,13 +90,13 @@ the behavior in the column immediately to the left.
 | Mapped user update | Update the mapped ID by PUT or PATCH | Same |
 | Mapped replacement returns HTTP 404 | Attempt to recreate the remote resource | Same |
 | User propagation disabled, `scim-skip=true`, or required propagation role absent | Skip user propagation | Same |
-| User deletion | Follow the configured [deprovisioning mode](configuration.md#deprovisioning-mode) | Same |
+| User deletion | Follow the configured [deprovisioning mode](configuration.md#when-a-user-is-removed) | Same |
 
 Recovery sends the current profile, effective SCIM roles and configured
 extensions. A successful create must return a nonblank remote ID. The plugin
 saves that ID for later updates without requiring optional profile fields
 or replacing locally prepared values. User PATCH omits roles. Keep
-`user-patchOp=false` if later updates must propagate role changes.
+`users-update-method=put` if later updates must propagate role changes.
 
 ### LDAP imports and SCIM refresh
 
@@ -108,8 +108,8 @@ or replacing locally prepared values. User PATCH omits roles. Keep
 | Unmapped LDAP re-import during changed-users sync | No recovery POST | Same |
 | Lazy LDAP re-import of an unmapped user | No recovery POST | Same |
 | LDAP re-import with a mapping | Update the mapped resource | Same |
-| Manual or scheduled SCIM provider sync with `sync-refresh=true` | Provision eligible unmapped users and update mapped users | Same |
-| Scheduled *changed users sync* with `sync-refresh=true` | Provision eligible unmapped users; update mapped users only if their SCIM body changed | Same |
+| Manual or scheduled SCIM provider sync with `sync-export=true` | Provision eligible unmapped users and update mapped users | Same |
+| Scheduled *changed users sync* with `sync-export=true` | Provision eligible unmapped users; update mapped users only if their SCIM body changed | Same |
 | Background role refresh | Skip unmapped users | Same |
 
 An LDAP re-import can log a missing-mapping error. Repeating the LDAP
@@ -117,13 +117,13 @@ sync will not retry creation of that user, even if the user is disabled.
 An eligible interactive edit of the same LDAP-backed user follows the user
 update rules above.
 
-To provision existing users in bulk, enable `sync-refresh` on the **SCIM
-provider** and run its sync. For outbound-only operation leave `sync-import`
+To provision existing users in bulk, enable `sync-export` on the **SCIM
+provider** and run its sync. For outbound-only operation leave `sync-import-mode`
 off. Refresh scans eligible local users across the realm, including those
 already imported from LDAP. It skips disabled users with no mapping,
 service accounts, and mappings retained after deactivation. A disabled user
 with a mapping is sent with `active: false`. It can overwrite downstream edits.
-Review [sync settings](configuration.md#sync-behavior) and the destination's
+Review [sync settings](configuration.md#sync) and the destination's
 duplicate handling before running it.
 
 ### Group membership
@@ -140,8 +140,8 @@ events. LDAP membership changes use a [separate reconciliation path](ldap-federa
 | Add a mapped user to a role-bearing group | Update the user before writing membership | Same |
 | Add a mapped user to a plain group | Write membership only | Same |
 | Remove a mapped user from a group | Write membership first, then update the user if roles can change | Same |
-| `propagation-user=false` | No user provisioning | Same |
-| `propagation-group=false` | No membership write | Same |
+| `users-enabled=false` | No user provisioning | Same |
+| `groups-enabled=false` | No membership write | Same |
 
 On an addition that requires a user update, the new remote ID is available
 to the group PATCH or the full group PUT. If the listener cannot resolve
@@ -151,9 +151,9 @@ use missing-mapping recovery. Direct role removals are separate user events.
 A membership PATCH requires both mappings at that destination. If recovery
 fails or a mapping is missing, the plugin cannot add that member. A full
 group PUT can omit unmapped members. Verify membership separately after
-repairing a mapping. With `group-patchOp=true`, a normal group refresh
+repairing a mapping. With `groups-update-method=patch`, a normal group refresh
 updates group attributes only and does not replay missed membership changes.
-Federated membership propagation requires `group-patchOp=true`.
+Federated membership propagation requires `groups-update-method=patch`.
 
 ## Mapping integrity and lookup failures
 
@@ -180,15 +180,15 @@ failure can occur **after** the remote account was created.
 Ordinary creates with multiple mappings log a warning and skip the write
 under either setting. They do not request rollback, even under `always`.
 Only a single deactivated mapping can be reactivated. A SCIM refresh counts
-a create that pushed nothing as failed and follows `sync-on-error`.
+a create that pushed nothing as failed and follows `sync-on-failure`.
 
 ## Interactive rollback
 
-The plugin applies the destination's `rollback-strategy` to classified
+The plugin applies the destination's `admin-on-failure` to classified
 failures on synchronous events. **Same** refers to the column immediately
-to the left. The default strategy is `never`.
+to the left. The default is `keep-change`.
 
-| Result | `never` | `critical-only` | `always` |
+| Result | `keep-change` | `undo-if-temporary` | `undo-change` |
 | --- | --- | --- | --- |
 | Successful recovery | No SCIM rollback | Same | Same |
 | Missing mapping when recovery is off or disallowed | No SCIM rollback | Same | Rollback |
@@ -200,14 +200,14 @@ to the left. The default strategy is `never`.
 
 The database or transaction manager can independently require rollback.
 LDAP imports run their SCIM work after commit. Batch sync uses
-`sync-on-error`. See [interactive failure handling](configuration.md#failure-handling-on-interactive-events)
+`sync-on-failure`. See [interactive failure handling](configuration.md#failures-during-admin-changes)
 for endpoint responses and multi-destination risks.
 
 ## Upgrade impact even with recovery off
 
 - **Admin updates.** When policy requires rollback, the plugin now vetoes
   an explicit commit during transaction preparation. Admin user updates
-  that previously persisted despite `always` or `critical-only` can now
+  that previously persisted despite `undo-change` or `undo-if-temporary` can now
   return HTTP 400 and roll back.
 - **Create responses.** The shared create path rejects a successful response
   with no resource or a blank or missing ID. Check that the SCIM server

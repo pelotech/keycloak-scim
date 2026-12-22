@@ -12,6 +12,7 @@ import org.keycloak.connections.httpclient.HttpClientProvider;
 import org.keycloak.models.KeycloakSession;
 
 import com.google.common.net.HttpHeaders;
+import sh.libre.scim.config.ScimSettings;
 
 /**
  * Owns the outbound-auth concern for a {@link ScimClient}: the HTTP headers
@@ -37,28 +38,26 @@ class ScimAuthHeaders {
     // so unit tests avoid real HTTP.
     ScimAuthHeaders(ComponentModel model, OAuthClientCredentialsTokenSource tokenSource) {
         this.tokenSource = tokenSource;
+        var s = ScimSettings.of(model);
 
         if (tokenSource != null) {
             defaultHeaders.put(HttpHeaders.AUTHORIZATION, tokenSource.currentAuthorizationHeader());
         } else {
-            switch (model.get("auth-mode")) {
-                case "BEARER":
-                    defaultHeaders.put(HttpHeaders.AUTHORIZATION,
-                        BearerAuthentication(model.get("auth-pass")));
-                    break;
-                case "BASIC_AUTH":
-                    defaultHeaders.put(HttpHeaders.AUTHORIZATION,
-                        BasicAuthentication(model.get("auth-user"), model.get("auth-pass")));
-                    break;
+            switch (s.authMethod()) {
+                case BEARER -> defaultHeaders.put(HttpHeaders.AUTHORIZATION,
+                    BearerAuthentication(s.bearerToken()));
+                case BASIC -> defaultHeaders.put(HttpHeaders.AUTHORIZATION,
+                    BasicAuthentication(s.basicUsername(), s.basicPassword()));
+                default -> { }
             }
         }
 
-        defaultHeaders.put(HttpHeaders.CONTENT_TYPE, model.get("content-type"));
+        defaultHeaders.put(HttpHeaders.CONTENT_TYPE, s.contentType());
     }
 
     private static OAuthClientCredentialsTokenSource buildTokenSourceFromModel(ComponentModel model,
             KeycloakSession session) {
-        if ("CLIENT_CREDENTIALS".equals(model.get("auth-mode"))) {
+        if (ScimSettings.of(model).authMethod() == ScimSettings.AuthMethod.OAUTH_CLIENT_CREDENTIALS) {
             return new OAuthClientCredentialsTokenSource(
                 model.getId(),
                 OAuthConfig.from(model),
