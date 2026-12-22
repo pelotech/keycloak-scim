@@ -28,6 +28,7 @@ import org.keycloak.storage.user.SynchronizationResult;
 import sh.libre.scim.config.KeyMove;
 import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.config.StartupKeyMove;
 import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
 import sh.libre.scim.core.ScimSync;
@@ -592,6 +593,11 @@ public class ScimStorageProviderFactory
         // layer is ready — the safe point to touch realms/components.
         factory.register(event -> {
             if (event instanceof PostMigrationEvent) {
+                try {
+                    StartupKeyMove.run(factory);
+                } catch (RuntimeException e) {
+                    LOGGER.warn("Could not move the SCIM setting keys at startup", e);
+                }
                 scheduleReconcilersForExistingComponents(factory);
             }
         });
