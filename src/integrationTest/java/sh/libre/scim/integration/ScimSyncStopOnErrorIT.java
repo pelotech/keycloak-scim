@@ -86,7 +86,7 @@ class ScimSyncStopOnErrorIT extends IntegrationTestBase {
         wireMock.resetAll();
         stubScimUserUpdate503();
 
-        // sync-refresh=true causes refreshResources to PUT each mapped user.
+        // sync-export=true causes refreshResources to PUT each mapped user.
         // The first PUT hits 503; after resilience4j exhausts its retry budget
         // the transient exception escapes and sync-on-failure=auto aborts the run.
         r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");

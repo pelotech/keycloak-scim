@@ -14,14 +14,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * End-to-end tests for {@code rollback-strategy}.
+ * End-to-end tests for {@code admin-on-failure}.
  *
  * <p>The {@code scim} event listener dispatches synchronously pre-commit on the admin
  * user-create transaction. When the SCIM POST fails, {@code ScimDispatcher.runOne}
  * calls {@code session.getTransactionManager().setRollbackOnly()} per the strategy,
  * rolling back the create. Three prerequisites: the scim event listener is registered
  * ({@code enableScimEventListener}), users are created with {@code emailVerified=true}
- * (the listener gates propagation on this), and {@code bulk-enabled=false} (bulk creates
+ * (the listener gates propagation on this), and {@code users-bulk-create=false} (bulk creates
  * are deferred post-commit and cannot participate in rollback).
  *
  * <p>The 503 cases block for tens of seconds while resilience4j exhausts its retry budget
@@ -62,7 +62,7 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
 
     @Test
     void alwaysRollsBackOnTransientFailure() {
-        // rollback-strategy=always: any SCIM failure rolls back the admin create.
+        // admin-on-failure=undo-change: any SCIM failure rolls back the admin create.
         stubScimUserCreate503();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             cfg.putSingle("users-enabled", "true");
@@ -77,12 +77,12 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
         createUserStatus(r.realm(), "rb-always", "rb-always@test.local");
 
         assertEquals(false, userExists(r.realm(), "rb-always"),
-            "user must NOT exist after rollback-strategy=always rolls back the failed SCIM create");
+            "user must NOT exist after admin-on-failure=undo-change rolls back the failed SCIM create");
     }
 
     @Test
     void neverFailsOpenOnTransientFailure() {
-        // rollback-strategy=never: SCIM 503 is swallowed (fail-open); admin create succeeds.
+        // admin-on-failure=keep-change: SCIM 503 is swallowed (fail-open); admin create succeeds.
         stubScimUserCreate503();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             cfg.putSingle("users-enabled", "true");
@@ -99,9 +99,9 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
         // server that answers 503 costs about 1.3 seconds of retries, not 37.
         assertTrue(seconds < 10, "the admin request waited " + seconds + " s for a failing SCIM server");
         assertTrue(status >= 200 && status < 300,
-            "admin create should succeed (2xx) under rollback-strategy=never, got " + status);
+            "admin create should succeed (2xx) under admin-on-failure=keep-change, got " + status);
         assertEquals(true, userExists(r.realm(), "rb-never"),
-            "user MUST exist under rollback-strategy=never: the SCIM failure is swallowed (fail-open)");
+            "user MUST exist under admin-on-failure=keep-change: the SCIM failure is swallowed (fail-open)");
     }
 
     @Test

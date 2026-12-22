@@ -19,8 +19,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * delete-mode=deactivate on the event paths: admin user deletion becomes
- * GET + PUT active:false (or a single PATCH with user-patchOp=true), never
+ * users-removal=deactivate on the event paths: admin user deletion becomes
+ * GET + PUT active:false (or a single PATCH with users-update-method=patch), never
  * DELETE; a 404 counts as already deprovisioned; a Case-B resurrection purges
  * the stale tombstone so a later mode flip cannot DELETE a live user's
  * resource. Also covers sync-import: inactive unmatched remote users are
@@ -28,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
 
-    /** Fresh realm with delete-mode=deactivate and the scim event listener enabled. */
+    /** Fresh realm with users-removal=deactivate and the scim event listener enabled. */
     private TestRealm deactivateRealm() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "deactivate"));
         enableScimEventListener(r.realm());
@@ -129,7 +129,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         // WireMock. Wait for it before the mode changes.
         awaitScimIdle();
 
-        // Flip the component to delete-mode=delete.
+        // Flip the component to users-removal=delete.
         ComponentRepresentation scim = scimComponent(r.realm());
         scim.getConfig().putSingle("users-removal", "delete");
         r.realm().components().component(scim.getId()).update(scim);

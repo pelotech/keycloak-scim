@@ -23,7 +23,7 @@ import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.representations.idm.RealmRepresentation;
 
 /**
- * A sync-refresh run longer than the transaction timeout fails at Keycloak's
+ * A sync-export run longer than the transaction timeout fails at Keycloak's
  * own commit. Each page committed on its own before that, so every user was
  * pushed and kept its mapping.
  *

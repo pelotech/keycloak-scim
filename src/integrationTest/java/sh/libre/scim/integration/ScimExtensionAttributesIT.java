@@ -132,7 +132,7 @@ class ScimExtensionAttributesIT extends IntegrationTestBase {
 
     @Test
     void patchUsersCarriesMappedExtensionReplaceOp() throws Exception {
-        // With user-patchOp=true the replace path (admin update) goes out as a
+        // With users-update-method=patch the replace path (admin update) goes out as a
         // SCIM PATCH instead of PUT, so we can assert the extension REPLACE op
         // lands on a fully-qualified extension path.
         stubScimUserCreateOk();

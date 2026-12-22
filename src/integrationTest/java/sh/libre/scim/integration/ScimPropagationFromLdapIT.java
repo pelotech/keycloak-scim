@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * End-to-end propagation scenarios for users — LDAP federation paths
  * (lazy import, change sync, full sync, sink failure) and the admin-REST
- * event-listener path (create/update/delete, username-source). Plus the
+ * event-listener path (create/update/delete, users-username-source). Plus the
  * deletion-reconciler integration tests (endpoint and scheduled timer).
  *
  * <p>Group propagation lives in {@code ScimGroupPropagationIT}; resilience
@@ -419,7 +419,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
             assertTrue(posts.size() >= 1, "expected a SCIM POST");
             String body = posts.get(0).getRequest().getBodyAsString();
             assertTrue(body.contains("\"userName\":\"erin@test.local\""),
-                "userName must be email with username-source=email, body was: " + body);
+                "userName must be email with users-username-source=email, body was: " + body);
         });
     }
 

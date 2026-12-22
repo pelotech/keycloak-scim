@@ -91,7 +91,7 @@ class ScimOidcAuthIT extends IntegrationTestBase {
      */
     @Test
     void harnessLoadsAndComponentConfiguresCleanly() {
-        // SCIM provider component has CLIENT_CREDENTIALS auth-mode and correct client-id.
+        // SCIM provider component has oauth-client-credentials auth-method and correct client-id.
         var componentRep = realm.components().component(scimComponentId).toRepresentation();
         assertThat(componentRep.getConfig().getFirst("auth-method")).isEqualTo("oauth-client-credentials");
         assertThat(componentRep.getConfig().getFirst("auth-oauth-client-id")).isEqualTo(SA_CLIENT_ID);

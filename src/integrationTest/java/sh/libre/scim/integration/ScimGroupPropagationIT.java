@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * membership changes flow from Keycloak admin REST events through
  * {@code ScimEventListenerProvider} to the SCIM sink.
  *
- * <p>All tests configure the SCIM provider with {@code propagation-group=true}
+ * <p>All tests configure the SCIM provider with {@code groups-enabled=true}
  * and enable the {@code scim} event listener on the realm. The event listener
  * fires the group adapter on GROUP_CREATE / GROUP_UPDATE / GROUP_DELETE
  * events, and on GROUP_MEMBERSHIP it always dispatches a group write, plus a
@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ScimGroupPropagationIT extends IntegrationTestBase {
 
     /**
-     * Group PUT path: group-patchOp=false, so a group write is a full PUT.
+     * Group PUT path: groups-update-method=put, so a group write is a full PUT.
      * See {@link #setupRealmWithGroupPatchOp} for the PATCH path, the default.
      */
     private TestRealm setupRealmWithGroupPropagation() {
@@ -322,7 +322,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         String groupId = createGroup(r.realm(), "admins");
         awaitGroupPostFor("admins");
 
-        // With group-patchOp=true, GROUP_MEMBERSHIP/CREATE dispatches a
+        // With groups-update-method=patch, GROUP_MEMBERSHIP/CREATE dispatches a
         // single-member delta PATCH (op=add) rather than a full-list PUT.
         r.realm().users().get(userId).joinGroup(groupId);
 
@@ -334,7 +334,7 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
 
     /**
      * A user created with groups gets one membership add per group. With
-     * group-patchOp=true a group replace carries no members, so the
+     * groups-update-method=patch a group replace carries no members, so the
      * memberships must not go out as a group replace.
      */
     @Test

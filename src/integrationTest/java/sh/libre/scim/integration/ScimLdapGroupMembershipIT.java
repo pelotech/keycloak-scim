@@ -13,10 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * user is imported (here via a full federation sync), our
  * {@code ScimLdapStorageMapper.onImportUserFromLDAP} iterates the imported
  * user's Keycloak groups (materialized by the attached group-ldap-mapper)
- * and, with {@code propagation-group=true}, calls
+ * and, with {@code groups-enabled=true}, calls
  * {@code ScimClient.ensureGroupMembership} for each. That ensures the SCIM
  * group exists (POST /Groups on first sight) and adds the member via a
- * single-member delta PATCH (op=add) when {@code group-patchOp=true}.
+ * single-member delta PATCH (op=add) when {@code groups-update-method=patch}.
  *
  * <p>The LDIF seed places {@code alice} and {@code bob} in {@code cn=engineers}
  * (a {@code groupOfNames}), so one full sync imports both into the same group.

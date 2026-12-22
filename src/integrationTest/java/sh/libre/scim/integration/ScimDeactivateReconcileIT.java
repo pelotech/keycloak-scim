@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * delete-mode=deactivate on the reconciler paths: a threshold-stale mapped user
+ * users-removal=deactivate on the reconciler paths: a threshold-stale mapped user
  * is deactivated once (GET + PUT active:false, never DELETE), repeat passes are
- * zero-HTTP for flagged mappings, sync-refresh skips them, and a normal LDAP
+ * zero-HTTP for flagged mappings, sync-export skips them, and a normal LDAP
  * full sync of an untouched entry re-links (same entryUUID) and reactivates the
  * remote resource while clearing the flag.
  */
@@ -151,7 +151,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             assertEquals(before, totalUsersTraffic(),
                 "second reconcile pass must be zero-HTTP for flagged mappings");
 
-            // ---- Phase 2: sync-refresh does not resurrect ----
+            // ---- Phase 2: sync-export does not resurrect ----
             int alicePutsAfterP1 = userPutCountFor("ext-alice");
             int bobPutsAfterP1 = userPutCountFor("ext-bob");
 
@@ -159,7 +159,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             scim.getConfig().putSingle("sync-export", "true");
             r.realm().components().component(scim.getId()).update(scim);
 
-            // Sync the SCIM component (not the LDAP one): sync-refresh PUTs
+            // Sync the SCIM component (not the LDAP one): sync-export PUTs
             // every mapped user except flagged ones, which it skips.
             r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
             awaitScimIdle();
@@ -212,7 +212,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
     }
 
     /**
-     * Deactivate/reactivate in a bulk-enabled realm. This does not exercise the
+     * Deactivate/reactivate in a users-bulk-create realm. This does not exercise the
      * bulk-lane routing: re-imported linked users take the isCreate=false
      * replace path and never enter bulkCreateUsers, which only serves freshly
      * created local users.

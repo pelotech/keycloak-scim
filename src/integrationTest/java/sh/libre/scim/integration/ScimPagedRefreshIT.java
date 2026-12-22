@@ -26,7 +26,7 @@ import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.SynchronizationResultRepresentation;
 
 /**
- * End-to-end cover for sync-refresh, which pages through the local users by
+ * End-to-end cover for sync-export, which pages through the local users by
  * username and commits one page per transaction.
  *
  * <p>Each test gets a fresh realm. Nothing enables the SCIM event listener, so
@@ -458,7 +458,7 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
 
     @Test
     void rollbackStrategyDoesNotAffectASync() {
-        // A sync no longer runs through the dispatcher, so rollback-strategy
+        // A sync no longer runs through the dispatcher, so admin-on-failure
         // cannot mark a page transaction rollback-only. Were it still able to,
         // the first failed push would end the page and the run.
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
