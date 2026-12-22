@@ -80,7 +80,7 @@ class ScimLdapRoleMappingIT extends IntegrationTestBase {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
 
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         addLdapRoleMapper(r.realm(), r.ldapId());
 
         // Full LDAP sync imports alice and materializes directory-role as a

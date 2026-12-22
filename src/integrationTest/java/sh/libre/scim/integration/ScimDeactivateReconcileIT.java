@@ -118,7 +118,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
         // armed so a leaked DELETE gets counted below instead of 404ing into retries
         stubScimUserDeleteOk();
 
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("delete-mode", "deactivate"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-removal", "deactivate"));
         String scimComponentId = scimComponent(r.realm()).getId();
 
         try {
@@ -156,7 +156,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             int bobPutsAfterP1 = userPutCountFor("ext-bob");
 
             ComponentRepresentation scim = scimComponent(r.realm());
-            scim.getConfig().putSingle("sync-refresh", "true");
+            scim.getConfig().putSingle("sync-export", "true");
             r.realm().components().component(scim.getId()).update(scim);
 
             // Sync the SCIM component (not the LDAP one): sync-refresh PUTs
@@ -164,13 +164,13 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             r.realm().userStorage().syncUsers(scimComponentId, "triggerFullSync");
             awaitScimIdle();
             assertEquals(0, activePutCount("ext-alice", true),
-                "sync-refresh must not resurrect deactivated users");
+                "sync-export must not resurrect deactivated users");
             assertEquals(0, activePutCount("ext-bob", true),
-                "sync-refresh must not resurrect deactivated users");
+                "sync-export must not resurrect deactivated users");
             assertEquals(alicePutsAfterP1, userPutCountFor("ext-alice"),
-                "sync-refresh must skip flagged mappings entirely (no PUT of any kind)");
+                "sync-export must skip flagged mappings entirely (no PUT of any kind)");
             assertEquals(bobPutsAfterP1, userPutCountFor("ext-bob"),
-                "sync-refresh must skip flagged mappings entirely (no PUT of any kind)");
+                "sync-export must skip flagged mappings entirely (no PUT of any kind)");
 
             // ---- Phase 3: Case-A re-import reactivates bob ----
             // Bob's LDAP entry was never touched, so a full sync re-links his
@@ -226,8 +226,8 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
         stubScimUserDeleteOk();
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("delete-mode", "deactivate");
-            cfg.putSingle("bulk-enabled", "true");
+            cfg.putSingle("users-removal", "deactivate");
+            cfg.putSingle("users-bulk-create", "true");
         });
         String scimComponentId = scimComponent(r.realm()).getId();
 

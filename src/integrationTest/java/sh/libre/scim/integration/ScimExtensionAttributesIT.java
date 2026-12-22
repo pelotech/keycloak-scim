@@ -87,7 +87,7 @@ class ScimExtensionAttributesIT extends IntegrationTestBase {
     void postUsersCarriesMappedExtensionAttributes() throws Exception {
         stubScimUserCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg ->
-            cfg.put("user-extension-mappings", extensionMappingRows()));
+            cfg.put("users-extension-attributes", extensionMappingRows()));
         enableScimEventListener(r.realm());
         enableUnmanagedUserAttributes(r.realm());
 
@@ -150,8 +150,8 @@ class ScimExtensionAttributesIT extends IntegrationTestBase {
                     }""")));
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.put("user-extension-mappings", extensionMappingRows());
-            cfg.putSingle("user-patchOp", "true");
+            cfg.put("users-extension-attributes", extensionMappingRows());
+            cfg.putSingle("users-update-method", "patch");
         });
         enableScimEventListener(r.realm());
         enableUnmanagedUserAttributes(r.realm());

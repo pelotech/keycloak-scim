@@ -111,7 +111,7 @@ class ScimConnectionReuseIT extends IntegrationTestBase {
         RealmResource realm = reuseAdmin.realm(realmName);
         addScimStorageProvider(realm, cfg -> {
             cfg.putSingle("endpoint", "http://host.testcontainers.internal:" + relay.getLocalPort());
-            cfg.putSingle("sync-refresh", "true");
+            cfg.putSingle("sync-export", "true");
         });
         enableScimEventListener(realm);
         for (int i = 0; i < USERS; i++) {

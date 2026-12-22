@@ -65,9 +65,9 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
         // rollback-strategy=always: any SCIM failure rolls back the admin create.
         stubScimUserCreate503();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("bulk-enabled", "false");
-            cfg.putSingle("rollback-strategy", "always");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("users-bulk-create", "false");
+            cfg.putSingle("admin-on-failure", "undo-change");
         });
         enableScimEventListener(r.realm());
 
@@ -85,9 +85,9 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
         // rollback-strategy=never: SCIM 503 is swallowed (fail-open); admin create succeeds.
         stubScimUserCreate503();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("bulk-enabled", "false");
-            cfg.putSingle("rollback-strategy", "never");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("users-bulk-create", "false");
+            cfg.putSingle("admin-on-failure", "keep-change");
         });
         enableScimEventListener(r.realm());
 
@@ -106,13 +106,13 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
 
     @Test
     void criticalOnlyDoesNotRollBackOnPermanentFailure() {
-        // rollback-strategy=critical-only rolls back only on transient failures.
+        // admin-on-failure=undo-if-temporary rolls back only on transient failures.
         // A permanent 400 does not roll back; the user exists.
         stubScimUserCreate400();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("bulk-enabled", "false");
-            cfg.putSingle("rollback-strategy", "critical-only");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("users-bulk-create", "false");
+            cfg.putSingle("admin-on-failure", "undo-if-temporary");
         });
         enableScimEventListener(r.realm());
 
@@ -120,8 +120,8 @@ class ScimCriticalPathRollbackIT extends IntegrationTestBase {
 
         assertTrue(status >= 200 && status < 300,
             "admin create should succeed (2xx): a permanent 400 does not roll back under "
-                + "critical-only, got " + status);
+                + "undo-if-temporary, got " + status);
         assertEquals(true, userExists(r.realm(), "rb-critical"),
-            "user MUST exist: critical-only does not roll back on a permanent (non-transient) failure");
+            "user MUST exist: undo-if-temporary does not roll back on a permanent (non-transient) failure");
     }
 }

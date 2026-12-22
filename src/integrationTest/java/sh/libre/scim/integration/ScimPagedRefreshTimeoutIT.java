@@ -105,8 +105,8 @@ class ScimPagedRefreshTimeoutIT extends IntegrationTestBase {
         shortTimeoutAdmin.realms().create(realmRep);
         RealmResource realm = shortTimeoutAdmin.realm(realmName);
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("sync-refresh", "true");
-            cfg.putSingle("sync-page-size", PAGE_SIZE);
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("sync-export-page-size", PAGE_SIZE);
         });
         return realm;
     }

@@ -50,9 +50,9 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
 
         var r = newRealmWithScimAndLdapGroups(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
 
         syncUntilMembershipsAdded(r);
@@ -65,9 +65,9 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
 
         var r = newRealmWithScimAndLdapGroups(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
 
         syncUntilMembershipsAdded(r);
@@ -100,9 +100,9 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
 
         var r = newRealmWithScimAndLdapGroups(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
 
         // 1. Converge: alice + bob propagated as members of engineers.
@@ -144,9 +144,9 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
 
         var r = newRealmWithScimAndLdapGroups(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
 
         // Converge: both members propagated.

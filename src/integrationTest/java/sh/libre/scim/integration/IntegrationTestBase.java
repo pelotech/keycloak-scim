@@ -27,6 +27,7 @@ import javax.naming.directory.BasicAttributes;
 import javax.naming.directory.DirContext;
 import javax.naming.directory.InitialDirContext;
 import javax.naming.directory.ModificationItem;
+import sh.libre.scim.config.ScimSettings;
 import java.io.File;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -392,6 +393,35 @@ public abstract class IntegrationTestBase {
     }
 
     protected void addScimStorageProvider(
+            RealmResource realm,
+            Consumer<MultivaluedHashMap<String, String>> customizer) {
+        var scim = new ComponentRepresentation();
+        scim.setName("test-scim");
+        scim.setProviderType("org.keycloak.storage.UserStorageProvider");
+        scim.setProviderId("scim");
+        var cfg = new MultivaluedHashMap<String, String>();
+        cfg.putSingle(ScimSettings.ENDPOINT, "http://host.testcontainers.internal:" + wireMock.port());
+        cfg.putSingle(ScimSettings.AUTH_METHOD, "none");
+        cfg.putSingle("content-type", "application/scim+json");
+        cfg.putSingle("users-enabled", "true");
+        cfg.putSingle("groups-enabled", "false");
+        cfg.putSingle("enabled", "true");
+        customizer.accept(cfg);
+        // The save check needs the required role to exist before the component does.
+        var requiredRole = cfg.getFirst(ScimSettings.USERS_REQUIRED_ROLE);
+        if (requiredRole != null) {
+            realm.roles().create(new org.keycloak.representations.idm.RoleRepresentation(requiredRole, null, false));
+        }
+        scim.setConfig(cfg);
+        try (Response r = realm.components().add(scim)) {
+            if (r.getStatus() >= 400) {
+                throw new IllegalStateException("SCIM provider create failed: " + r.getStatus());
+            }
+        }
+    }
+
+    /** Creates the SCIM component with the old setting keys, to test the move to the new keys. */
+    protected void createScimComponentWithOldKeys(
             RealmResource realm,
             Consumer<MultivaluedHashMap<String, String>> customizer) {
         var scim = new ComponentRepresentation();

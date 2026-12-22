@@ -42,8 +42,8 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
      */
     private TestRealm setupRealmWithGroupPropagation() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "false");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "put");
         });
         enableScimEventListener(r.realm());
         return r;
@@ -205,9 +205,9 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         stubScimGroupPatchOk();
         stubScimGroupUpdateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", Boolean.toString(patch));
-            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", (patch ? "patch" : "put"));
+            cfg.putSingle("users-create-on-update", "true");
         });
         // Create the user before enabling the listener so only the group is mapped.
         var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
@@ -242,10 +242,10 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
         stubScimGroupCreateOk();
         wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(409)));
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
-            cfg.putSingle("propagation-user", Boolean.toString(!scenario.equals("user-propagation-off")));
-            cfg.putSingle("user-provision-on-update", Boolean.toString(!scenario.equals("disabled")));
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
+            cfg.putSingle("users-enabled", Boolean.toString(!scenario.equals("user-propagation-off")));
+            cfg.putSingle("users-create-on-update", Boolean.toString(!scenario.equals("disabled")));
         });
         var id = createAdminUser(r.realm(), "unmapped", "unmapped@test.local");
         enableScimEventListener(r.realm());
@@ -267,17 +267,17 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
     void recoveryCannotSupplyAnotherDestinationsMissingMemberId() {
         stubScimGroupCreateOk();
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("propagation-user", "false");
-            cfg.putSingle("group-patchOp", "true");
-            cfg.putSingle("user-provision-on-update", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("users-enabled", "false");
+            cfg.putSingle("groups-update-method", "patch");
+            cfg.putSingle("users-create-on-update", "true");
         });
         var second = scimComponent(r.realm());
         second.setId(null);
         second.setName("users-only");
         second.getConfig().putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port() + "/second");
-        second.getConfig().putSingle("propagation-user", "true");
-        second.getConfig().putSingle("propagation-group", "false");
+        second.getConfig().putSingle("users-enabled", "true");
+        second.getConfig().putSingle("groups-enabled", "false");
         try (var response = r.realm().components().add(second)) {
             assertEquals(201, response.getStatus());
         }
@@ -302,8 +302,8 @@ class ScimGroupPropagationIT extends IntegrationTestBase {
 
     private TestRealm setupRealmWithGroupPatchOp() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
         });
         enableScimEventListener(r.realm());
         return r;

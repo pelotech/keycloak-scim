@@ -67,7 +67,7 @@ class ScimSyncLeaseStaleIT extends IntegrationTestBase {
         simulateCrashAdmin.realms().create(realmRep);
         RealmResource realm = simulateCrashAdmin.realm(realmName);
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("sync-refresh", "true");
+            cfg.putSingle("sync-export", "true");
         });
         return realm;
     }

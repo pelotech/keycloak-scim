@@ -139,9 +139,9 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
 
     private TestRealm newGroupReconcileRealm() {
         return newRealmWithScimAndLdapGroups(cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", "true");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
             // Reconcile is driven via the HTTP endpoint (postReconcile), like
             // ScimPropagationFromLdapIT#reconcilerDeletesScimResourcesForMissingLdapUsers,
             // so the background scheduler is intentionally left out of the way: an
@@ -149,9 +149,9 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
             // LDAP-connection churn with no extra coverage. We still enable the
             // reconciler so the group phase is wired; postReconcile overrides the
             // threshold per call.
-            cfg.putSingle("reconciler-enabled", "true");
-            cfg.putSingle("reconciler-interval-seconds", "3600");
-            cfg.putSingle("reconciler-stale-threshold-seconds", "172800");
+            cfg.putSingle("ldap-reconciler-enabled", "true");
+            cfg.putSingle("ldap-reconciler-interval-seconds", "3600");
+            cfg.putSingle("ldap-reconciler-stale-threshold-seconds", "172800");
         });
     }
 

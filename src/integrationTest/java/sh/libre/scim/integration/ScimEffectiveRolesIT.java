@@ -68,8 +68,8 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
         RealmResource realm = rolesAdmin.realm(realmName);
         // Users only. Group propagation adds requests these tests do not check.
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("propagation-user", "true");
-            cfg.putSingle("propagation-group", "false");
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "false");
         });
         enableScimEventListener(realm);
         return realm;
@@ -267,7 +267,7 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
     void aManualSyncStillSendsEveryUser() {
         var realm = newRealm();
         var scim = realm.components().component(scimComponentId(realm)).toRepresentation();
-        scim.getConfig().putSingle("sync-refresh", "true");
+        scim.getConfig().putSingle("sync-export", "true");
         realm.components().component(scim.getId()).update(scim);
         createAdminUser(realm, "steady", "steady@test.local");
         awaitUserPostFor("steady");

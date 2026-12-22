@@ -260,7 +260,7 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         createGroup(realm, "brokered");
         awaitGroupPostFor("brokered");
         var scim = scimComponent(realm);
-        scim.getConfig().putSingle("delete-mode", "delete");
+        scim.getConfig().putSingle("users-removal", "delete");
         realm.components().component(scim.getId()).update(scim);
         var realmRep = realm.toRepresentation();
         realmRep.setOrganizationsEnabled(true);
@@ -405,8 +405,8 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
         RealmResource realm = admin().realm(name);
 
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.put("user-extension-mappings", List.of("kcDept = " + ENTERPRISE_URN + ":department"));
+            cfg.putSingle("groups-enabled", "true");
+            cfg.put("users-extension-attributes", List.of("kcDept = " + ENTERPRISE_URN + ":department"));
         });
         enableScimEventListener(realm);
         enableUnmanagedUserAttributes(realm);

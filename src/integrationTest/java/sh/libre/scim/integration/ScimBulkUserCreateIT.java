@@ -46,7 +46,7 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
         stubScimUserUpdateOk();
 
         seedLdapUsers("bulk", USER_COUNT);
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("bulk-enabled", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-bulk-create", "true"));
 
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
 
