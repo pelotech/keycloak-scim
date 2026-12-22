@@ -150,8 +150,11 @@ guess:
 
 | Component | `users-enabled` or `groups-enabled` missing |
 | --- | --- |
-| Has at least one old key: an existing component, or an import of old realm JSON | stored as `false`, the old behavior |
-| Has only new keys: a new component | stored as `true`, the new default |
+| An existing component | stored as `false`, the old behavior |
+| A new component or a realm import with at least one old key | stored as `false`, the old behavior |
+| A new component or a realm import with only new keys | stored as `true`, the new default |
+
+An update that leaves out a switch keeps the stored value.
 
 Check each existing component after the upgrade. If it shows "Users:
 send users" or "Groups: send groups" off, that is what it did before.

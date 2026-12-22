@@ -81,6 +81,24 @@ class KeyMoveTest {
     }
 
     @Test
+    void storedComponentWithOnlyKeptKeys_isPinnedOff() {
+        var stored = cfg(Map.of("endpoint", "https://x", "content-type", "application/scim+json"));
+        KeyMove.apply(stored, stored);
+        assertThat(stored.getFirst("users-enabled")).isEqualTo("false");
+        assertThat(stored.getFirst("groups-enabled")).isEqualTo("false");
+        assertThat(KeyMove.needsMove(stored)).isFalse();
+    }
+
+    @Test
+    void updateWithoutSwitch_keepsStoredValue() {
+        var stored = cfg(Map.of("endpoint", "https://x", "users-enabled", "true", "groups-enabled", "false"));
+        var in = cfg(Map.of("endpoint", "https://y"));
+        KeyMove.apply(in, stored);
+        assertThat(in.getFirst("users-enabled")).isEqualTo("true");
+        assertThat(in.getFirst("groups-enabled")).isEqualTo("false");
+    }
+
+    @Test
     void newComponentWithoutSwitches_getsNewDefaultOn() {
         var in = cfg(Map.of("endpoint", "https://x", "auth-method", "none"));
         KeyMove.apply(in, null);

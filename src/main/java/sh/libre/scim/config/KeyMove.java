@@ -24,7 +24,9 @@ public final class KeyMove {
      */
     public static List<String> apply(MultivaluedHashMap<String, String> incoming,
                                      MultivaluedHashMap<String, String> stored) {
-        boolean legacy = Renames.hasOldKeys(incoming);
+        // Each save on this release stores both switches. So a stored
+        // component without them comes from an older release.
+        boolean legacy = stored != null || Renames.hasOldKeys(incoming);
         List<String> copied = new ArrayList<>();
         for (var rename : Renames.ALL) {
             if (!rename.applies(incoming)) {
@@ -75,18 +77,21 @@ public final class KeyMove {
                 }
             }
         }
-        pinSwitch(incoming, USERS_ENABLED, legacy);
-        pinSwitch(incoming, GROUPS_ENABLED, legacy);
+        pinSwitch(incoming, stored, USERS_ENABLED, legacy);
+        pinSwitch(incoming, stored, GROUPS_ENABLED, legacy);
         return copied;
     }
 
     /**
      * A missing switch was read as off before this release, and the form
      * showed on. Store the value, so a later save never has to guess.
+     * An update that leaves out a switch keeps the stored value.
      */
-    private static void pinSwitch(MultivaluedHashMap<String, String> cfg, String key, boolean legacy) {
+    private static void pinSwitch(MultivaluedHashMap<String, String> cfg,
+                                  MultivaluedHashMap<String, String> stored, String key, boolean legacy) {
         if (cfg.getFirst(key) == null) {
-            cfg.putSingle(key, legacy ? "false" : "true");
+            String was = stored == null ? null : stored.getFirst(key);
+            cfg.putSingle(key, was != null ? was : legacy ? "false" : "true");
             Renames.forKey(key).orElseThrow().writeOld(cfg, cfg.get(key));
         }
     }
