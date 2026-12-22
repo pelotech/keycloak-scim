@@ -1,11 +1,17 @@
 package sh.libre.scim.event;
 
+import java.time.Duration;
+import java.util.List;
+
 import org.jboss.logging.Logger;
 import org.keycloak.Config.Scope;
 import org.keycloak.events.EventListenerProvider;
 import org.keycloak.events.EventListenerProviderFactory;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.provider.ProviderConfigProperty;
+
+import sh.libre.scim.config.NodeSettings;
 
 import sh.libre.scim.core.RoleRefreshScheduler;
 
@@ -20,12 +26,22 @@ public class ScimEventListenerProviderFactory implements EventListenerProviderFa
 
     @Override
     public void init(Scope config) {
+        // Keycloak calls init before it accepts requests. A bad value stops the start.
+        var settings = NodeSettings.read(config::get, System::getProperty);
+        NodeSettings.install(settings);
+        LOGGER.info(settings.summary());
+    }
+
+    @Override
+    public List<ProviderConfigProperty> getConfigMetadata() {
+        return NodeSettings.metadata();
     }
 
     @Override
     public void postInit(KeycloakSessionFactory factory) {
         // postInit, not init: a refresh needs the session factory.
-        RoleRefreshScheduler.start(factory);
+        RoleRefreshScheduler.start(factory,
+            Duration.ofSeconds(NodeSettings.require().roleRefreshDelaySeconds()));
         factory.register(ScimInternalEvents::onEvent);
         if (!ScimInternalEvents.supported()) {
             LOGGER.info("SCIM: this Keycloak version does not name the user in group membership events, "

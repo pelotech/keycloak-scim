@@ -57,6 +57,19 @@ class ScimSettingsTest {
         assertThat(settings(Map.of()).syncImportPageSize()).isEqualTo(100);
     }
 
+    @Test
+    void usersBulkBatchSize_readsSettingThenOldPropertyThenDefault() {
+        assertThat(settings(Map.of("users-bulk-batch-size", "7")).usersBulkBatchSize()).isEqualTo(7);
+        assertThat(settings(Map.of()).usersBulkBatchSize()).isEqualTo(20);
+        System.setProperty("scim.dispatch.bulkBatchSize", "30");
+        try {
+            assertThat(settings(Map.of()).usersBulkBatchSize()).isEqualTo(30);
+            assertThat(settings(Map.of("users-bulk-batch-size", "7")).usersBulkBatchSize()).isEqualTo(7);
+        } finally {
+            System.clearProperty("scim.dispatch.bulkBatchSize");
+        }
+    }
+
     @ParameterizedTest
     @CsvSource({"0,50", "x,50", "5,5", "-1,50"})
     void positiveInt_fallsBackOnBadValue(String value, int expected) {

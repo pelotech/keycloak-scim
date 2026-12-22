@@ -8,30 +8,31 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import org.jboss.logging.Logger;
+import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 
+import sh.libre.scim.config.NodeSettings;
+import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
- * Batched user-create lane: a bounded queue of pre-built create ops drained by
- * N daemon workers, each coalescing up to {@code batchSize} ops into one SCIM
- * /Bulk request (grouped by component). Producer back-pressure when full
- * (shared {@link BackpressureSupport}); never drops. JVM-global, mirroring
- * {@link ScimDispatcher}'s executor.
+ * Batched user-create lane: a bounded queue of create ops drained by N daemon
+ * workers. Each worker takes up to {@code bulk-drain-size} ops, groups them by
+ * component, and sends each group in SCIM /Bulk requests of at most that
+ * component's {@code users-bulk-batch-size} ops. Producer back-pressure when
+ * full (shared {@link BackpressureSupport}); never drops. JVM-global, mirroring
+ * {@link ScimDispatcher}'s executor. The node settings size it.
  */
 final class ScimBulkLane implements AutoCloseable {
 
     private static final Logger LOGGER = Logger.getLogger(ScimBulkLane.class);
-    private static final int THREADS = Integer.getInteger("scim.dispatch.threads", 8);
-    private static final int CAPACITY = Integer.getInteger("scim.dispatch.queueCapacity", 256);
-    private static final int BATCH_SIZE = Integer.getInteger("scim.dispatch.bulkBatchSize", 20);
-    private static final long BLOCK_WARN_MS = Long.getLong("scim.dispatch.blockWarnMs", 10_000L);
 
     private static volatile ScimBulkLane instance;
 
@@ -52,6 +53,7 @@ final class ScimBulkLane implements AutoCloseable {
     private final BlockingQueue<BulkUserOp> queue;
     private final int batchSize;
     private final int capacity;
+    private final long blockWarnMs;
     private final AtomicLong blockedWarnings = new AtomicLong();
     /** Operations submitted and not yet sent, queued or in a batch in progress. */
     private final AtomicInteger pending = new AtomicInteger();
@@ -59,10 +61,11 @@ final class ScimBulkLane implements AutoCloseable {
     private final List<Thread> workers = new ArrayList<>();
     private volatile boolean running = true;
 
-    private ScimBulkLane(int batchSize, int threads, int capacity,
+    private ScimBulkLane(int batchSize, int threads, int capacity, long blockWarnMs,
                          Consumer<List<BulkUserOp>> componentGroupSink) {
         this.batchSize = batchSize;
         this.capacity = capacity;
+        this.blockWarnMs = blockWarnMs;
         this.queue = new ArrayBlockingQueue<>(capacity);
         this.componentGroupSink = componentGroupSink;
         for (int i = 0; i < threads; i++) {
@@ -74,11 +77,14 @@ final class ScimBulkLane implements AutoCloseable {
     }
 
     private static ScimBulkLane production(KeycloakSessionFactory factory) {
-        return new ScimBulkLane(BATCH_SIZE, THREADS, CAPACITY, group -> sendGroup(factory, group));
+        var settings = NodeSettings.require();
+        return new ScimBulkLane(settings.bulkDrainSize(), settings.dispatchThreads(),
+            settings.dispatchQueueCapacity(), settings.dispatchBlockWarnSeconds() * 1000L,
+            group -> sendGroup(factory, group));
     }
 
     static ScimBulkLane forTest(int batchSize, int threads, Consumer<List<BulkUserOp>> sink) {
-        return new ScimBulkLane(batchSize, threads, Math.max(batchSize * 4, 64), sink);
+        return new ScimBulkLane(batchSize, threads, Math.max(batchSize * 4, 64), 10_000L, sink);
     }
 
     /** Operations not yet sent in the production lane, or 0 before its first use. */
@@ -92,7 +98,7 @@ final class ScimBulkLane implements AutoCloseable {
     void submit(BulkUserOp op) {
         pending.incrementAndGet();
         try {
-            BackpressureSupport.blockingPut(queue, op, BLOCK_WARN_MS, capacity, blockedWarnings, () -> !running);
+            BackpressureSupport.blockingPut(queue, op, blockWarnMs, capacity, blockedWarnings, () -> !running);
         } catch (InterruptedException e) {
             pending.decrementAndGet();
             Thread.currentThread().interrupt();
@@ -129,7 +135,33 @@ final class ScimBulkLane implements AutoCloseable {
         }
     }
 
+    /**
+     * Sends one component's group in chunks of that component's
+     * users-bulk-batch-size, each chunk in its own transaction. A failed chunk
+     * does not undo the mappings of the chunks before it.
+     */
     private static void sendGroup(KeycloakSessionFactory factory, List<BulkUserOp> group) {
+        int[] batchSize = {0};
+        withComponent(factory, group, (session, component) ->
+            batchSize[0] = ScimSettings.of(component).usersBulkBatchSize());
+        for (var chunk : chunks(group, batchSize[0])) {
+            withComponent(factory, chunk, (session, component) ->
+                new ScimClient(component, session).bulkCreateUsers(chunk));
+        }
+    }
+
+    /** Splits {@code ops} into lists of at most {@code size} ops. No lists when size is 0. */
+    static List<List<BulkUserOp>> chunks(List<BulkUserOp> ops, int size) {
+        var result = new ArrayList<List<BulkUserOp>>();
+        for (int from = 0; size > 0 && from < ops.size(); from += size) {
+            result.add(ops.subList(from, Math.min(ops.size(), from + size)));
+        }
+        return result;
+    }
+
+    /** Runs {@code job} in a transaction, when the group's realm and component still exist. */
+    private static void withComponent(KeycloakSessionFactory factory, List<BulkUserOp> group,
+            BiConsumer<KeycloakSession, ComponentModel> job) {
         String realmId = group.get(0).realmId();
         String componentId = group.get(0).componentId();
         KeycloakModelUtils.runJobInTransaction(factory, session -> {
@@ -140,7 +172,7 @@ final class ScimBulkLane implements AutoCloseable {
             if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                 return;
             }
-            new ScimClient(component, session).bulkCreateUsers(group);
+            job.accept(session, component);
         });
     }
 

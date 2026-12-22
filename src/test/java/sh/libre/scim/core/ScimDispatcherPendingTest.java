@@ -5,11 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import sh.libre.scim.config.NodeSettings;
 
 class ScimDispatcherPendingTest {
 
     @Test
     void pendingAsyncWorkCountsATaskUntilItEnds() throws Exception {
+        NodeSettings.install(NodeSettings.read(k -> null, k -> null));
         int before = ScimDispatcher.pendingAsyncWork();
         var release = new CountDownLatch(1);
         var future = ScimDispatcher.dispatchAsync(() -> {

@@ -56,6 +56,8 @@ class ScimClientMappingRecoveryTest {
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
+        // The real transport takes its permits from the node settings.
+        sh.libre.scim.config.NodeSettings.install(sh.libre.scim.config.NodeSettings.read(k -> null, k -> null));
         var creates = new java.util.concurrent.atomic.AtomicInteger();
         server = new WireMockServer(options().dynamicPort().extensions(
             new com.github.tomakehurst.wiremock.extension.ResponseDefinitionTransformerV2() {

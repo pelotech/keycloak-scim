@@ -1,5 +1,6 @@
 package sh.libre.scim.storage;
 
+import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -92,6 +93,51 @@ class ScimStorageProviderFactoryValidationTest {
     void unknownType_throwsComponentValidationException() {
         assertThatThrownBy(() -> validate(modelWith(List.of("x = " + CUSTOM + ":y ; type=complex"))))
             .isInstanceOf(ComponentValidationException.class);
+    }
+
+    // --- users-bulk-batch-size ---
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "x", "101"})
+    void usersBulkBatchSize_outsideOneToDrainSize_isRejected(String value) {
+        NodeSettings.install(NodeSettings.read(k -> null, k -> null));
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_BULK_BATCH_SIZE, value);
+
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.USERS_BULK_BATCH_SIZE);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "20", "100"})
+    void usersBulkBatchSize_withinDrainSize_passes(String value) {
+        NodeSettings.install(NodeSettings.read(k -> null, k -> null));
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_BULK_BATCH_SIZE, value);
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void usersBulkBatchSize_blank_isRemoved() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.USERS_BULK_BATCH_SIZE, " ");
+
+        validate(model);
+
+        assertThat(model.getConfig()).doesNotContainKey(ScimSettings.USERS_BULK_BATCH_SIZE);
+    }
+
+    @Test
+    void usersBulkBatchSize_unchangedOldValue_doesNotBlockASave() {
+        NodeSettings.install(NodeSettings.read(k -> null, k -> null));
+        stored = modelWith(List.of());
+        stored.getConfig().putSingle(ScimSettings.USERS_BULK_BATCH_SIZE, "500");
+        var model = copyOf(stored);
+        model.getConfig().putSingle(ScimSettings.USERS_USERNAME_SOURCE, "email");
+
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
     // --- admin-on-failure + users-bulk-create incompatibility ---

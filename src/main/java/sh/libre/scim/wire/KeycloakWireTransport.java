@@ -25,20 +25,21 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.keycloak.connections.httpclient.HttpClientProvider;
 import org.keycloak.models.KeycloakSession;
 
+import sh.libre.scim.config.NodeSettings;
+
 /**
  * Sends SCIM requests with Keycloak's HTTP client, so they follow Keycloak's
  * truststore, client keystore, proxy mappings, and pool settings.
  *
  * <p>Keycloak owns the client and shares it with its other outbound calls.
  * This class never closes it. A semaphore caps the open SCIM requests on
- * this node ({@code scim.http.maxConcurrent}, default 32), so a slow SCIM
+ * this node (node option {@code http-max-concurrent}, default 32), so a slow SCIM
  * server cannot take the whole pool. The cap also bounds memory: each
  * body is read up to Keycloak's response size limit.
  */
 public final class KeycloakWireTransport implements WireTransport {
 
-    static final int MAX_CONCURRENT = Integer.getInteger("scim.http.maxConcurrent", 32);
-    private static final Semaphore PERMITS = new Semaphore(MAX_CONCURRENT, true);
+    private static volatile Semaphore sharedPermits;
     private static final String SCIM_JSON = "application/scim+json";
 
     private final CloseableHttpClient client;
@@ -56,7 +57,21 @@ public final class KeycloakWireTransport implements WireTransport {
      *     value sends no header.
      */
     public KeycloakWireTransport(KeycloakSession session, String baseUrl, Map<String, String> headers) {
-        this(session.getProvider(HttpClientProvider.class), baseUrl, headers, PERMITS);
+        this(session.getProvider(HttpClientProvider.class), baseUrl, headers, sharedPermits());
+    }
+
+    /** The node's permits. The first call builds them; it throws before the node settings are loaded. */
+    private static Semaphore sharedPermits() {
+        var local = sharedPermits;
+        if (local != null) {
+            return local;
+        }
+        synchronized (KeycloakWireTransport.class) {
+            if (sharedPermits == null) {
+                sharedPermits = new Semaphore(NodeSettings.require().httpMaxConcurrent(), true);
+            }
+            return sharedPermits;
+        }
     }
 
     KeycloakWireTransport(HttpClientProvider provider, String baseUrl, Map<String, String> headers,
@@ -83,7 +98,7 @@ public final class KeycloakWireTransport implements WireTransport {
         try {
             if (!permits.tryAcquire(leaseMillis, TimeUnit.MILLISECONDS)) {
                 throw new WireIOException(WireIOException.Reason.POOL_TIMEOUT,
-                    "all " + MAX_CONCURRENT + " SCIM request slots are busy", null);
+                    "all SCIM request slots are busy (node option " + NodeSettings.HTTP_MAX_CONCURRENT + ")", null);
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

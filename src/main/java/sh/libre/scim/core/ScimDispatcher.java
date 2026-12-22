@@ -23,6 +23,7 @@ import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.UserStorageUtil;
 
+import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
@@ -52,38 +53,16 @@ public class ScimDispatcher implements AutoCloseable {
      */
     private final Map<String, ScimClient> clients = new HashMap<>();
 
-    /**
-     * Worker pool for {@link #runAsync}. Sized via system property
-     * {@code scim.dispatch.threads} (default 8). The pool is JVM-global —
-     * shared across all dispatcher instances and Keycloak sessions, with
-     * daemon threads so it doesn't block JVM shutdown.
+    /*
+     * Worker pool for runAsync. It is JVM-global: all dispatchers and sessions
+     * share it. Its threads are daemons, so they do not block JVM shutdown.
+     * The node options dispatch-threads, dispatch-queue-capacity and
+     * dispatch-block-warn-seconds size it (see NodeSettings).
      *
-     * <p>Tuning: 8 is a defensible default for "make 10k-user sync tractable
-     * against a single SCIM sink" — most SCIM servers tolerate that
-     * concurrency; raising it further runs into either the sink's
-     * connection limit or the local Apache HttpClient pool size.
+     * The queue is bounded. It caps the waiting tasks, and so the memory, at
+     * the capacity, whatever the sync size. When the queue is full,
+     * BlockingPolicy blocks the producer instead of growing the queue.
      */
-    private static final int POOL_SIZE = Integer.getInteger("scim.dispatch.threads", 8);
-
-    /**
-     * Bounded buffer between producers and the worker pool. Caps the in-flight
-     * backlog — and therefore the dispatch memory footprint — at ~capacity
-     * tasks regardless of the sync size N. When full, {@link BlockingPolicy}
-     * blocks the producer (back-pressure) instead of growing the queue.
-     * Default 256 ≈ 32 deep per worker at the default pool size: deep enough
-     * not to starve a worker on a fast sink, shallow enough to keep the memory
-     * bound tight. Tunable via {@code scim.dispatch.queueCapacity}.
-     */
-    private static final int QUEUE_CAPACITY = Integer.getInteger("scim.dispatch.queueCapacity", 256);
-
-    /**
-     * How long a producer may stay blocked before each back-pressure WARN.
-     * Default 10s is long enough to stay quiet through a momentarily slow sink,
-     * yet short enough to surface a wedged sink within the first interval.
-     * Tunable via {@code scim.dispatch.blockWarnMs}.
-     */
-    private static final long BLOCK_WARN_MS = Long.getLong("scim.dispatch.blockWarnMs", 10_000L);
-
     private static final ThreadFactory THREAD_FACTORY = new ThreadFactory() {
         private final AtomicInteger counter = new AtomicInteger();
         @Override
@@ -94,37 +73,57 @@ public class ScimDispatcher implements AutoCloseable {
         }
     };
 
-    private static final BlockingPolicy BACKPRESSURE_POLICY =
-        new BlockingPolicy(QUEUE_CAPACITY, BLOCK_WARN_MS);
-
     /** Tasks submitted to the pool and not yet finished, queued or running. */
     private static final AtomicInteger PENDING = new AtomicInteger();
 
-    private static final ThreadPoolExecutor ASYNC_EXECUTOR = new ThreadPoolExecutor(
-        POOL_SIZE, POOL_SIZE,
-        0L, TimeUnit.MILLISECONDS,
-        new ArrayBlockingQueue<>(QUEUE_CAPACITY),
-        THREAD_FACTORY,
-        BACKPRESSURE_POLICY) {
-        @Override
-        public void execute(Runnable task) {
-            // One counter around the whole task. The pool's own queue size and
-            // active count leave a gap while a worker takes a task.
-            PENDING.incrementAndGet();
-            try {
-                super.execute(() -> {
-                    try {
-                        task.run();
-                    } finally {
-                        PENDING.decrementAndGet();
-                    }
-                });
-            } catch (RuntimeException e) {
-                PENDING.decrementAndGet();
-                throw e;
-            }
+    private static volatile BlockingPolicy backpressurePolicy;
+    private static volatile ThreadPoolExecutor asyncExecutor;
+
+    /**
+     * The worker pool. The first call builds it from the node settings. Before
+     * the event listener factory has run init, this throws, so no work runs
+     * with settings the operator did not choose.
+     */
+    private static ThreadPoolExecutor executor() {
+        var local = asyncExecutor;
+        if (local != null) {
+            return local;
         }
-    };
+        synchronized (ScimDispatcher.class) {
+            if (asyncExecutor == null) {
+                var settings = NodeSettings.require();
+                int threads = settings.dispatchThreads();
+                int capacity = settings.dispatchQueueCapacity();
+                backpressurePolicy = new BlockingPolicy(capacity, settings.dispatchBlockWarnSeconds() * 1000L);
+                asyncExecutor = new ThreadPoolExecutor(
+                    threads, threads,
+                    0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(capacity),
+                    THREAD_FACTORY,
+                    backpressurePolicy) {
+                    @Override
+                    public void execute(Runnable task) {
+                        // One counter around the whole task. The pool's own queue size and
+                        // active count leave a gap while a worker takes a task.
+                        PENDING.incrementAndGet();
+                        try {
+                            super.execute(() -> {
+                                try {
+                                    task.run();
+                                } finally {
+                                    PENDING.decrementAndGet();
+                                }
+                            });
+                        } catch (RuntimeException e) {
+                            PENDING.decrementAndGet();
+                            throw e;
+                        }
+                    }
+                };
+            }
+            return asyncExecutor;
+        }
+    }
 
     /**
      * Async SCIM work on this node not yet finished: tasks in the dispatch
@@ -143,7 +142,8 @@ public class ScimDispatcher implements AutoCloseable {
      * WARN log is the primary operator signal.
      */
     public static long backpressureWarnings() {
-        return BACKPRESSURE_POLICY.blockedWarnings();
+        var policy = backpressurePolicy;
+        return policy == null ? 0 : policy.blockedWarnings();
     }
 
     /**
@@ -154,7 +154,7 @@ public class ScimDispatcher implements AutoCloseable {
      * after all complete).
      */
     public static java.util.concurrent.CompletableFuture<Void> dispatchAsync(Runnable task) {
-        return java.util.concurrent.CompletableFuture.runAsync(task, ASYNC_EXECUTOR);
+        return java.util.concurrent.CompletableFuture.runAsync(task, executor());
     }
 
     public ScimDispatcher(KeycloakSession session) {
@@ -309,7 +309,7 @@ public class ScimDispatcher implements AutoCloseable {
     static void submitToComponents(KeycloakSessionFactory factory, String realmId,
             List<String> componentIds, BiConsumer<ScimClient, KeycloakSession> op) {
         for (String componentId : componentIds) {
-            ASYNC_EXECUTOR.submit(() -> {
+            executor().submit(() -> {
                 try {
                     KeycloakModelUtils.runJobInTransaction(factory, workerSession -> {
                         var workerRealm = workerSession.realms().getRealm(realmId);
@@ -384,7 +384,7 @@ public class ScimDispatcher implements AutoCloseable {
                     laneRef.submit(op);
                 }
                 for (var componentId : perOpComponentIds) {
-                    ASYNC_EXECUTOR.submit(() -> {
+                    executor().submit(() -> {
                         try {
                             KeycloakModelUtils.runJobInTransaction(factory, ws -> {
                                 var wr = ws.realms().getRealm(realmId);

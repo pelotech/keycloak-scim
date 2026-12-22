@@ -60,4 +60,17 @@ class ScimBulkLaneTest {
             lane.close();
         }
     }
+
+    @Test
+    void chunksSplitAGroupIntoTheComponentBatchSize() {
+        var ops = new java.util.ArrayList<BulkUserOp>();
+        for (int i = 0; i < 7; i++) {
+            ops.add(new BulkUserOp("r", "comp-A", "u" + i));
+        }
+
+        assertThat(ScimBulkLane.chunks(ops, 3)).extracting(List::size).containsExactly(3, 3, 1);
+        assertThat(ScimBulkLane.chunks(ops, 7)).extracting(List::size).containsExactly(7);
+        assertThat(ScimBulkLane.chunks(ops, 20)).extracting(List::size).containsExactly(7);
+        assertThat(ScimBulkLane.chunks(ops, 0)).isEmpty();
+    }
 }

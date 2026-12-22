@@ -35,10 +35,6 @@ public final class RoleRefreshScheduler {
 
     private static final Logger LOGGER = Logger.getLogger(RoleRefreshScheduler.class);
 
-    /** JVM system property: seconds between a request and its refresh. */
-    static final String DELAY_PROPERTY = "scim.roles.refreshDelaySeconds";
-    static final long DEFAULT_DELAY_SECONDS = 60;
-
     /** A component with no entry is idle. */
     enum State { SCHEDULED, RUNNING, RUNNING_AGAIN }
 
@@ -69,7 +65,7 @@ public final class RoleRefreshScheduler {
     }
 
     /** Starts this node's scheduler. Called once, from the event listener factory. */
-    public static synchronized void start(KeycloakSessionFactory sessionFactory) {
+    public static synchronized void start(KeycloakSessionFactory sessionFactory, Duration delay) {
         if (current != null) {
             return;
         }
@@ -80,7 +76,6 @@ public final class RoleRefreshScheduler {
         });
         // Runs that wait for their delay are dropped at shutdown.
         executor.setExecuteExistingDelayedTasksAfterShutdownPolicy(false);
-        var delay = Duration.ofSeconds(Long.getLong(DELAY_PROPERTY, DEFAULT_DELAY_SECONDS));
         current = new RoleRefreshScheduler(
             (realmId, componentId, isShutdown) -> runForComponent(sessionFactory, realmId, componentId, isShutdown),
             (task, d) -> executor.schedule(task, d.toMillis(), TimeUnit.MILLISECONDS),
