@@ -29,13 +29,13 @@ changed, who it affects, and how to keep the 1.8.0 behavior.
 ## After you upgrade
 
 1. Start one manual sync of each SCIM provider component, with
-   `sync-export=true` (`sync-refresh=true` in 1.10 and earlier). This
+   `sync-export=true` (`sync-refresh=true` in 1.11 and earlier). This
    sends eligible enabled users with the new
    [effective SCIM roles](#scim-roles-include-composites-and-parent-groups).
    Until a sync or a role change sends a user, the SCIM server keeps the
    roles that 1.8.0 sent for that user.
 2. Set a periodic sync of each SCIM provider component, once a day, with
-   `sync-export=true` (`sync-refresh=true` in 1.10 and earlier). It
+   `sync-export=true` (`sync-refresh=true` in 1.11 and earlier). It
    sends the changes that make no admin event, and
    the role changes that a node did not send before it stopped. See
    [Sync](configuration.md#sync).
@@ -102,7 +102,7 @@ value other than `delete` or `deactivate`, in the check above.
 See [When a user is removed](configuration.md#when-a-user-is-removed).
 
 **To keep the 1.8.0 behavior.** Set `users-removal=delete`
-(`delete-mode=delete` in 1.10 and earlier).
+(`delete-mode=delete` in 1.11 and earlier).
 
 ### `group-patchOp` defaults to `true`
 
@@ -126,7 +126,7 @@ check above.
 including the filtered `remove` path above.
 
 **To keep the 1.8.0 behavior.** Set `groups-update-method=put`
-(`group-patchOp=false` in 1.10 and earlier). With `put`,
+(`group-patchOp=false` in 1.11 and earlier). With `put`,
 the plugin does not send group membership from a federated provider.
 
 ### Single-valued extension attributes are sent as scalars

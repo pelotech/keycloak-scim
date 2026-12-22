@@ -1,6 +1,6 @@
 # Upgrading the SCIM setting keys
 
-Versions after 1.10 give the SCIM provider component new setting keys.
+Version 2.0 gives the SCIM provider component new setting keys.
 Each key now starts with its area, for example `users-` or `groups-`.
 Some values changed too, for example `auth-mode=BEARER` is now
 `auth-method=bearer`.
@@ -22,7 +22,7 @@ For what each setting does, see [Configuration](configuration.md).
    is ignored. See [Realm JSON, Terraform, and the REST API](#realm-json-terraform-and-the-rest-api).
 4. Check the new [save checks](#new-checks-on-save). A realm import of an
    old file with no `endpoint` now fails.
-5. A later release removes the old keys.
+5. The next major release removes the old keys.
 
 ## Old and new keys
 
@@ -263,7 +263,7 @@ jq -r '
 
 ## Removal of the old keys
 
-A later minor release removes the old keys and the code that moves them.
+The next major release removes the old keys and the code that moves them.
 After that release, the plugin does not read an old key. A create or an
 import with old keys then loses those settings. Switch to the new keys
 before that release.

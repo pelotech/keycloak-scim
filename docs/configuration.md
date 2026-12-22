@@ -34,8 +34,8 @@ starts with its area, for example "Users: update method". The tables
 below give the setting key, which you use in realm JSON, Terraform, and
 the REST API.
 
-The setting keys changed after version 1.10. The plugin still reads the
-old keys for one more release. See
+The setting keys changed in version 2.0. The plugin still reads the old
+keys until the next major release. See
 [Upgrading the SCIM setting keys](upgrading-config-keys.md) for the old
 names and what to change.
 

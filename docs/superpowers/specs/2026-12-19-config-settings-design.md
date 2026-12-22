@@ -234,7 +234,7 @@ The plugin moves keys in two places:
 Each old key that the plugin copies logs one WARN that names the new
 key.
 
-A later minor release removes the old keys and the move code. That
+The next major release removes the old keys and the move code. That
 release waits until the team confirms that realm JSON and Terraform
 use the new names.
 
@@ -508,5 +508,6 @@ merges:
 2. SPI options, and `users-bulk-batch-size` as a component setting.
 3. Vault.
 
-Each ships as a minor release. A later release removes the old keys and
-the move code.
+PR 1 is a breaking change: after the upgrade, an update that uses an old
+key is ignored. So it ships as 2.0. PR 2 and PR 3 ship as minor
+releases. The next major release removes the old keys and the move code.

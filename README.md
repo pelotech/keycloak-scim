@@ -497,7 +497,7 @@ Full reference and additional examples are in
 
 - [`docs/upgrading-config-keys.md`](docs/upgrading-config-keys.md): the
   new names of the SCIM component settings, and what to change in realm
-  JSON and Terraform. Read it before you upgrade from 1.10.
+  JSON and Terraform. Read it before you upgrade from 1.11 or earlier.
 - [`docs/upgrading-from-1.9.md`](docs/upgrading-from-1.9.md): changes
   in 1.10: changes made inside Keycloak, the changed users sync, and
   more deletes. Read it before you upgrade from 1.9.

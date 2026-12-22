@@ -5,7 +5,7 @@ happen inside Keycloak, without an admin event. It also changes what the
 *changed users sync* does. Read this page before you upgrade from 1.9.
 If you upgrade from 1.8.0 or earlier, read
 [Upgrading from 1.8](upgrading-from-1.8.md) first. If you upgrade to a
-version after 1.10, also read
+version 2.0 or later, also read
 [Upgrading the SCIM setting keys](upgrading-config-keys.md).
 
 ## Before you upgrade
@@ -22,7 +22,7 @@ version after 1.10, also read
 ## After you upgrade
 
 1. Set two periodic syncs for each SCIM provider component, with
-   `sync-export=true` (`sync-refresh=true` in 1.10 and earlier):
+   `sync-export=true` (`sync-refresh=true` in 1.11 and earlier):
    - *Full sync* once a day. It sends every user, and repairs changes that
      someone made directly on the SCIM server.
    - *Changed users sync* every 15 minutes. It sends only new users and
