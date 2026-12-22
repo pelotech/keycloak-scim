@@ -3,12 +3,15 @@ package sh.libre.scim.storage;
 import java.net.URI;
 import java.util.Date;
 import java.util.List;
+import java.util.Objects;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
 import jakarta.ws.rs.core.MediaType;
 
 import org.jboss.logging.Logger;
+import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.component.ComponentValidationException;
 import org.keycloak.models.KeycloakSession;
@@ -22,6 +25,8 @@ import org.keycloak.storage.UserStorageProviderModel;
 import org.keycloak.storage.user.ImportSynchronization;
 import org.keycloak.storage.user.SynchronizationResult;
 
+import sh.libre.scim.config.KeyMove;
+import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
@@ -34,14 +39,8 @@ public class ScimStorageProviderFactory
         implements UserStorageProviderFactory<ScimStorageProvider>, ImportSynchronization {
     private static final Logger LOGGER = Logger.getLogger(ScimStorageProviderFactory.class);
     public final static String ID = "scim";
-
-    // validateConfiguration still checks the old keys. A later change moves it to the new keys.
-    private static final String OLD_GROUP_FILTER = "group-filter";
-    private static final String OLD_GROUP_SUBGROUP_OF = "group-subgroup-of";
-    private static final String OLD_DELETE_MODE = "delete-mode";
-    private static final List<String> OLD_DELETE_MODES = List.of("delete", "deactivate");
-    private static final String OLD_SYNC_PAGE_SIZE = "sync-page-size";
-    private static final String OLD_SYNC_PAGE_MAX_SECONDS = "sync-page-max-seconds";
+    /** A session attribute. When TRUE, a save only moves old keys and runs no checks. */
+    public static final String KEY_MOVE_ATTRIBUTE = "scim.config.keyMove";
 
     public static String reconcilerTaskName(String componentId) {
         return "scim-reconciler-" + componentId;
@@ -313,101 +312,198 @@ public class ScimStorageProviderFactory
     public void validateConfiguration(KeycloakSession session, org.keycloak.models.RealmModel realm,
                                       ComponentModel model)
             throws org.keycloak.component.ComponentValidationException {
+        ComponentModel storedModel = model.getId() == null ? null : realm.getComponent(model.getId());
+        MultivaluedHashMap<String, String> stored = null;
+        if (storedModel != null) {
+            // Compare with the stored config as if it were moved already. Else
+            // each key that the move adds counts as changed, and a new check
+            // could block an unrelated save.
+            stored = new MultivaluedHashMap<>(storedModel.getConfig());
+            KeyMove.apply(stored, stored);
+        }
+        MultivaluedHashMap<String, String> cfg = model.getConfig();
+        for (String oldKey : KeyMove.apply(cfg, stored)) {
+            LOGGER.warnf("SCIM component %s: old setting key %s is moved; use %s",
+                model.getId(), oldKey, Renames.newKeyFor(oldKey, cfg));
+        }
+        if (Boolean.TRUE.equals(session.getAttribute(KEY_MOVE_ATTRIBUTE))) {
+            return; // the startup move: keep the component as it is, only add keys
+        }
+        var s = ScimSettings.of(model);
+
+        // Checks that existed before the key rename. They run on each save.
         var ldapFederations = realm.getComponentsStream()
             .filter(c -> "ldap".equals(c.getProviderId()))
             .toList();
         ReconcilerConfigValidator.validate(model, ldapFederations);
 
-        requirePositiveIntIfSet(model, OLD_SYNC_PAGE_SIZE);
-        requirePositiveIntIfSet(model, OLD_SYNC_PAGE_MAX_SECONDS);
+        requirePositiveIntIfSet(model, ScimSettings.SYNC_EXPORT_PAGE_SIZE);
+        requirePositiveIntIfSet(model, ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS);
         requirePositiveIntIfSet(model, ScimSettings.SYNC_IMPORT_PAGE_SIZE);
 
-        // The client reads any value other than "deactivate" as delete, so a
-        // typo would hard-delete users. Accept only the exact option values.
-        String deleteMode = model.get(OLD_DELETE_MODE);
-        if (deleteMode != null && !OLD_DELETE_MODES.contains(deleteMode)) {
+        // A typo must not hard-delete users. Accept only the exact option values.
+        String removal = model.get(ScimSettings.USERS_REMOVAL);
+        List<String> removalOptions = optionsOf(ScimSettings.USERS_REMOVAL);
+        if (removal != null && !removalOptions.contains(removal)) {
             throw new ComponentValidationException(
-                OLD_DELETE_MODE + " must be one of " + OLD_DELETE_MODES + " (got '" + forMessage(deleteMode) + "')");
+                ScimSettings.USERS_REMOVAL + " must be one of " + removalOptions
+                + " (got '" + forMessage(removal) + "')");
         }
 
         try {
             // Map.get rather than MultivaluedMap.getList — see UserAdapter.apply.
-            var rows = model.getConfig().get("user-extension-mappings");
+            var rows = cfg.get(ScimSettings.USERS_EXTENSION_ATTRIBUTES);
             ExtensionAttributeMappings.parse(rows == null ? List.of() : rows);
         } catch (IllegalArgumentException e) {
             throw new ComponentValidationException(
-                "Invalid user-extension-mappings: " + e.getMessage(), e);
+                "Invalid " + ScimSettings.USERS_EXTENSION_ATTRIBUTES + ": " + e.getMessage(), e);
         }
 
-        String groupFilter = model.get(OLD_GROUP_FILTER);
-        if (groupFilter != null && !groupFilter.isBlank()) {
+        String nameRegex = model.get(ScimSettings.GROUPS_NAME_REGEX);
+        if (nameRegex != null && !nameRegex.isBlank()) {
             try {
-                Pattern pattern = Pattern.compile(groupFilter.trim());
+                Pattern pattern = Pattern.compile(nameRegex.trim());
                 // This realm-wide stream includes nested groups, not just top-level groups.
                 try (var groups = session.groups().getGroupsStream(realm)) {
                     if (groups.noneMatch(group -> pattern.matcher(group.getName()).matches())) {
                         throw new ComponentValidationException(
-                            OLD_GROUP_FILTER + " does not match any existing group in this realm. "
+                            ScimSettings.GROUPS_NAME_REGEX + " does not match any existing group in this realm. "
                             + "Create or import a matching group first.");
                     }
                 }
             } catch (PatternSyntaxException e) {
                 throw new ComponentValidationException(
-                    OLD_GROUP_FILTER + " is not a valid Java regular expression: " + e.getMessage(), e);
+                    ScimSettings.GROUPS_NAME_REGEX + " is not a valid Java regular expression: " + e.getMessage(), e);
             }
         }
 
-        String subgroupOf = model.get(OLD_GROUP_SUBGROUP_OF);
-        if (subgroupOf != null && !subgroupOf.isBlank()) {
-            String container = subgroupOf.trim();
+        String under = model.get(ScimSettings.GROUPS_UNDER);
+        if (under != null && !under.isBlank()) {
+            String container = under.trim();
             boolean matchPath = container.startsWith("/");
             try (var groups = session.groups().getGroupsStream(realm)) {
                 if (groups.noneMatch(group -> container.equals(
                         matchPath ? KeycloakModelUtils.buildGroupPath(group) : group.getName()))) {
                     throw new ComponentValidationException(
-                        OLD_GROUP_SUBGROUP_OF + " does not match any existing group in this realm. "
+                        ScimSettings.GROUPS_UNDER + " does not match any existing group in this realm. "
                         + "Create or import a matching group first.");
                 }
             }
         }
 
-        String rollback = model.get("rollback-strategy", "never");
-        if (!"never".equals(rollback) && model.get("bulk-enabled", false)) {
+        String onFailure = model.get(ScimSettings.ADMIN_ON_FAILURE, "keep-change");
+        if (!"keep-change".equals(onFailure) && s.usersBulkCreate()) {
             throw new ComponentValidationException(
-                "rollback-strategy=" + rollback + " is incompatible with bulk-enabled: "
-                + "bulk creates are deferred post-commit and cannot participate in rollback");
+                ScimSettings.ADMIN_ON_FAILURE + "=" + onFailure + " cannot be used with "
+                + ScimSettings.USERS_BULK_CREATE + ": bulk creates are sent after the commit and cannot be undone");
         }
 
-        String authMode = model.get("auth-mode");
-        if ("CLIENT_CREDENTIALS".equals(authMode)) {
-            requireNonBlank(model, "oauth-client-id");
-            requireNonBlank(model, "oauth-client-secret");
-            String endpoint = requireNonBlank(model, "oauth-token-endpoint");
-            try {
-                URI uri = URI.create(endpoint);
-                String scheme = uri.getScheme();
-                if (scheme == null
-                    || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
-                    throw new ComponentValidationException(
-                        "oauth-token-endpoint must be an absolute http(s) URL");
-                }
-                if (uri.getHost() == null || uri.getHost().isBlank()) {
-                    throw new ComponentValidationException(
-                        "oauth-token-endpoint must be an absolute http(s) URL with a host");
-                }
-            } catch (IllegalArgumentException e) {
-                throw new ComponentValidationException(
-                    "oauth-token-endpoint must be an absolute http(s) URL", e);
+        String authMethod = model.get(ScimSettings.AUTH_METHOD);
+        if ("oauth-client-credentials".equals(authMethod)) {
+            requireNonBlank(model, ScimSettings.AUTH_OAUTH_CLIENT_ID);
+            requireNonBlank(model, ScimSettings.AUTH_OAUTH_CLIENT_SECRET);
+            requireHttpUrl(ScimSettings.AUTH_OAUTH_TOKEN_URL, requireNonBlank(model, ScimSettings.AUTH_OAUTH_TOKEN_URL));
+        }
+
+        // New checks. Each runs only when its value changes in this save, so
+        // an old value that a new check rejects does not block another field.
+        var finalStored = stored;
+        Predicate<String> changed = key -> finalStored == null || !Objects.equals(finalStored.get(key), cfg.get(key));
+
+        if (changed.test(ScimSettings.ENDPOINT)) {
+            String endpoint = model.get(ScimSettings.ENDPOINT);
+            if (endpoint == null || endpoint.isBlank()) {
+                throw new ComponentValidationException(ScimSettings.ENDPOINT + " is required");
             }
+            requireHttpUrl(ScimSettings.ENDPOINT, endpoint.trim());
+        }
+
+        for (var p : configMetadata) {
+            String value = model.get(p.getName());
+            if (!ProviderConfigProperty.LIST_TYPE.equals(p.getType())
+                    || value == null || value.isBlank() || !changed.test(p.getName())) {
+                continue;
+            }
+            if (p.getOptions().stream().noneMatch(value::equalsIgnoreCase)) {
+                throw new ComponentValidationException(
+                    p.getName() + " must be one of " + p.getOptions() + " (got '" + forMessage(value) + "')");
+            }
+        }
+
+        // A changed auth-method needs its own secret: the move does not copy
+        // an old secret from one method to another.
+        List<String> authFields = switch (authMethod == null ? "" : authMethod) {
+            case "basic" -> List.of(ScimSettings.AUTH_BASIC_USERNAME, ScimSettings.AUTH_BASIC_PASSWORD);
+            case "bearer" -> List.of(ScimSettings.AUTH_BEARER_TOKEN);
+            default -> List.of();
+        };
+        for (String key : authFields) {
+            if (changed.test(ScimSettings.AUTH_METHOD) || changed.test(key)) {
+                requireNonBlank(model, key);
+            }
+        }
+
+        if (stored == null) {
+            for (String key : List.of(ScimSettings.AUTH_BASIC_PASSWORD, ScimSettings.AUTH_BEARER_TOKEN,
+                    ScimSettings.AUTH_OAUTH_CLIENT_SECRET)) {
+                if (SECRET_MASK.equals(model.get(key))) {
+                    throw new ComponentValidationException(
+                        key + " is the mask value " + SECRET_MASK + ". Enter the real secret.");
+                }
+            }
+        }
+
+        String role = model.get(ScimSettings.USERS_REQUIRED_ROLE);
+        if (role != null && !role.isBlank() && changed.test(ScimSettings.USERS_REQUIRED_ROLE)
+                && realm.getRole(role.trim()) == null) {
+            throw new ComponentValidationException(
+                ScimSettings.USERS_REQUIRED_ROLE + " names a realm role that does not exist: '"
+                + forMessage(role.trim()) + "'");
+        }
+
+        if (changed.test(ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS)
+                && model.get(ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS) != null
+                && s.syncExportPageMaxSeconds() >= MAX_PAGE_SECONDS) {
+            throw new ComponentValidationException(
+                ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS + " must be less than " + MAX_PAGE_SECONDS
+                + ", the Keycloak transaction timeout (got " + s.syncExportPageMaxSeconds() + ")");
         }
     }
 
-    /** Returns the trimmed value of {@code name}, or throws ComponentValidationException if absent or blank. */
+    /** The value the admin console shows in place of a stored secret. */
+    private static final String SECRET_MASK = "**********";
+    /** Keycloak's default transaction timeout, in seconds. */
+    private static final int MAX_PAGE_SECONDS = 300;
+
+    /** The options of a list property in the form. */
+    private static List<String> optionsOf(String key) {
+        return configMetadata.stream().filter(p -> key.equals(p.getName()))
+            .findFirst().orElseThrow().getOptions();
+    }
+
+    /** Throws unless {@code value} is an absolute http or https URL with a host. */
+    private static void requireHttpUrl(String key, String value) {
+        URI uri;
+        try {
+            uri = URI.create(value);
+        } catch (IllegalArgumentException e) {
+            throw new ComponentValidationException(key + " must be an absolute http or https URL", e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || (!scheme.equalsIgnoreCase("http") && !scheme.equalsIgnoreCase("https"))) {
+            throw new ComponentValidationException(key + " must be an absolute http or https URL");
+        }
+        if (uri.getHost() == null || uri.getHost().isBlank()) {
+            throw new ComponentValidationException(key + " must be an absolute http or https URL with a host");
+        }
+    }
+
+    /** Returns the trimmed value of {@code name}, or throws if it is absent or blank. */
     private static String requireNonBlank(ComponentModel m, String name) {
         String v = m.get(name);
         if (v == null || v.isBlank()) {
             throw new ComponentValidationException(
-                name + " is required when auth-mode is CLIENT_CREDENTIALS");
+                name + " is required when " + ScimSettings.AUTH_METHOD + " is " + m.get(ScimSettings.AUTH_METHOD));
         }
         return v.trim();
     }

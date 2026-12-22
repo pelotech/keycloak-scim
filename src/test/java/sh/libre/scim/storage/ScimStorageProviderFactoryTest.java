@@ -57,9 +57,20 @@ class ScimStorageProviderFactoryTest {
     // Task 13 — validation
     // ---------------------------------------------------------------------------
 
-    /** ComponentModel with the given auth-mode and extras; reconciler-enabled=false suppresses ReconcilerConfigValidator. */
+    /** ComponentModel with the given auth-method and extras; ldap-reconciler-enabled=false suppresses ReconcilerConfigValidator. */
+    private static ComponentModel componentWithAuthMethod(String authMethod, Map<String, String> extra) {
+        var m = new ComponentModel();
+        m.put(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
+        m.put(ScimSettings.AUTH_METHOD, authMethod);
+        m.put(ScimSettings.LDAP_RECONCILER_ENABLED, "false");
+        extra.forEach(m::put);
+        return m;
+    }
+
+    /** The same with the old auth-mode key, as an old release saved it. The save moves it. */
     private static ComponentModel componentWithAuthMode(String authMode, Map<String, String> extra) {
         var m = new ComponentModel();
+        m.put(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
         m.put("auth-mode", authMode);
         m.put("reconciler-enabled", "false");
         extra.forEach(m::put);
@@ -76,59 +87,59 @@ class ScimStorageProviderFactoryTest {
     @Test
     void clientCredentials_missingClientId_rejected() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-secret", "s",
-            "oauth-token-endpoint", "https://kc/token"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-token-url", "https://kc/token"));
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("oauth-client-id");
+            .hasMessageContaining("auth-oauth-client-id");
     }
 
     @Test
     void clientCredentials_missingClientSecret_rejected() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-token-endpoint", "https://kc/token"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-token-url", "https://kc/token"));
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("oauth-client-secret");
+            .hasMessageContaining("auth-oauth-client-secret");
     }
 
     @Test
     void clientCredentials_missingTokenEndpoint_rejected() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-client-secret", "s"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s"));
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("oauth-token-endpoint");
+            .hasMessageContaining("auth-oauth-token-url");
     }
 
     @Test
     void clientCredentials_malformedTokenEndpoint_rejected() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-client-secret", "s",
-            "oauth-token-endpoint", "not-a-url"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-token-url", "not-a-url"));
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("oauth-token-endpoint");
+            .hasMessageContaining("auth-oauth-token-url");
     }
 
     @Test
     void clientCredentials_allFieldsPresent_accepted() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-client-secret", "s",
-            "oauth-token-endpoint", "https://kc/token"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-token-url", "https://kc/token"));
         assertThatCode(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .doesNotThrowAnyException();
@@ -137,10 +148,10 @@ class ScimStorageProviderFactoryTest {
     @Test
     void clientCredentials_uppercaseScheme_accepted() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-client-secret", "s",
-            "oauth-token-endpoint", "HTTPS://kc/token"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-token-url", "HTTPS://kc/token"));
         assertThatCode(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .doesNotThrowAnyException();
@@ -149,14 +160,14 @@ class ScimStorageProviderFactoryTest {
     @Test
     void clientCredentials_noHost_rejected() {
         var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("CLIENT_CREDENTIALS", Map.of(
-            "oauth-client-id", "id",
-            "oauth-client-secret", "s",
-            "oauth-token-endpoint", "https:///path"));
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-token-url", "https:///path"));
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("oauth-token-endpoint");
+            .hasMessageContaining("auth-oauth-token-url");
     }
 
     @Test
