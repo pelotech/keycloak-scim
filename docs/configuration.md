@@ -1190,7 +1190,10 @@ Keycloak 26.3 and later also accept a form with two dashes between the
 SPI, the provider, and the option:
 `spi-events-listener--scim--dispatch-threads=16` and
 `KC_SPI_EVENTS_LISTENER__SCIM__DISPATCH_THREADS=16`. These versions
-still accept the form with one dash, with no warning.
+still accept the form with one dash, with no warning. Keycloak versions
+before 26.3 ignore the form with two dashes, with no warning, and the
+plugin uses the default. Use the form with one dash if any node runs a
+version before 26.3.
 
 At startup, the plugin logs one INFO line with each value and where it
 came from: `option`, `old -D property`, or `default`. Keycloak does not
