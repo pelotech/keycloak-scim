@@ -1,13 +1,20 @@
 package sh.libre.scim.integration;
 
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dasniko.testcontainers.keycloak.KeycloakContainer;
 import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.testcontainers.containers.ContainerLaunchException;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.output.ToStringConsumer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.utility.DockerImageName;
+import org.testcontainers.utility.MountableFile;
 
 /**
  * The node settings are SPI options. Each test runs its own Keycloak, because
@@ -37,14 +44,26 @@ class KeycloakNodeOptionsIT {
     @Test
     void aBadValueStopsTheStart() {
         var log = new ToStringConsumer();
-        // Keycloak stops, so the wait for its health URL runs until this timeout.
-        try (var keycloak = keycloakWith("KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS", "0", log)
-                .withStartupTimeout(Duration.ofSeconds(45))) {
-            assertThrows(RuntimeException.class, keycloak::start);
+        // A plain container: KeycloakContainer waits for the health URL, and a
+        // Keycloak that stops never serves it. Wait for the error or for the start.
+        try (var keycloak = new GenericContainer<>(DockerImageName.parse(IntegrationTestBase.KEYCLOAK_IMAGE))
+                .withCopyFileToContainer(MountableFile.forHostPath(IntegrationTestBase.PLUGIN_JAR.toPath()),
+                    "/opt/keycloak/providers/keycloak-scim.jar")
+                .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS", "0")
+                .withCommand("start-dev")
+                .withLogConsumer(log)
+                .waitingFor(Wait.forLogMessage(".*(Bad SCIM node setting|Listening on).*", 1)
+                    .withStartupTimeout(Duration.ofMinutes(3)))) {
+            try {
+                keycloak.start();
+            } catch (ContainerLaunchException e) {
+                // Keycloak can exit before Testcontainers checks that it runs.
+            }
 
-            String out = log.toUtf8String();
-            assertTrue(out.contains("spi-events-listener-scim-dispatch-threads is '0'"),
-                "the error names the option and the value: " + out);
+            await().atMost(10, SECONDS).untilAsserted(() -> assertTrue(
+                log.toUtf8String().contains("spi-events-listener-scim-dispatch-threads is '0'"),
+                "the error names the option and the value: " + log.toUtf8String()));
+            assertFalse(log.toUtf8String().contains("Listening on"), "Keycloak must not start: " + log.toUtf8String());
         }
     }
 }
