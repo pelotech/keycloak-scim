@@ -213,7 +213,7 @@ public abstract class IntegrationTestBase {
                 keycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
                     .withProviderLibsFrom(List.of(PLUGIN_JAR))
                     .withNetwork(network)
-                    .withEnv("JAVA_OPTS_APPEND", "-Dscim.roles.refreshDelaySeconds=" + ROLE_REFRESH_DELAY_SECONDS);
+                    .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_ROLE_REFRESH_DELAY_SECONDS", String.valueOf(ROLE_REFRESH_DELAY_SECONDS));
                 keycloak.start();
             }
             return keycloak;
