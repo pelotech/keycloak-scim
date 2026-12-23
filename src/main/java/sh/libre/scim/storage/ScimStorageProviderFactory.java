@@ -26,6 +26,7 @@ import org.keycloak.storage.user.ImportSynchronization;
 import org.keycloak.storage.user.SynchronizationResult;
 
 import sh.libre.scim.config.KeyMove;
+import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.config.StartupKeyMove;
@@ -181,8 +182,14 @@ public class ScimStorageProviderFactory
                 .name(ScimSettings.USERS_BULK_CREATE)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Users: create in bulk from LDAP")
-                .helpText("When on, user creates from LDAP (a sync or a first login) are sent in SCIM /Bulk requests. Default off. The server must support /Bulk. Set -Dscim.dispatch.bulkBatchSize at or below the server's maxOperations. Cannot be used with \"Failures\" set to undo-change or undo-if-temporary.")
+                .helpText("When on, user creates from LDAP (a sync or a first login) are sent in SCIM /Bulk requests. Default off. The server must support /Bulk. Set \"Users: bulk batch size\" at or below the server's maxOperations. Cannot be used with \"Failures\" set to undo-change or undo-if-temporary.")
                 .defaultValue("false")
+                .add()
+                .property()
+                .name(ScimSettings.USERS_BULK_BATCH_SIZE)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Users: bulk batch size")
+                .helpText("The most user creates in one /Bulk request. Set it at or below the server's maxOperations. It must not be larger than the bulk-drain-size node option (default 100). Leave empty to use -Dscim.dispatch.bulkBatchSize if set, else 20.")
                 .add()
                 .property()
                 .name(ScimSettings.GROUPS_ENABLED)
@@ -469,6 +476,20 @@ public class ScimStorageProviderFactory
             throw new ComponentValidationException(
                 ScimSettings.USERS_REQUIRED_ROLE + " names a realm role that does not exist: '"
                 + forMessage(role.trim()) + "'");
+        }
+
+        String batch = model.get(ScimSettings.USERS_BULK_BATCH_SIZE);
+        if (batch != null && batch.isBlank()) {
+            // An emptied field means unset, so the -D fallback applies.
+            cfg.remove(ScimSettings.USERS_BULK_BATCH_SIZE);
+        } else if (batch != null && changed.test(ScimSettings.USERS_BULK_BATCH_SIZE)) {
+            requirePositiveIntIfSet(model, ScimSettings.USERS_BULK_BATCH_SIZE);
+            int drain = NodeSettings.require().bulkDrainSize();
+            if (Integer.parseInt(batch) > drain) {
+                throw new ComponentValidationException(
+                    ScimSettings.USERS_BULK_BATCH_SIZE + " must not be larger than " + drain
+                    + ", the " + NodeSettings.BULK_DRAIN_SIZE + " node option (got " + batch + ")");
+            }
         }
 
         if (changed.test(ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS)

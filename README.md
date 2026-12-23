@@ -297,7 +297,7 @@ calls into one SCIM `/Bulk` request.
 **Turning it on or off.** This is off by default. Per SCIM provider
 component, set `users-bulk-create = true` (*Admin Console → your SCIM
 provider → config*, or the component API). Tune the batch size with
-`-Dscim.dispatch.bulkBatchSize=<K>` on the Keycloak process. The
+`users-bulk-batch-size` on the same component. The
 default is `20`. Set it to at most your SCIM server's advertised
 `maxOperations`. Only the LDAP-import **create** path is batched.
 Replace, delete, and group-membership calls still go one at a time.

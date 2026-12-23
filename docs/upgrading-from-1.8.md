@@ -205,8 +205,9 @@ one user's roles still sends that user at once.
 **Who it affects.** Every component with `propagation-user=true`.
 
 **What to check.** A role removed from a group reaches the SCIM server
-about one minute later, not during the admin's request. The JVM property
-`scim.roles.refreshDelaySeconds` sets the delay. See
+about one minute later, not during the admin's request. The node option
+`role-refresh-delay-seconds` sets the delay. The old JVM property
+`scim.roles.refreshDelaySeconds` still works, with a WARN. See
 [SCIM roles](configuration.md#scim-roles).
 
 **To keep the 1.8.0 behavior.** There is no setting for this.

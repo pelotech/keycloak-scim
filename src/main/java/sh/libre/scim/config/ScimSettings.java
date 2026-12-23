@@ -31,6 +31,7 @@ public final class ScimSettings {
     public static final String USERS_REMOVAL = "users-removal";
     public static final String USERS_EXTENSION_ATTRIBUTES = "users-extension-attributes";
     public static final String USERS_BULK_CREATE = "users-bulk-create";
+    public static final String USERS_BULK_BATCH_SIZE = "users-bulk-batch-size";
     public static final String GROUPS_ENABLED = "groups-enabled";
     public static final String GROUPS_NAME_REGEX = "groups-name-regex";
     public static final String GROUPS_UNDER = "groups-under";
@@ -54,6 +55,7 @@ public final class ScimSettings {
     public static final int DEFAULT_SYNC_EXPORT_PAGE_SIZE = 50;
     public static final int DEFAULT_SYNC_EXPORT_PAGE_MAX_SECONDS = 45;
     public static final int DEFAULT_SYNC_IMPORT_PAGE_SIZE = 100;
+    public static final int DEFAULT_USERS_BULK_BATCH_SIZE = 20;
     public static final String DEFAULT_CONTENT_TYPE = "application/scim+json";
 
     private static final Logger LOGGER = Logger.getLogger(ScimSettings.class);
@@ -137,6 +139,11 @@ public final class ScimSettings {
     public boolean usersCreateOnUpdate() { return bool(USERS_CREATE_ON_UPDATE, false); }
     public List<String> usersExtensionAttributes() { return rawList(USERS_EXTENSION_ATTRIBUTES); }
     public boolean usersBulkCreate() { return bool(USERS_BULK_CREATE, false); }
+    /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
+    public int usersBulkBatchSize() {
+        return positiveInt(USERS_BULK_BATCH_SIZE,
+            NodeSettings.oldBulkBatchSize(DEFAULT_USERS_BULK_BATCH_SIZE));
+    }
     public boolean groupsEnabled() { return bool(GROUPS_ENABLED, false); }
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }
     public String groupsUnder() { return raw(GROUPS_UNDER); }

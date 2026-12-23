@@ -402,7 +402,7 @@ dispatcher pool (`ScimDispatcher.java:65`) and the bulk lane
 | `dispatch-block-warn-seconds` | 10 | `scim.dispatch.blockWarnMs` (milliseconds, rounded up) |
 | `http-max-concurrent` | 32 | `scim.http.maxConcurrent` |
 | `role-refresh-delay-seconds` | 60 | `scim.roles.refreshDelaySeconds` |
-| `bulk-drain-size` | 100 | none (see the bulk batch size below) |
+| `bulk-drain-size` | 20 | none (see the bulk batch size below) |
 
 Ways to set an option:
 
@@ -441,8 +441,13 @@ component (`ScimBulkLane.java:111-120`). So a component cannot send more
 operations in one request than the lane drains.
 
 - A new node option, `bulk-drain-size`, sets how many operations the
-  lane drains at once. The default is 100, or the old
-  `-Dscim.dispatch.bulkBatchSize` value when that is larger.
+  lane drains at once. The default is 20, or the old
+  `-Dscim.dispatch.bulkBatchSize` value when that is larger. The default
+  is not larger: one thread sends the chunks of a drain one after the
+  other, so a larger drain makes a short burst slower. A component with
+  a larger `users-bulk-batch-size` needs a larger `bulk-drain-size`.
+- A failed chunk or component group is logged and skipped. It does not
+  drop the other chunks and groups of the same drain.
 - The code that sends one component's group splits it into chunks of
   that component's `users-bulk-batch-size`.
 - A save rejects a `users-bulk-batch-size` above the `bulk-drain-size`

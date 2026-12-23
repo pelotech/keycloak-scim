@@ -193,9 +193,9 @@ class RoleRefreshSchedulerTest {
     void aSecondStartKeepsTheSameInstanceAndStopClearsIt() {
         var factory = mock(KeycloakSessionFactory.class);
         try {
-            RoleRefreshScheduler.start(factory);
+            RoleRefreshScheduler.start(factory, Duration.ofSeconds(60));
             var first = RoleRefreshScheduler.current();
-            RoleRefreshScheduler.start(factory);
+            RoleRefreshScheduler.start(factory, Duration.ofSeconds(60));
 
             assertThat(first).isNotNull();
             assertThat(RoleRefreshScheduler.current()).isSameAs(first);
