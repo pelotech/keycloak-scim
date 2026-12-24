@@ -40,6 +40,7 @@ public final class ScimSettings {
     public static final String SYNC_IMPORT_MODE = "sync-import-mode";
     public static final String SYNC_IMPORT_PAGE_SIZE = "sync-import-page-size";
     public static final String SYNC_EXPORT = "sync-export";
+    public static final String SYNC_EXPORT_CHANGED_GROUPS = "sync-export-changed-groups";
     public static final String SYNC_EXPORT_PAGE_SIZE = "sync-export-page-size";
     public static final String SYNC_EXPORT_PAGE_MAX_SECONDS = "sync-export-page-max-seconds";
     public static final String SYNC_ON_FAILURE = "sync-on-failure";
@@ -151,6 +152,7 @@ public final class ScimSettings {
     public AdminOnFailure adminOnFailure() { return choice(ADMIN_ON_FAILURE, AdminOnFailure.class, AdminOnFailure.KEEP_CHANGE); }
     public SyncImportMode syncImportMode() { return choice(SYNC_IMPORT_MODE, SyncImportMode.class, SyncImportMode.OFF); }
     public boolean syncExport() { return bool(SYNC_EXPORT, false); }
+    public boolean syncExportChangedGroups() { return bool(SYNC_EXPORT_CHANGED_GROUPS, true); }
     /** Stays a string because {@code SyncErrorPolicy.fromConfig(String)} parses it. */
     public String syncOnFailure() { return raw(SYNC_ON_FAILURE); }
     public boolean ldapReconcilerEnabled() { return bool(LDAP_RECONCILER_ENABLED, false); }

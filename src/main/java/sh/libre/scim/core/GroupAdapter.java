@@ -5,34 +5,92 @@ import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import jakarta.persistence.NoResultException;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
+import de.captaingoldfish.scim.sdk.common.request.PatchRequestOperation;
 import de.captaingoldfish.scim.sdk.common.constants.enums.PatchOp;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import de.captaingoldfish.scim.sdk.common.resources.multicomplex.Member;
 import de.captaingoldfish.scim.sdk.common.resources.complex.Meta;
 import org.jboss.logging.Logger;
+import org.keycloak.component.ComponentModel;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     private static final String GROUP_FILTER_PATTERN_NOTE = GroupAdapter.class.getName() + ".group-filter-pattern";
 
+    /** The provider ID of Keycloak's LDAP group mapper. */
+    static final String LDAP_GROUP_MAPPER = "group-ldap-mapper";
+
+    // The user mappings of this component that belong to the group. A plain
+    // query, so it loads no UserModel and cannot start an LDAP import.
+    private static final String MEMBER_EXTERNAL_IDS = """
+        select distinct r.externalId from UserGroupMembershipEntity m, ScimResource r
+         where m.groupId = :groupId
+           and r.id = m.user.id and r.realmId = :realmId
+           and r.componentId = :componentId and r.type = 'User'
+         order by r.externalId""";
+
     private String displayName;
+    /** Local user IDs read from a remote group by an import. */
     private Set<String> members = new HashSet<String>();
+    /** The remote IDs of the members, sorted, read from a local group. */
+    private List<String> memberExternalIds = List.of();
+    /** Whether {@link #toPatch()} also replaces the member list. Only a sync sets it. */
+    private boolean patchMembers;
 
     public GroupAdapter(KeycloakSession session, String componentId) {
         super(session, componentId, "Group", Logger.getLogger(GroupAdapter.class));
+    }
+
+    /**
+     * An adapter for a sync. Its PATCH also replaces the member list, so one
+     * request repairs lost adds and lost removes.
+     */
+    static GroupAdapter forSync(KeycloakSession session, String componentId) {
+        var adapter = new GroupAdapter(session, componentId);
+        adapter.patchMembers = true;
+        return adapter;
+    }
+
+    /**
+     * Whether Keycloak reads this group's members from LDAP instead of the
+     * database. An LDAP group mapper in any mode other than IMPORT does that
+     * for each group under its groups path. The database then holds only
+     * some of the members, or none.
+     */
+    static boolean membersInLdap(RealmModel realm, GroupModel group) {
+        String path = null;
+        for (var mapper : (Iterable<ComponentModel>) realm.getComponentsStream()
+                .filter(c -> LDAP_GROUP_MAPPER.equals(c.getProviderId()))::iterator) {
+            if ("IMPORT".equals(mapper.get("mode"))) {
+                continue;
+            }
+            String groupsPath = mapper.get("groups.path");
+            if (groupsPath == null || groupsPath.isBlank() || "/".equals(groupsPath)) {
+                return true;
+            }
+            if (path == null) {
+                path = KeycloakModelUtils.buildGroupPath(group);
+            }
+            if (path.equals(groupsPath) || path.startsWith(groupsPath + "/")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public String getDisplayName() {
@@ -152,10 +210,23 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
         if (this.skip) {
             return;
         }
-        this.members = session.users()
-                .getGroupMembersStream(session.getContext().getRealm(), group)
-                .map(x -> x.getId())
-                .collect(Collectors.toSet());
+        if (membersInLdap(realm, group)) {
+            // Only Keycloak's user search sees the LDAP members. It can import
+            // users, so a sync skips these groups and never comes here.
+            this.memberExternalIds = session.users().getGroupMembersStream(realm, group)
+                .map(user -> query("findById", user.getId(), "User").getResultStream().findFirst())
+                .flatMap(Optional::stream)
+                .map(ScimResource::getExternalId)
+                .distinct()
+                .sorted()
+                .toList();
+            return;
+        }
+        this.memberExternalIds = em.createQuery(MEMBER_EXTERNAL_IDS, String.class)
+            .setParameter("groupId", group.getId())
+            .setParameter("realmId", realmId)
+            .setParameter("componentId", componentId)
+            .getResultList();
     }
 
     /**
@@ -196,21 +267,10 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
         group.setId(externalId);
         group.setExternalId(id);
         group.setDisplayName(displayName);
-        if (members.size() > 0) {
-            var groupMembers = new ArrayList<Member>();
-            for (var member : members) {
-                var groupMember = new Member();
-                try {
-                    var userMapping = this.query("findById", member, "User").getSingleResult();
-                    groupMember.setValue(userMapping.getExternalId());
-                    var ref = new URI(String.format("Users/%s", userMapping.getExternalId()));
-                    groupMember.setRef(ref.toString());
-                    groupMembers.add(groupMember);
-                } catch (Exception e) {
-                    LOGGER.error(e);
-                }
-            }
-            group.setMembers(groupMembers);
+        if (!memberExternalIds.isEmpty()) {
+            group.setMembers(memberExternalIds.stream()
+                .map(value -> Member.builder().value(value).ref("Users/" + value).build())
+                .toList());
         }
         if (addMeta) {
             var meta = new Meta();
@@ -270,16 +330,26 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
 
     @Override
     public PatchOpRequest toPatch() {
-        // A group UPDATE (rename / sync-export) carries only the group's own
-        // attributes — never the member list. Membership is maintained
-        // independently by single-member GROUP_MEMBERSHIP delta PATCHes and the
-        // federated-import diff, so re-asserting the whole member list here (a
-        // per-member external-id lookup plus a full-list re-send on every rename)
-        // is both wasteful and unnecessary.
+        // An event update (a rename) sends only the group's own attributes.
+        // Single-member PATCHes send the membership changes. A sync also
+        // replaces the member list: RFC 7644 section 3.5.2.3 says a replace
+        // with no filter replaces all values. So one request repairs a lost
+        // add or a lost remove.
         var nodes = JsonNodeFactory.instance;
-        return new PatchOpRequest(List.of(
+        var ops = new ArrayList<PatchRequestOperation>(List.of(
             ScimPatchOps.replace("displayName", nodes.textNode(displayName)),
             ScimPatchOps.replace("externalId", nodes.textNode(id))));
+        if (patchMembers) {
+            if (memberExternalIds.isEmpty()) {
+                // A replace with an empty list is not clear in RFC 7644. A remove is.
+                ops.add(ScimPatchOps.op(PatchOp.REMOVE, "members", null));
+            } else {
+                var list = nodes.arrayNode();
+                memberExternalIds.forEach(value -> list.add(Member.builder().value(value).build()));
+                ops.add(ScimPatchOps.op(PatchOp.REPLACE, "members", list));
+            }
+        }
+        return new PatchOpRequest(ops);
     }
 
     /**

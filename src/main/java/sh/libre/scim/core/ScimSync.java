@@ -19,8 +19,8 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
 /**
  * Runs a user-storage sync for one SCIM provider component. Import and refresh
  * are selected independently and import runs first for each resource type.
- * User refresh commits one page per transaction; import and group refresh each
- * run in a single transaction. Every part of a sync retries a call three times,
+ * User and group refresh commit one page per transaction; import runs in a
+ * single transaction. Every part of a sync retries a call three times,
  * rather than the ten an interactive call gets. The pages use their own client,
  * with shorter HTTP timeouts.
  *
@@ -38,9 +38,6 @@ public final class ScimSync {
 
     private static final Logger LOGGER = Logger.getLogger(ScimSync.class);
     private static final ScimTracingBridge TRACING = ScimTracingBridge.create();
-
-    /** Above this many groups, warn that the single-transaction group refresh may time out. */
-    static final long GROUP_COUNT_WARNING = 500;
 
     /** One stage of a sync. It counts into {@code counters}, not into the run. */
     @FunctionalInterface
@@ -71,9 +68,11 @@ public final class ScimSync {
     }
 
     /**
-     * Runs one changed-users sync: the user refresh stage only, in
-     * {@link RefreshMode#CHANGED}. It sends new users and the mapped users
-     * whose body hash changed. It needs {@code sync-export=true}.
+     * Runs one changed-users sync: the user refresh stage, then the group
+     * refresh stage, in {@link RefreshMode#CHANGED}. It sends new users and
+     * groups, and the mapped ones whose body hash changed. It needs
+     * {@code sync-export=true}. {@code sync-export-changed-groups=false}
+     * leaves out the groups.
      */
     public static SynchronizationResult runChanged(KeycloakSessionFactory sessionFactory, String realmId,
                                                    ComponentModel model) {
@@ -88,7 +87,7 @@ public final class ScimSync {
 
     /**
      * @param changedOnly true for a changed-users sync, which runs only the
-     *     user refresh and skips unchanged users
+     *     refresh stages and skips unchanged users and groups
      */
     // package-private so a test can pass a fake store
     static SynchronizationResult run(KeycloakSessionFactory sessionFactory, String realmId,
@@ -111,8 +110,7 @@ public final class ScimSync {
             return result;
         }
         boolean users = s.usersEnabled();
-        // A changed sync sends no groups. See RefreshMode.CHANGED.
-        boolean groups = !changedOnly && s.groupsEnabled();
+        boolean groups = s.groupsEnabled() && (!changedOnly || s.syncExportChangedGroups());
         if (!users && !groups) {
             // No stage would run, so there is nothing to hold a lease for.
             return result;
@@ -195,8 +193,8 @@ public final class ScimSync {
             lease.startHeartbeat();
             unlessLost(lost, "role refresh", result, () ->
                 runContained(model, "role refresh", result, () -> completed.set(
-                    refreshUsers(sessionFactory, realmId, model, clock, result, lost,
-                        lease::reportProgress, RefreshMode.ROLE))));
+                    refreshPaged(sessionFactory, realmId, model, clock, result, lost,
+                        lease::reportProgress, RefreshMode.ROLE, false))));
         } finally {
             lease.release();
         }
@@ -236,8 +234,8 @@ public final class ScimSync {
             if (doRefresh) {
                 unlessLost(lost, "user refresh", result, () ->
                     runContained(model, "user refresh", result,
-                        () -> refreshUsers(sessionFactory, realmId, model, clock, result, lost, progress,
-                            userMode)));
+                        () -> refreshPaged(sessionFactory, realmId, model, clock, result, lost, progress,
+                            userMode, false)));
             }
         }
         if (groups) {
@@ -249,17 +247,11 @@ public final class ScimSync {
                                 client.importResources(GroupAdapter::new, counters, progress))));
             }
             if (doRefresh) {
-                // Groups are not paged. This stage has no per-resource guard and
-                // no rollback check between groups, so one fault that poisons the
-                // transaction discards every group mapping the stage wrote. The
-                // group-count warning tells the operator when that exposure grows.
+                // After the users, so a new user has a mapping before a group names it.
                 unlessLost(lost, "group refresh", result, () ->
-                    runContained(model, "group refresh", result, () ->
-                        runInTransaction(sessionFactory, realmId, model, "group refresh", result, progress,
-                            (client, session, counters) -> {
-                                warnIfManyGroups(session, model);
-                                client.refreshResources(GroupAdapter::new, counters, progress);
-                            })));
+                    runContained(model, "group refresh", result,
+                        () -> refreshPaged(sessionFactory, realmId, model, clock, result, lost, progress,
+                            userMode, true)));
             }
         }
     }
@@ -279,36 +271,42 @@ public final class ScimSync {
     }
 
     /**
-     * Refreshes the realm's users one page at a time. One step serves the whole
-     * run, because the step counts throttled users across pages. The runner
-     * gets the page size the step reads with, because that count is also the
-     * throttle threshold.
+     * Refreshes the realm's users, or its groups, one page at a time. One step
+     * serves the whole run, because the step counts throttled resources across
+     * pages. The runner gets the page size the step reads with, because that
+     * count is also the throttle threshold.
      *
      * <p>A run that ends for any reason other than a finished population left
      * users unvisited. That counts as a failure, so the sync result shows it
      * and an operator does not have to read the log to find out.
+     *
+     * @param groups true to send the groups, false to send the users
      */
-    private static boolean refreshUsers(KeycloakSessionFactory sessionFactory, String realmId,
+    private static boolean refreshPaged(KeycloakSessionFactory sessionFactory, String realmId,
                                         ComponentModel model, Clock clock, SynchronizationResult result,
-                                        BooleanSupplier lost, Runnable progress, RefreshMode mode) {
+                                        BooleanSupplier lost, Runnable progress, RefreshMode mode,
+                                        boolean groups) {
         progress.run();
         int pageSize = ScimSettings.of(model).syncExportPageSize();
         var pageBudget = Duration.ofSeconds(ScimSettings.of(model).syncExportPageMaxSeconds());
         // The run's clock, so the page budget and the lease read the same time.
-        var step = new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, lost, progress, mode);
+        var step = groups
+            ? RefreshPageStep.forGroups(sessionFactory, realmId, model, pageBudget, clock, lost, progress, mode)
+            : new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, lost, progress, mode);
+        String type = groups ? "Group" : "User";
         boolean completed;
         try (var ignored = TRACING.startSpan(switch (mode) {
                     case FULL -> "scim.sync.refresh";
                     case CHANGED -> "scim.sync.changedRefresh";
                     case ROLE -> "scim.sync.roleRefresh";
                 },
-                "User", ScimSettings.of(model).endpoint())) {
+                type, ScimSettings.of(model).endpoint())) {
             var outcome = PagedSyncRunner.run(step, pageSize, result);
             completed = outcome.completed();
             if (!completed) {
-                LOGGER.errorf("SCIM user refresh on component %s (%s) stopped at cursor %s because of %s; "
-                    + "the users after that point were not visited",
-                    model.getId(), model.getName(), outcome.cursor(), outcome.stopReason());
+                LOGGER.errorf("SCIM %s refresh on component %s (%s) stopped at cursor %s because of %s; "
+                    + "the resources after that point were not visited",
+                    type, model.getId(), model.getName(), outcome.cursor(), outcome.stopReason());
                 result.increaseFailed();
             }
         }
@@ -419,20 +417,6 @@ public final class ScimSync {
             // place the cause is printed at all.
             LOGGER.errorf(e, "SCIM %s failed on component %s (%s)", stage, model.getId(), model.getName());
             result.increaseFailed();
-        }
-    }
-
-    // package-private so a test can reach it with a mock session
-    static void warnIfManyGroups(KeycloakSession session, ComponentModel model) {
-        try {
-            long groups = session.groups().getGroupsCount(session.getContext().getRealm(), false);
-            if (groups > GROUP_COUNT_WARNING) {
-                LOGGER.warnf("Component %s is refreshing %d groups in a single transaction; with this many "
-                    + "groups the refresh may exceed the transaction timeout", model.getId(), groups);
-            }
-        } catch (RuntimeException e) {
-            // Only a warning; never let counting groups stop the refresh.
-            LOGGER.debugf(e, "Could not count groups for component %s", model.getId());
         }
     }
 }

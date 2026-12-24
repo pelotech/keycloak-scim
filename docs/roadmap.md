@@ -16,9 +16,9 @@ identity provider logins and first logins, internal membership, role,
 and delete events, workflow steps, and a changed users sync that skips
 unchanged users. See [Upgrading from 1.9](upgrading-from-1.9.md).
 
-- **Group stage in the changed users sync.** Not done. The changed
-  users sync sends no groups. With `groups-update-method=put`, a deployment
-  may want it to send the full member lists too.
+- **Group stage in the changed users sync.** Done in 2.0. Both syncs send
+  each group with its full member list, in pages. The changed users sync
+  sends only the groups whose body hash changed.
 - **Coalesce group membership changes.** Not done. Many membership
   changes to one group in a short time each send one PATCH. A background
   flusher could send one change per group. It needs a plan for cluster
@@ -46,13 +46,13 @@ solution touches both.
   `groups-update-method=put` deployments fall back to the existing full
   `replace`. Verified by `GroupMembershipPatchTest` (wire shape) and
   `ScimGroupPropagationIT` (end-to-end add and remove). A group
-  **update** (rename or export sync) on `groups-update-method=patch` now
+  **update** (a rename) on `groups-update-method=patch` now
   also PATCHes only the group's own attributes (`displayName`,
-  `externalId`). `toPatchBuilder` no longer re-asserts the member
-  list, which used to mean a per-member external-ID lookup plus a
-  whole-list re-send on every rename. Membership is now maintained by
-  the delta PATCHes. Verified by
+  `externalId`). Membership is maintained by the delta PATCHes.
+  Verified by
   `GroupMembershipPatchTest.groupUpdatePatchCarriesOnlyAttributesNotMembers`.
+  In 2.0 an export sync also replaces `members`, to repair lost deltas.
+  One query reads the member IDs, so there is no per-member lookup.
   (The `groups-update-method=put` full PUT still must send the whole
   resource. It cannot be a partial update.)
 - **LDAP-federated group membership.** _Done._ Federated users'

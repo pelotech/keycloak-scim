@@ -380,8 +380,9 @@ sync. The LDAP component controls that.
 | --- | --- | --- | --- |
 | `sync-import-mode` | list | `off` | What a sync does with the users and groups on the server. Options: `off`, `match-only`, `create-local`, `delete-remote`. `match-only` links each remote resource to the local one with the same username or email, and changes nothing else. `create-local` also creates a local resource for each remote one with no match. `delete-remote` also deletes each remote resource with no match. Choose `delete-remote` only when Keycloak is the source of truth. |
 | `sync-import-page-size` | integer | `100` | How many resources the import asks for in each page of the server's list (`startIndex` and `count`). Set it at or below the server's page limit. A server may send fewer, and the import then reads on from where the page stopped. |
-| `sync-export` | boolean | `false` | When on, a sync sends every eligible local user and group to the server. This can create enabled users that have no mapping, whatever the value of `users-create-on-update`. With `groups-update-method=patch`, the group stage does not send members. Use it with `sync-import-mode=off` for an export-only sync. |
-| `sync-export-page-size` | integer | `50` | How many users the export sends in each transaction. A failure costs one page, not the whole run. This is also how many throttled users in a row stop the run. |
+| `sync-export` | boolean | `false` | When on, a sync sends every eligible local user and group to the server. This can create enabled users that have no mapping, whatever the value of `users-create-on-update`. The group stage sends each group with all its members, for both values of `groups-update-method`. Use it with `sync-import-mode=off` for an export-only sync. |
+| `sync-export-changed-groups` | boolean | `true` | When on, the changed users sync also sends each new group and each group whose name or members changed. Turn it off for a deployment with very large groups that change often. Then the changed users sync sends no groups, as in 1.x. |
+| `sync-export-page-size` | integer | `50` | How many users, or groups, the export sends in each transaction. A failure costs one page, not the whole run. This is also how many throttled users in a row stop the run. |
 | `sync-export-page-max-seconds` | integer | `45` | The longest time for one export page, checked between users. A page that reaches it saves its work, and the next page continues. It must be less than 300, Keycloak's default transaction timeout. |
 | `sync-on-failure` | list | `auto` | What a sync does when one resource fails. Options: `auto`, `continue`, `stop`. See below. |
 
@@ -421,8 +422,8 @@ work:
 
 | Sync type | What it sends | Suggested period |
 | --- | --- | --- |
-| *Full sync* | Every eligible user, then the import and group stages | Once a day |
-| *Changed users sync* | New users, and mapped users whose SCIM body changed. No import and no groups | Every 15 minutes |
+| *Full sync* | Every eligible user, then the import stages, then every group with its members | Once a day |
+| *Changed users sync* | New users, and mapped users whose SCIM body changed. Then new groups, and mapped groups whose name or members changed. No import | Every 15 minutes |
 
 - The syncs are the safety net for changes that no event sends: a role
   change that a node did not send before it stopped, a change by a
@@ -433,6 +434,21 @@ work:
   of the last body sent. With no change, it sends nothing. When most
   bodies change, for example after a change to `users-extension-attributes`
   or a plugin upgrade, it costs the same as a full sync.
+- A group's hash covers its name and the remote IDs of its members. A
+  membership event does not update the hash. So after an event, the next
+  changed users sync sends that group once more. That send repairs the
+  group if the event's send was lost.
+- A group send carries the whole member list. With `groups-update-method=put`,
+  it is one PUT. With `patch`, it is one PATCH that replaces `displayName`,
+  `externalId`, and `members`. A group with 10,000 members gives a body of
+  about 1 MB.
+- Neither sync sends a group whose members Keycloak reads from LDAP: a
+  group under the groups path of an LDAP group mapper in `READ_ONLY` or
+  `LDAP_ONLY` mode. The database does not hold all of those members, so a
+  send would remove the others on the server. The `scim-ldap-sync` mapper
+  sends those memberships.
+- The first changed users sync after an upgrade to 2.0 sends every group
+  once, because no group has a hash yet.
 - The changed users sync does not use Keycloak's last sync time. Keycloak
   stores no modified time on a user, so the hash is the only way to find
   changed users.
@@ -483,10 +499,10 @@ what the export does:
 - **An export that stops early now reports a failure.** Earlier versions
   did not flag this in the result. The sync result now records a failure.
   The log names the cursor where the run stopped, and the reason.
-- **Groups still export in one transaction.** Keycloak has no paged way to
-  list every group. The plugin logs a warning when a realm has more than
-  500 groups. Exporting that many groups in one transaction may exceed the
-  transaction timeout.
+- **Groups export in pages too.** The group stage reads the group IDs of
+  the realm in order, with the same page size and page time limit. One
+  query reads the members of a group. It loads no user, so it cannot start
+  an LDAP import. Memory holds one page of groups and one member list.
 
 **Transaction timeout.** Paging does not let you lower it. Keycloak wraps the
 whole sync in a transaction of its own. It cancels that transaction at the
@@ -1037,9 +1053,8 @@ the user. The realm must use the `scim` listener.
   plugin does not use them. Only admin API membership changes are sent.
 - A failure after the commit is logged as a warning and not retried.
   With `groups-update-method=put`, the next group update or sync with
-  `sync-export=true` sends the full member list and corrects it. With
-  `groups-update-method=patch` (the default), a sync does not send members, so
-  the membership stays wrong until it changes again.
+  `sync-export=true` sends the full member list and corrects it. This is
+  true for both values of `groups-update-method`.
 
 **Role changes and workflow steps.** Newer Keycloak versions fire more
 internal events. The plugin finds them at startup and uses them when they
