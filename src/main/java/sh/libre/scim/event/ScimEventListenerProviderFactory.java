@@ -14,6 +14,7 @@ import org.keycloak.provider.ProviderConfigProperty;
 import sh.libre.scim.config.NodeSettings;
 
 import sh.libre.scim.core.RoleRefreshScheduler;
+import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.core.ScimMetrics;
 
 public class ScimEventListenerProviderFactory implements EventListenerProviderFactory {
@@ -61,6 +62,8 @@ public class ScimEventListenerProviderFactory implements EventListenerProviderFa
 
     @Override
     public void close() {
+        // The first factory of the plugin to close drains the SCIM queues.
+        ScimDispatcher.drainOnShutdown();
         RoleRefreshScheduler.stop();
     }
 

@@ -8,9 +8,11 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.AbstractKeycloakTransaction;
@@ -76,6 +78,12 @@ public class ScimDispatcher implements AutoCloseable {
     /** Tasks submitted to the pool and not yet finished, queued or running. */
     private static final AtomicInteger PENDING = new AtomicInteger();
 
+    /** True once the node stops. A new task then runs on the caller's thread, not in a queue. */
+    private static volatile boolean draining;
+    private static final AtomicBoolean DRAIN_STARTED = new AtomicBoolean();
+    /** Tasks that failed while the node drained. */
+    private static final AtomicInteger DRAIN_FAILURES = new AtomicInteger();
+
     private static volatile BlockingPolicy backpressurePolicy;
     private static volatile ThreadPoolExecutor asyncExecutor;
 
@@ -103,6 +111,11 @@ public class ScimDispatcher implements AutoCloseable {
                     backpressurePolicy) {
                     @Override
                     public void execute(Runnable task) {
+                        if (draining) {
+                            // Nobody drains the queue after this, so the task must not wait in it.
+                            task.run();
+                            return;
+                        }
                         // One counter around the whole task. The pool's own queue size and
                         // active count leave a gap while a worker takes a task.
                         PENDING.incrementAndGet();
@@ -134,6 +147,88 @@ public class ScimDispatcher implements AutoCloseable {
      */
     public static int pendingAsyncWork() {
         return PENDING.get() + ScimBulkLane.pendingOps();
+    }
+
+    /** Whether the node drains its queues because it stops. */
+    static boolean draining() {
+        return draining;
+    }
+
+    /** Counts {@code tasks} as failed, if the node drains. A failure before the drain does not count. */
+    static void countDrainFailure(int tasks) {
+        if (draining) {
+            DRAIN_FAILURES.addAndGet(tasks);
+        }
+    }
+
+    /** What a drain did. A task is one dispatch task or one bulk create. */
+    record DrainResult(int queued, int sent, int dropped) {}
+
+    /**
+     * Drains the SCIM queues once, when the node stops. Every factory of the
+     * plugin calls this from its close(). Keycloak closes the factories in no
+     * fixed order, so the first one to close does the work, and the JPA
+     * factory has then more chance to be still open. The later calls return
+     * at once.
+     *
+     * <p>It stops the intake first: a new task runs on the caller's thread.
+     * Then it waits up to {@code shutdown-drain-seconds} for the queues to
+     * empty. A task that fails in that time is not retried. The next changed
+     * users sync repairs what the drain did not send.
+     */
+    public static void drainOnShutdown() {
+        if (!DRAIN_STARTED.compareAndSet(false, true)) {
+            return;
+        }
+        int seconds;
+        try {
+            seconds = NodeSettings.require().shutdownDrainSeconds();
+        } catch (IllegalStateException e) {
+            return; // the node never started, so nothing is queued
+        }
+        if (seconds == 0) {
+            return;
+        }
+        draining = true;
+        if (pendingAsyncWork() == 0) {
+            return;
+        }
+        LOGGER.infof("SCIM shutdown drain: %d queued tasks, waiting up to %d s", pendingAsyncWork(), seconds);
+        var result = drain(ScimDispatcher::pendingAsyncWork, DRAIN_FAILURES::get, seconds * 1000L);
+        if (result.dropped() == 0) {
+            LOGGER.infof("SCIM shutdown drain: %d queued tasks sent", result.sent());
+        } else {
+            LOGGER.warnf("SCIM shutdown drain: %d of %d queued tasks sent, %d dropped. The next changed users "
+                + "sync sends what was dropped.", result.sent(), result.queued(), result.dropped());
+        }
+    }
+
+    /** Ends a drain, so that a unit test leaves the pool as it found it. */
+    static void endDrainForTest() {
+        draining = false;
+        DRAIN_STARTED.set(false);
+    }
+
+    /**
+     * Waits until {@code pending} is zero or the time limit ends. A task still
+     * pending at the limit, or one that failed, counts as dropped.
+     */
+    static DrainResult drain(IntSupplier pending, IntSupplier failures, long limitMillis) {
+        int queued = pending.getAsInt();
+        int failedBefore = failures.getAsInt();
+        long deadline = System.nanoTime() + limitMillis * 1_000_000L;
+        while (pending.getAsInt() > 0 && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(20);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        int left = Math.max(0, pending.getAsInt());
+        int done = Math.max(0, queued - left);
+        int failed = Math.min(done, failures.getAsInt() - failedBefore);
+        return new DrainResult(queued, done - failed, left + failed);
     }
 
     /**
@@ -327,6 +422,7 @@ public class ScimDispatcher implements AutoCloseable {
                         op.accept(new ScimClient(component, workerSession), workerSession);
                     });
                 } catch (RuntimeException e) {
+                    countDrainFailure(1);
                     LOGGER.errorf(e, "scim async dispatch failed for component %s", componentId);
                 }
             });
@@ -398,6 +494,7 @@ public class ScimDispatcher implements AutoCloseable {
                                 new ScimClient(component, ws).create(UserAdapter::new, u);
                             });
                         } catch (RuntimeException e) {
+                            countDrainFailure(1);
                             LOGGER.errorf(e, "scim dispatchUserCreate failed for component %s", componentId);
                         }
                     });
