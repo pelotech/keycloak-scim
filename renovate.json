@@ -1,6 +1,56 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "local>mitodl/.github:renovate-config"
+    "config:best-practices"
+  ],
+  "minimumReleaseAge": "7 days",
+  "packageRules": [
+    {
+      "description": "The Keycloak libraries set the oldest supported Keycloak (the compile baseline). Raise them on purpose, not with a bot.",
+      "matchPackageNames": [
+        "org.keycloak:**"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "One PR for all GitHub Actions updates (CI only, checked by CI itself)",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "github-actions"
+    },
+    {
+      "description": "The newest Keycloak that CI tests. The tag is a plain version in the CI matrix, so it cannot hold a digest.",
+      "matchPackageNames": [
+        "quay.io/keycloak/keycloak"
+      ],
+      "pinDigests": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The newest Keycloak in the CI matrix: the second entry. The first entry is the oldest supported Keycloak and stays.",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/ci\\.yml$/"
+      ],
+      "matchStrings": [
+        "keycloak: \\[\"[^\"]+\", \"(?<currentValue>[^\"]+)\"\\]"
+      ],
+      "depNameTemplate": "quay.io/keycloak/keycloak",
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The doc line that names the Keycloak versions CI tests",
+      "managerFilePatterns": [
+        "/^docs/migration-from-mitodl\\.md$/"
+      ],
+      "matchStrings": [
+        "against Keycloak [0-9.]+ and (?<currentValue>[0-9.]+) on every pull request"
+      ],
+      "depNameTemplate": "quay.io/keycloak/keycloak",
+      "datasourceTemplate": "docker"
+    }
   ]
 }
