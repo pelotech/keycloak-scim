@@ -142,8 +142,9 @@ tasks.register<Test>("integrationTest") {
     // Each fork has its own containers, network, and WireMock port, so
     // classes can run side by side. A class starts the directory server and
     // the SCIM sink it uses, and stops them after. One fork per two cores,
-    // at most four: two on a 4-vCPU CI runner, where each fork also holds a
-    // Keycloak heap.
+    // at most six: two on a 4-vCPU CI runner, where each fork also holds a
+    // Keycloak heap. On a 14-core laptop, six forks ran the suite about 15%
+    // faster than four.
     //
     // Two settings tune this:
     //   -PitForks=N              forks at a time (default: as above). Use 1
@@ -154,7 +155,7 @@ tasks.register<Test>("integrationTest") {
     //                            fork across classes; each class deletes its
     //                            realms at the end.
     maxParallelForks = providers.gradleProperty("itForks").map(String::toInt)
-        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4))
+        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 6))
     val sharedKeycloak = providers.gradleProperty("itSharedKeycloak").map(String::toBoolean).getOrElse(true)
     forkEvery = if (sharedKeycloak) 0 else 1
     systemProperty("it.sharedKeycloak", sharedKeycloak.toString())

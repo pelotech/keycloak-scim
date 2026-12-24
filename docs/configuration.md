@@ -1301,7 +1301,7 @@ Test aids and test settings. Leave them unset in production.
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.0.8` | integration and performance tests | Overrides the Keycloak base image. The `integrationTestImage` task builds the test image from it once per run: it adds the plugin JAR and runs the Keycloak build step, so each test container starts with `start --optimized`. The CI matrix uses this to verify both the minimum and the latest tested 26.x release. Not relevant to production. |
 | `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the old `-Dscim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
 | `-PitSharedKeycloak` (Gradle) | `true` | `integrationTest` | When `true`, each test fork keeps one Keycloak across test classes, and each class deletes its realms at the end. When `false`, each class runs in a new JVM with its own Keycloak: full isolation, but about 30% slower. The directory server and the SCIM sink start once per class in both modes. Not relevant to production. |
-| `-PitForks` (Gradle) | one per two CPU cores, 1 to 4 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
+| `-PitForks` (Gradle) | one per two CPU cores, 1 to 6 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
 
 ## What's NOT configurable (by design)
 
