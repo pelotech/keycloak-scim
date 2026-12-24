@@ -23,8 +23,9 @@ import static org.awaitility.Awaitility.await;
  *
  * <p>Adding N members to one group fires N {@code GROUP_MEMBERSHIP} events;
  * each produces a group write (a single-member delta PATCH when
- * {@code group-patchOp=true}, or a full-member-list PUT when false) plus a
- * user PUT (the member's own replace). A debounce could collapse the N group
+ * {@code groups-update-method=patch}, or a full-member-list PUT with
+ * {@code put}). A user PUT follows only when the group gives a role that
+ * SCIM sends. A debounce could collapse the N group
  * writes to one, but the N user PUTs are on distinct users and can't be
  * coalesced. This reports both so the coalescing ceiling (2N -> N+1) is
  * concrete rather than hypothetical.
@@ -64,8 +65,8 @@ class ScimGroupMembershipBurstPerfTest extends PerfTestBase {
         stubScimGroupPatchOk();
 
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-            cfg.putSingle("propagation-group", "true");
-            cfg.putSingle("group-patchOp", String.valueOf(groupPatchOp));
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", groupPatchOp ? "patch" : "put");
         });
         enableScimEventListener(r.realm());
 
@@ -84,7 +85,7 @@ class ScimGroupMembershipBurstPerfTest extends PerfTestBase {
 
         var notes = new LinkedHashMap<String, String>();
         notes.put("membershipCount", String.valueOf(N));
-        notes.put("group-patchOp", String.valueOf(groupPatchOp));
+        notes.put("groups-update-method", groupPatchOp ? "patch" : "put");
 
         report.timedWithNotes("bulkMembershipAdd", label, N, notes, () -> {
             for (String uid : userIds) {
