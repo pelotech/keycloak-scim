@@ -1,0 +1,79 @@
+package sh.libre.scim.core;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.Tags;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics;
+
+/**
+ * The plugin's meters, on Micrometer's global registry.
+ *
+ * <p>With {@code metrics-enabled=true}, Keycloak adds its Prometheus registry
+ * to the global registry, and the meters show on {@code /metrics} on the
+ * management port. With metrics off, the global registry has no child
+ * registry, and a meter call does almost nothing.
+ *
+ * <p>Tags never hold user IDs, group IDs, URLs, or status codes. So the
+ * number of series stays bounded.
+ */
+public final class ScimMetrics {
+
+    private static final AtomicBoolean REGISTERED = new AtomicBoolean();
+
+    private ScimMetrics() {}
+
+    /** Registers the gauges and the counters. Only the first call registers them. */
+    public static void register() {
+        if (!REGISTERED.compareAndSet(false, true)) {
+            return;
+        }
+        var registry = Metrics.globalRegistry;
+        Gauge.builder("keycloak.scim.async.pending", ScimDispatcher::pendingAsyncWork)
+            .description("Async SCIM work on this node that is queued or running")
+            .register(registry);
+        Gauge.builder("keycloak.scim.bulk.queue.size", ScimBulkLane::queuedOps)
+            .description("User creates in the bulk lane queue")
+            .register(registry);
+        // A class object stays reachable, so the weak reference of the counter never clears.
+        FunctionCounter.builder("keycloak.scim.backpressure.warnings", ScimMetrics.class,
+                c -> ScimDispatcher.backpressureWarnings())
+            .description("Warnings that a full SCIM queue blocked a caller")
+            .tag("queue", "dispatch")
+            .register(registry);
+        FunctionCounter.builder("keycloak.scim.backpressure.warnings", ScimMetrics.class,
+                c -> ScimBulkLane.backpressureWarnings())
+            .description("Warnings that a full SCIM queue blocked a caller")
+            .tag("queue", "bulk")
+            .register(registry);
+    }
+
+    /** Adds the built-in executor meters for the dispatch pool. */
+    static void bindDispatchExecutor(ExecutorService executor) {
+        new ExecutorServiceMetrics(executor, "scim-dispatch", Tags.empty()).bindTo(Metrics.globalRegistry);
+    }
+
+    /** Records one SCIM operation, with its retries. */
+    static void recordRequest(String realm, String component, String resource, String operation,
+                              String outcome, long nanos) {
+        Timer.builder("keycloak.scim.requests")
+            .description("SCIM operations sent to the SCIM server, with their retries")
+            .tags("realm", realm, "component", component, "resource", resource,
+                "operation", operation, "outcome", outcome)
+            .register(Metrics.globalRegistry)
+            .record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    /** The outcome tag for an HTTP status. */
+    static String outcome(int status) {
+        if (status >= 200 && status < 300) {
+            return "success";
+        }
+        return status >= 500 ? "server_error" : "client_error";
+    }
+}

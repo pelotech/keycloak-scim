@@ -6,9 +6,10 @@
   "minimumReleaseAge": "7 days",
   "packageRules": [
     {
-      "description": "The Keycloak libraries set the oldest supported Keycloak (the compile baseline). Raise them on purpose, not with a bot.",
+      "description": "The Keycloak libraries, and the Micrometer version that Keycloak ships, set the oldest supported Keycloak (the compile baseline). Raise them on purpose, not with a bot.",
       "matchPackageNames": [
-        "org.keycloak:**"
+        "org.keycloak:**",
+        "io.micrometer:**"
       ],
       "enabled": false
     },

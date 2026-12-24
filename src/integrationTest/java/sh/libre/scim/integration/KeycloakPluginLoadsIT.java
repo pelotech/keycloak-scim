@@ -73,11 +73,11 @@ class KeycloakPluginLoadsIT {
 
     @Test
     void scimReconcileResourceIsReachable() throws Exception {
-        // RealmResourceProviders aren't surfaced via serverInfo, so probe the
+        // Admin API extensions aren't surfaced via serverInfo, so probe the
         // route directly. POST with a bogus componentId: our handler returns
         // 404 with a JSON error body, which distinguishes "route registered,
         // component not found" from "route doesn't exist at all" (a plain
-        // Keycloak 404 HTML page). The route requires an admin token, and the
+        // Keycloak 404). The route requires an admin token, and the
         // master admin holds manage-users through the admin realm role.
         var admin = AdminClients.forContainer(keycloak);
         var response = postToReconcile("nope", admin.tokenManager().getAccessTokenString());
@@ -99,7 +99,7 @@ class KeycloakPluginLoadsIT {
     private static java.net.http.HttpResponse<String> postToReconcile(
             String componentId, String token) throws Exception {
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(
-            keycloak.getAuthServerUrl() + "/realms/master/scim-reconcile/" + componentId))
+            keycloak.getAuthServerUrl() + "/admin/realms/master/scim/components/" + componentId + "/reconcile"))
             .POST(java.net.http.HttpRequest.BodyPublishers.noBody());
         if (token != null) {
             request.header("Authorization", "Bearer " + token);

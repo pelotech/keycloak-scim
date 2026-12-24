@@ -62,13 +62,6 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
     private static final String SCIM_ID_ENGINEERS_TEAM = "bbbbbbbb-0000-0000-0000-0000000team2";
 
     /**
-     * Threshold is irrelevant to the member-presence group phase (it only gates
-     * the user phase), but {@code postReconcile} requires a value. Use the normal
-     * value the reconciler ITs use so freshly-imported users stay fresh.
-     */
-    private static final long RECONCILE_THRESHOLD_HOURS = 48;
-
-    /**
      * Provisions the federated {@code engineers} group with both seeded members
      * (alice, bob) deterministically, using the two-sync pattern from
      * {@code ScimLdapGroupMembershipIT}. Returns after the member-add PATCHes are
@@ -147,8 +140,8 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
             // so the background scheduler is intentionally left out of the way: an
             // additional timer firing on its own would only add scim-dispatch /
             // LDAP-connection churn with no extra coverage. We still enable the
-            // reconciler so the group phase is wired; postReconcile overrides the
-            // threshold per call.
+            // reconciler so the group phase is wired. postReconcile sends no
+            // threshold, so the pass uses the 48-hour setting below.
             cfg.putSingle("ldap-reconciler-enabled", "true");
             cfg.putSingle("ldap-reconciler-interval-seconds", "3600");
             cfg.putSingle("ldap-reconciler-stale-threshold-seconds", "172800");
@@ -235,7 +228,7 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
             triggerFullSync(r);
             awaitGroupHasNoMembers(r, "engineers");
 
-            var resp = postReconcile(r.name(), componentId, RECONCILE_THRESHOLD_HOURS);
+            var resp = postReconcile(r.name(), componentId, null);
             assertEquals(200, resp.statusCode(),
                 "reconcile should succeed; body was: " + resp.body());
 
@@ -306,7 +299,7 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
             // for the drain so the member-presence read is deterministic.
             awaitGroupHasNoMembers(r, "engineers");
 
-            var resp = postReconcile(r.name(), componentId, RECONCILE_THRESHOLD_HOURS);
+            var resp = postReconcile(r.name(), componentId, null);
             assertEquals(200, resp.statusCode(),
                 "reconcile should succeed; body was: " + resp.body());
 
@@ -355,7 +348,7 @@ class ScimGroupReconcileIT extends IntegrationTestBase {
         assertTrue(r.realm().groups().group(engineers.getId()).members().size() >= 1,
             "engineers must still hold its members before reconcile");
 
-        var resp = postReconcile(r.name(), componentId, RECONCILE_THRESHOLD_HOURS);
+        var resp = postReconcile(r.name(), componentId, null);
         assertEquals(200, resp.statusCode(),
             "reconcile should succeed; body was: " + resp.body());
 

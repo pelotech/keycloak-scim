@@ -120,6 +120,7 @@ public class ScimDispatcher implements AutoCloseable {
                         }
                     }
                 };
+                ScimMetrics.bindDispatchExecutor(asyncExecutor);
             }
             return asyncExecutor;
         }
@@ -138,8 +139,7 @@ public class ScimDispatcher implements AutoCloseable {
     /**
      * Count of back-pressure WARN events emitted by the dispatch pool, for
      * operational visibility (a rising count means a slow/wedged SCIM sink is
-     * throttling syncs). Not wired to a metrics endpoint — the per-interval
-     * WARN log is the primary operator signal.
+     * throttling syncs). {@link ScimMetrics} exports it to {@code /metrics}.
      */
     public static long backpressureWarnings() {
         var policy = backpressurePolicy;

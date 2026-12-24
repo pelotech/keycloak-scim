@@ -134,7 +134,7 @@ public class UserAdapter extends Adapter<UserModel, User> {
                 .sorted()
                 .toArray(String[]::new);
         setRoles(roles);
-        boolean scimSkip = StringUtils.equals(user.getFirstAttribute("scim-skip"), "true");
+        boolean scimSkip = "true".equals(user.getFirstAttribute("scim-skip"));
         this.skip = scimSkip || skippedByPropagationRole(user);
         var extModel = getModel();
         // Map.get, not MultivaluedMap.getList: getList is compute(key, absent ->

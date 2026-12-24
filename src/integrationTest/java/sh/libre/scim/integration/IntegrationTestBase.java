@@ -213,6 +213,7 @@ public abstract class IntegrationTestBase {
                 keycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
                     .withProviderLibsFrom(List.of(PLUGIN_JAR))
                     .withNetwork(network)
+                    .withEnabledMetrics()
                     .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_ROLE_REFRESH_DELAY_SECONDS", String.valueOf(ROLE_REFRESH_DELAY_SECONDS));
                 keycloak.start();
             }
@@ -1014,22 +1015,39 @@ public abstract class IntegrationTestBase {
     /** Realms that already have {@link #RECONCILE_CLIENT_ID} provisioned. */
     private static final Set<String> reconcileClientRealms = ConcurrentHashMap.newKeySet();
 
+    /** Stale threshold of 48 hours, in seconds. */
+    protected static final long FORTY_EIGHT_HOURS = 48 * 3600L;
+
+    /**
+     * Runs one reconcile pass. A null {@code staleThresholdSeconds} sends no
+     * query parameter, so the pass uses the component setting.
+     */
     protected HttpResponse<String> postReconcile(
-            String realmName, String componentId, long thresholdHours) throws Exception {
-        return postReconcile(realmName, componentId, thresholdHours, reconcileToken(realmName));
+            String realmName, String componentId, Long staleThresholdSeconds) throws Exception {
+        return postReconcile(realmName, componentId, staleThresholdSeconds, reconcileToken(realmName));
     }
 
     /**
-     * Same as {@link #postReconcile(String, String, long)} but with a caller-supplied
+     * Runs one reconcile pass in which every federated user is stale. The
+     * smallest threshold is 1 second, so the helper first waits a bit more
+     * than 1 second. Then each last-seen time from before the call is stale.
+     */
+    protected HttpResponse<String> postReconcileAllStale(String realmName, String componentId) throws Exception {
+        Thread.sleep(1100);
+        return postReconcile(realmName, componentId, 1L);
+    }
+
+    /**
+     * Same as {@link #postReconcile(String, String, Long)} but with a caller-supplied
      * bearer token. Pass null to send the request with no Authorization header.
      */
     protected HttpResponse<String> postReconcile(
-            String realmName, String componentId, long thresholdHours, String token) throws Exception {
+            String realmName, String componentId, Long staleThresholdSeconds, String token) throws Exception {
         var http = HttpClient.newHttpClient();
         var request = HttpRequest.newBuilder(URI.create(
-            keycloak().getAuthServerUrl() + "/realms/" + realmName
-                + "/scim-reconcile/" + componentId
-                + "?thresholdHours=" + thresholdHours))
+            keycloak().getAuthServerUrl() + "/admin/realms/" + realmName
+                + "/scim/components/" + componentId + "/reconcile"
+                + (staleThresholdSeconds == null ? "" : "?staleThresholdSeconds=" + staleThresholdSeconds)))
             .POST(HttpRequest.BodyPublishers.noBody());
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
@@ -1038,15 +1056,14 @@ public abstract class IntegrationTestBase {
     }
 
     /**
-     * Returns a fresh access token that passes the /scim-reconcile authorization
-     * check for the given realm.
+     * Returns a fresh access token of the given realm that may call the
+     * reconcile route of that realm.
      *
-     * <p>The endpoint verifies the token against the realm in the request path,
-     * so the master admin client cannot stand in here. The first call for a
-     * realm creates a confidential client with a service account and grants
-     * that account the realm-management manage-users role; later calls reuse it
-     * and just mint a new token, which keeps the helper safe for test classes
-     * that run longer than the realm's access-token lifespan.
+     * <p>The first call for a realm creates a confidential client with a
+     * service account and grants that account the realm-management
+     * manage-users role; later calls reuse it and just mint a new token, which
+     * keeps the helper safe for test classes that run longer than the realm's
+     * access-token lifespan.
      */
     protected String reconcileToken(String realmName) throws Exception {
         if (reconcileClientRealms.add(realmName)) {
@@ -1059,7 +1076,8 @@ public abstract class IntegrationTestBase {
      * Creates a confidential client in the realm with service accounts enabled,
      * using {@link #SERVICE_ACCOUNT_SECRET} as its secret. When
      * {@code grantManageUsers} is set, the client's service-account user is
-     * given the realm-management manage-users role.
+     * given the realm-management manage-users role. The client gets the
+     * kc-admin-api client scope when the realm has it.
      */
     protected void createServiceAccountClient(
             String realmName, String clientId, boolean grantManageUsers) {
@@ -1080,11 +1098,18 @@ public abstract class IntegrationTestBase {
             }
         }
 
+        String clientUuid = realm.clients().findByClientId(clientId).get(0).getId();
+        // Keycloak 26.8.2 and later accept an admin API token only with the
+        // kc-admin-api scope. Older versions have no such scope.
+        realm.clientScopes().findAll().stream()
+            .filter(scope -> "kc-admin-api".equals(scope.getName()))
+            .findFirst()
+            .ifPresent(scope -> realm.clients().get(clientUuid).addDefaultClientScope(scope.getId()));
+
         if (!grantManageUsers) {
             return;
         }
 
-        String clientUuid = realm.clients().findByClientId(clientId).get(0).getId();
         var serviceAccount = realm.clients().get(clientUuid).getServiceAccountUser();
         String realmManagementUuid = realm.clients().findByClientId("realm-management").get(0).getId();
         var manageUsers = realm.clients().get(realmManagementUuid)
@@ -1163,32 +1188,43 @@ public abstract class IntegrationTestBase {
         throw last;
     }
 
-    private static final java.util.regex.Pattern PENDING_LINE =
-        java.util.regex.Pattern.compile("SCIM async work pending: (\\d+)");
+    /**
+     * Reads the {@code keycloak_scim_*} series from {@code /metrics} on the
+     * management port of the shared Keycloak. The key is the series name
+     * with its labels, as Prometheus writes it.
+     */
+    protected static java.util.Map<String, Double> scimMetrics() throws Exception {
+        var response = HttpClient.newHttpClient().send(
+            HttpRequest.newBuilder(URI.create(keycloak().getMgmtServerUrl() + "/metrics")).GET().build(),
+            HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("unexpected /metrics response " + response.statusCode());
+        }
+        var series = new java.util.TreeMap<String, Double>();
+        for (String line : response.body().split("\n")) {
+            int space = line.lastIndexOf(' ');
+            if (line.startsWith("keycloak_scim_") && space > 0) {
+                series.put(line.substring(0, space), Double.parseDouble(line.substring(space + 1)));
+            }
+        }
+        return series;
+    }
 
     /**
      * Waits until the shared Keycloak has no async SCIM work queued or
      * running, for 30 seconds at most. Use it before a check that a SCIM
      * call did not occur: when the work is done, a call that did not occur
-     * will not occur later. Two zero reads in a row are required, 100 ms
-     * apart. The metrics endpoint is read through the master realm, so the
-     * test realm gets no extra client or user.
+     * will not occur later. Two zero reads of
+     * {@code keycloak_scim_async_pending} in a row are required, 100 ms apart.
      */
     protected static void awaitScimIdle() {
-        var http = HttpClient.newHttpClient();
         int[] zeros = {0};
         await().atMost(30, SECONDS).pollInterval(100, java.util.concurrent.TimeUnit.MILLISECONDS).until(() -> {
-            var request = HttpRequest.newBuilder(URI.create(
-                    keycloak().getAuthServerUrl() + "/realms/master/scim-reconcile/metrics"))
-                .header("Authorization", "Bearer " + admin().tokenManager().getAccessTokenString())
-                .GET().build();
-            var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-            var m = PENDING_LINE.matcher(response.body());
-            if (response.statusCode() != 200 || !m.find()) {
-                throw new IllegalStateException("unexpected metrics response " + response.statusCode()
-                    + ": " + response.body());
+            Double pending = scimMetrics().get("keycloak_scim_async_pending");
+            if (pending == null) {
+                throw new IllegalStateException("/metrics has no keycloak_scim_async_pending");
             }
-            zeros[0] = Integer.parseInt(m.group(1)) == 0 ? zeros[0] + 1 : 0;
+            zeros[0] = pending == 0 ? zeros[0] + 1 : 0;
             return zeros[0] >= 2;
         });
     }

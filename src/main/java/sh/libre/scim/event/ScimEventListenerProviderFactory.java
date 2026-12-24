@@ -14,6 +14,7 @@ import org.keycloak.provider.ProviderConfigProperty;
 import sh.libre.scim.config.NodeSettings;
 
 import sh.libre.scim.core.RoleRefreshScheduler;
+import sh.libre.scim.core.ScimMetrics;
 
 public class ScimEventListenerProviderFactory implements EventListenerProviderFactory {
 
@@ -30,6 +31,7 @@ public class ScimEventListenerProviderFactory implements EventListenerProviderFa
         var settings = NodeSettings.read(config::get, System::getProperty);
         NodeSettings.install(settings);
         LOGGER.info(settings.summary());
+        ScimMetrics.register();
     }
 
     @Override

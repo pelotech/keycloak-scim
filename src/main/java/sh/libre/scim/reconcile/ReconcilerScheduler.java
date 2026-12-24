@@ -41,8 +41,7 @@ public final class ReconcilerScheduler {
 
         long intervalSeconds = parseLong(
             ScimSettings.of(component).ldapReconcilerIntervalSeconds(), 86400L);
-        long thresholdSeconds = parseLong(
-            ScimSettings.of(component).ldapReconcilerStaleThresholdSeconds(), 172800L);
+        long thresholdSeconds = staleThresholdSeconds(component);
         Duration threshold = Duration.ofSeconds(thresholdSeconds);
 
         String componentId = component.getId();
@@ -86,6 +85,11 @@ public final class ReconcilerScheduler {
         if (timer.cancelTask(taskName) != null) {
             LOGGER.infof("Reconciler %s cancelled", taskName);
         }
+    }
+
+    /** The component's stale threshold in seconds. Default 172800 (48 hours). */
+    static long staleThresholdSeconds(ComponentModel component) {
+        return parseLong(ScimSettings.of(component).ldapReconcilerStaleThresholdSeconds(), 172800L);
     }
 
     private static long parseLong(String s, long fallback) {

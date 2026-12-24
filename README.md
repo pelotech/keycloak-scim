@@ -22,7 +22,11 @@ What's added relative to upstream:
 - **LDAP-deletion reconciler.** A configurable periodic task closes a
   gap in upstream Keycloak (issue
   [#35235](https://github.com/keycloak/keycloak/issues/35235)). Users
-  deleted from LDAP no longer linger on the SCIM server.
+  deleted from LDAP no longer linger on the SCIM server. An admin API
+  route runs a pass on demand.
+- **Prometheus metrics.** SCIM request counts and times, queue sizes,
+  and back-pressure warnings show on Keycloak's `/metrics`. See
+  [Metrics](docs/configuration.md#metrics).
 - **Optional missing user mapping recovery.** Each destination can enable
   `users-create-on-update` for eligible interactive updates, including
   edits to disabled users. It defaults to off. LDAP re-imports never
@@ -505,7 +509,7 @@ Full reference and additional examples are in
   after 1.8.0, and how to keep the 1.8.0 behavior. Read it before you
   upgrade.
 - [`docs/configuration.md`](docs/configuration.md): every setting,
-  attribute, endpoint, and JVM property.
+  attribute, endpoint, metric, and JVM property.
 - [`docs/tracing.md`](docs/tracing.md): OpenTelemetry tracing. What is
   instrumented, how to enable it, and examples for Jaeger and Tempo.
 - [`docs/ldap-federation-support.md`](docs/ldap-federation-support.md):

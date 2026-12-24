@@ -11,10 +11,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Authorization on the /scim-reconcile/* routes. Keycloak does not
- * authenticate RealmResourceProvider routes, so the provider does it itself:
- * every route needs a bearer token issued by the realm in the request path,
- * belonging to a user who holds that realm's manage-users admin role.
+ * Authorization on the reconcile route of the admin API,
+ * {@code /admin/realms/{realm}/scim/...}. Keycloak checks the token, and the
+ * route requires manage-users on the realm in the path.
  *
  * <p>The reconcile route runs a real deprovisioning pass, so an open route
  * would let any caller who guessed a component id delete a realm's users from
@@ -24,19 +23,15 @@ class ScimReconcileAuthIT extends IntegrationTestBase {
 
     private static final String CLIENT_WITHOUT_ROLE = "it-no-admin-role";
 
-    // ---------- reconcile route ----------
-
     @Test
     void reconcile_withoutToken_is401() throws Exception {
         var r = newRealmWithScimAndLdap();
         String componentId = scimComponent(r.realm()).getId();
 
-        var response = postReconcile(r.name(), componentId, 48, null);
+        var response = postReconcile(r.name(), componentId, FORTY_EIGHT_HOURS, null);
 
         assertEquals(401, response.statusCode(),
             "no Authorization header must not reach the reconciler; body was: " + response.body());
-        assertTrue(response.body().contains("\"error\""),
-            "expected our JSON error body, got: " + response.body());
     }
 
     @Test
@@ -44,25 +39,10 @@ class ScimReconcileAuthIT extends IntegrationTestBase {
         var r = newRealmWithScimAndLdap();
         String componentId = scimComponent(r.realm()).getId();
 
-        var response = postReconcile(r.name(), componentId, 48, "not-a-jwt");
+        var response = postReconcile(r.name(), componentId, FORTY_EIGHT_HOURS, "not-a-jwt");
 
         assertEquals(401, response.statusCode(),
             "an unverifiable token must be rejected; body was: " + response.body());
-    }
-
-    @Test
-    void reconcile_withTokenFromAnotherRealm_is401() throws Exception {
-        var r = newRealmWithScimAndLdap();
-        String componentId = scimComponent(r.realm()).getId();
-
-        // The master admin can administer this realm through the admin REST
-        // API, but its token is issued by the master realm. Keycloak verifies
-        // a bearer token against the realm of the current request, so it does
-        // not authenticate here.
-        var response = postReconcile(r.name(), componentId, 48, masterAdminToken());
-
-        assertEquals(401, response.statusCode(),
-            "a token from another realm must not authenticate; body was: " + response.body());
     }
 
     @Test
@@ -72,30 +52,39 @@ class ScimReconcileAuthIT extends IntegrationTestBase {
         createServiceAccountClient(r.name(), CLIENT_WITHOUT_ROLE, false);
 
         var response = postReconcile(
-            r.name(), componentId, 48, serviceAccountToken(r.name(), CLIENT_WITHOUT_ROLE));
+            r.name(), componentId, FORTY_EIGHT_HOURS, serviceAccountToken(r.name(), CLIENT_WITHOUT_ROLE));
 
         assertEquals(403, response.statusCode(),
             "an authenticated caller without manage-users must be refused; body was: "
                 + response.body());
-        assertTrue(response.body().contains("manage-users"),
-            "expected the error body to name the missing role, got: " + response.body());
     }
 
     @Test
-    void reconcile_withTokenHoldingTheRole_is200() throws Exception {
+    void reconcile_withRealmTokenHoldingTheRole_is200() throws Exception {
         var r = newRealmWithScimAndLdap();
         String componentId = scimComponent(r.realm()).getId();
 
         // reconcileToken provisions a realm-local service account holding
         // realm-management manage-users.
-        var response = postReconcile(r.name(), componentId, 48);
+        var response = postReconcile(r.name(), componentId, FORTY_EIGHT_HOURS);
 
         assertEquals(200, response.statusCode(),
             "an authorized caller should get the normal response; body was: " + response.body());
-        assertTrue(response.body().contains("\"deleted\":")
-                && response.body().contains("\"groupsDeleted\":")
-                && response.body().contains("\"userDeleteMode\":"),
-            "expected the normal reconcile JSON body, got: " + response.body());
+        assertEquals("{\"usersRemoved\":0,\"usersRemoval\":\"deactivate\",\"groupsRemoved\":0,"
+                + "\"staleThresholdSeconds\":" + FORTY_EIGHT_HOURS + "}", response.body(),
+            "expected the reconcile JSON body");
+    }
+
+    @Test
+    void reconcile_withMasterAdminTokenForAnotherRealm_is200() throws Exception {
+        var r = newRealmWithScimAndLdap();
+        String componentId = scimComponent(r.realm()).getId();
+
+        // The master admin manages every realm through the admin API.
+        var response = postReconcile(r.name(), componentId, FORTY_EIGHT_HOURS, masterAdminToken());
+
+        assertEquals(200, response.statusCode(),
+            "a master realm admin may reconcile another realm; body was: " + response.body());
     }
 
     @Test
@@ -104,82 +93,44 @@ class ScimReconcileAuthIT extends IntegrationTestBase {
 
         // The 404 path must not double as an unauthenticated probe for which
         // component ids exist.
-        var unauthenticated = postReconcile(r.name(), "no-such-component", 48, null);
+        var unauthenticated = postReconcile(r.name(), "no-such-component", FORTY_EIGHT_HOURS, null);
         assertEquals(401, unauthenticated.statusCode(),
             "auth is checked before component lookup; body was: " + unauthenticated.body());
 
-        var authorized = postReconcile(r.name(), "no-such-component", 48, reconcileToken(r.name()));
+        var authorized = postReconcile(r.name(), "no-such-component", FORTY_EIGHT_HOURS, reconcileToken(r.name()));
         assertEquals(404, authorized.statusCode(),
             "an authorized caller still gets 404 for an unknown component; body was: "
                 + authorized.body());
-    }
-
-    // ---------- metrics routes ----------
-
-    @Test
-    void metrics_withoutToken_is401() throws Exception {
-        var response = sendToMetrics("GET", "metrics", "master", null);
-
-        assertEquals(401, response.statusCode(),
-            "GET /metrics must require a token; body was: " + response.body());
+        assertTrue(authorized.body().contains("\"error\":\"no SCIM provider component"),
+            "expected our JSON error body, got: " + authorized.body());
     }
 
     @Test
-    void metricsReset_withoutToken_is401() throws Exception {
-        var response = sendToMetrics("POST", "metrics/reset", "master", null);
-
-        assertEquals(401, response.statusCode(),
-            "POST /metrics/reset must require a token; body was: " + response.body());
-    }
-
-    @Test
-    void metrics_withRealmLocalTokenLackingTheRole_is403() throws Exception {
+    void reconcile_thresholdBelowOne_is400() throws Exception {
         var r = newRealmWithScimAndLdap();
-        createServiceAccountClient(r.name(), CLIENT_WITHOUT_ROLE, false);
+        String componentId = scimComponent(r.realm()).getId();
 
-        var response = sendToMetrics(
-            "GET", "metrics", r.name(), serviceAccountToken(r.name(), CLIENT_WITHOUT_ROLE));
+        var response = postReconcile(r.name(), componentId, 0L);
 
-        assertEquals(403, response.statusCode(),
-            "GET /metrics must require manage-users; body was: " + response.body());
-    }
-
-    /**
-     * The master realm has no realm-management client, so the provider falls
-     * back to the master admin client for the role lookup. The container's
-     * admin user reaches manage-users there through the admin realm role.
-     */
-    @Test
-    void metrics_withMasterAdminToken_is200() throws Exception {
-        var response = sendToMetrics("GET", "metrics", "master", masterAdminToken());
-
-        assertEquals(200, response.statusCode(),
-            "the master admin should be authorized on the master realm; body was: "
-                + response.body());
+        assertEquals(400, response.statusCode(), "a threshold of 0 must be refused; body was: " + response.body());
+        assertTrue(response.body().contains("\"error\""), "expected our JSON error body, got: " + response.body());
     }
 
     @Test
-    void metricsReset_withMasterAdminToken_is204() throws Exception {
-        var response = sendToMetrics("POST", "metrics/reset", "master", masterAdminToken());
+    void oldRoutes_are410WithTheNewPath() throws Exception {
+        var r = newRealmWithScimAndLdap();
+        String base = keycloak().getAuthServerUrl() + "/realms/" + r.name() + "/scim-reconcile/";
+        var http = HttpClient.newHttpClient();
 
-        assertEquals(204, response.statusCode(),
-            "the master admin should be authorized on the master realm; body was: "
-                + response.body());
-    }
+        var post = http.send(HttpRequest.newBuilder(URI.create(base + scimComponent(r.realm()).getId()))
+            .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        var get = http.send(HttpRequest.newBuilder(URI.create(base + "metrics")).GET().build(),
+            HttpResponse.BodyHandlers.ofString());
 
-    private HttpResponse<String> sendToMetrics(
-            String method, String path, String realmName, String token) throws Exception {
-        var request = HttpRequest.newBuilder(URI.create(
-            keycloak().getAuthServerUrl() + "/realms/" + realmName + "/scim-reconcile/" + path));
-        if ("POST".equals(method)) {
-            request.POST(HttpRequest.BodyPublishers.noBody());
-        } else {
-            request.GET();
+        for (var response : java.util.List.of(post, get)) {
+            assertEquals(410, response.statusCode(), "the old route must be gone; body was: " + response.body());
+            assertTrue(response.body().contains("/admin/realms/" + r.name() + "/scim/components/"),
+                "expected the new path in the body, got: " + response.body());
         }
-        if (token != null) {
-            request.header("Authorization", "Bearer " + token);
-        }
-        return HttpClient.newHttpClient()
-            .send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 }

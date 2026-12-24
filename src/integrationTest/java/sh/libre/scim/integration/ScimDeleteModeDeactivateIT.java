@@ -139,7 +139,7 @@ class ScimDeleteModeDeactivateIT extends IntegrationTestBase {
         // With it purged, only the live mapping remains; that user has no
         // federation link and is out of reconciler scope, so no traffic.
         int deletesBefore = userDeleteCount();
-        postReconcile(r.name(), scim.getId(), 0);
+        postReconcileAllStale(r.name(), scim.getId());
         awaitScimIdle();
         assertEquals(deletesBefore, userDeleteCount(),
             "purged tombstone must not produce a DELETE after flipping back to delete mode");

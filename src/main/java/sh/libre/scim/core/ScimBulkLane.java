@@ -93,6 +93,18 @@ final class ScimBulkLane implements AutoCloseable {
         return local == null ? 0 : local.pending();
     }
 
+    /** Operations waiting in the production lane queue, or 0 before its first use. */
+    static int queuedOps() {
+        var local = instance;
+        return local == null ? 0 : local.queue.size();
+    }
+
+    /** Back-pressure warnings of the production lane, or 0 before its first use. */
+    static long backpressureWarnings() {
+        var local = instance;
+        return local == null ? 0 : local.blockedWarnings();
+    }
+
     int pending() { return pending.get(); }
 
     void submit(BulkUserOp op) {
