@@ -139,6 +139,28 @@ tasks.register<Test>("integrationTest") {
     listOf("keycloak.image", "it.roles.refreshDelaySeconds").forEach { prop ->
         System.getProperty(prop)?.let { systemProperty(prop, it) }
     }
+    // -PitShard=I/N runs only shard I (0-based) of N, for parallel CI jobs.
+    // Classes go longest first to the lightest shard, by the times in
+    // src/integrationTest/shard-weights.txt.
+    providers.gradleProperty("itShard").orNull?.let { shard ->
+        val (index, count) = shard.split("/").map(String::toInt)
+        require(count >= 1 && index in 0 until count) { "itShard must be I/N with 0 <= I < N, not $shard" }
+        val weights = file("src/integrationTest/shard-weights.txt").readLines()
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+            .associate { line -> line.split(" ").let { it[0] to it[1].toInt() } }
+        val classes = fileTree("src/integrationTest/java") { include("**/*IT.java") }
+            .map { it.nameWithoutExtension }
+            .sortedWith(compareByDescending<String> { weights[it] ?: 10 }.thenBy { it })
+        val load = IntArray(count)
+        val mine = mutableSetOf<String>()
+        classes.forEach { name ->
+            val lightest = load.indices.minBy { load[it] }
+            load[lightest] += weights[name] ?: 10
+            if (lightest == index) mine += name
+        }
+        logger.lifecycle("Integration test shard $shard (${load[index]} of ${load.sum()} seconds): ${mine.sorted()}")
+        exclude { it.name.endsWith("IT.class") && it.name.removeSuffix(".class") !in mine }
+    }
     doFirst {
         systemProperty("keycloak.plugin.jar", shadowJarTask.get().archiveFile.get().asFile.absolutePath)
     }
