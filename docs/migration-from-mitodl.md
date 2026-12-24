@@ -47,8 +47,11 @@ choose to use them.
   `ldap-reconciler-enabled=true` on the SCIM provider component. It is off
   by default. See [`docs/configuration.md`](configuration.md) for its
   settings.
-- **`scim-reconcile/*` REST endpoint**, for operator-driven
-  reconciliation passes and metrics inspection.
+- **Reconcile route on the admin API**, for operator-driven
+  reconciliation passes. See
+  [Reconcile endpoint](configuration.md#reconcile-endpoint).
+- **Metrics** on Keycloak's `/metrics`. See
+  [Metrics](configuration.md#metrics).
 - **OCI image** for Kubernetes ImageVolume mounting
   (`ghcr.io/pelotech/keycloak-scim`).
 
@@ -126,10 +129,10 @@ a setting you can toggle:
 5. **Verify.** Log into the admin console and check that your SCIM
    provider component is still present, with all its settings.
    Create an admin user and confirm the SCIM server received the
-   `POST`. The
-   [`/scim-reconcile/metrics`](configuration.md#scim-reconcile-rest-endpoint)
-   endpoint also gives an at-a-glance check that propagation is
-   working.
+   `POST`. With `metrics-enabled=true`, the
+   [SCIM metrics](configuration.md#metrics) on `/metrics` also show
+   that propagation works: `keycloak_scim_requests_seconds_count` with
+   `outcome="success"` goes up.
 6. **Optional.** If you run LDAP User Federation and want to fix the
    federation-import gap, attach the `scim-ldap-sync` mapper to each
    LDAP provider. After that, federated user imports propagate to

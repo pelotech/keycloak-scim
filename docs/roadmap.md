@@ -269,7 +269,7 @@ deferred until a concrete identity provider needs it.
 - **Perf-rig sibling container.** The Testcontainers, Keycloak, and
   WireMock setup routes SCIM traffic through an SSH tunnel
   (`host.testcontainers.internal`), adding about 25 to 30 ms per
-  request to the `ScimClientMetrics` numbers in
+  request to the per-request numbers in
   [`docs/performance.md`](performance.md). Moving WireMock to a
   sibling container on Keycloak's Docker network would make the
   published numbers reflect real network cost. This does not affect

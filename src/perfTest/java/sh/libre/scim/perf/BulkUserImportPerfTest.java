@@ -1,6 +1,7 @@
 package sh.libre.scim.perf;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
@@ -44,31 +45,26 @@ class BulkUserImportPerfTest extends PerfTestBase {
 
     private final java.util.List<String> seeded = new java.util.ArrayList<>();
 
+    /** The SCIM series on /metrics before the scenario. */
+    private java.util.Map<String, Double> metricsBefore = java.util.Map.of();
+
+    @BeforeEach
+    void readMetricsBefore() throws Exception {
+        metricsBefore = scimMetrics();
+    }
+
     @AfterEach
     void cleanupSeeded() throws Exception {
-        // Pull the per-phase ScimClient timing breakdown from the Keycloak
-        // container before cleaning up — the metrics are useful even when
-        // the test has already passed.
+        // Print what the scenario added to each SCIM series on /metrics. The
+        // meters keep counting across scenarios, so the harness reads them
+        // before and after, and needs no reset.
         try {
-            var http = java.net.http.HttpClient.newHttpClient();
-            // Any realm route works; the metrics counters are global. The route
-            // needs an admin token for the realm in the path, and the master
-            // admin qualifies.
-            var token = masterAdminToken();
-            var resp = http.send(
-                java.net.http.HttpRequest.newBuilder(java.net.URI.create(
-                    keycloak().getAuthServerUrl() + "/realms/master/scim-reconcile/metrics"))
-                    .header("Authorization", "Bearer " + token)
-                    .GET().build(),
-                java.net.http.HttpResponse.BodyHandlers.ofString());
-            System.out.println("[perf] " + resp.body());
-            // Reset between scenarios so each test's metrics are isolated.
-            http.send(
-                java.net.http.HttpRequest.newBuilder(java.net.URI.create(
-                    keycloak().getAuthServerUrl() + "/realms/master/scim-reconcile/metrics/reset"))
-                    .header("Authorization", "Bearer " + masterAdminToken())
-                    .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build(),
-                java.net.http.HttpResponse.BodyHandlers.discarding());
+            scimMetrics().forEach((series, after) -> {
+                double diff = after - metricsBefore.getOrDefault(series, 0.0);
+                if (diff != 0) {
+                    System.out.println("[perf] " + series + " +" + diff);
+                }
+            });
         } catch (Exception e) {
             System.out.println("[perf] metrics fetch failed: " + e.getMessage());
         }
@@ -164,8 +160,8 @@ class BulkUserImportPerfTest extends PerfTestBase {
     /**
      * Reconciler-deletion baseline: seed N LDAP users, propagate to SCIM
      * (so each gets a mapping row + ldap-federation-last-seen attribute),
-     * then call the reconciler endpoint with thresholdHours=0 — at that
-     * threshold every just-stamped user is "stale" per the witness, and
+     * then call the reconciler endpoint with the smallest threshold, after
+     * a wait of a bit more than that threshold. Every user is then "stale" per the witness, and
      * the reconciler issues a SCIM DELETE for each.
      *
      * <p>Times only the reconciler endpoint call. The endpoint is
@@ -211,7 +207,7 @@ class BulkUserImportPerfTest extends PerfTestBase {
             notes,
             () -> {
                 try {
-                    var resp = postReconcile(r.name(), scimComponentId, 0);
+                    var resp = postReconcileAllStale(r.name(), scimComponentId);
                     if (resp.statusCode() != 200) {
                         throw new RuntimeException("reconcile failed: status " + resp.statusCode()
                             + " body " + resp.body());

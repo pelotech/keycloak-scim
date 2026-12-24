@@ -251,7 +251,7 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
             assertEquals(1, putsFor(removed), "a cached user is pushed from its stored copy");
 
             r.realm().clearUserCache();
-            var response = postReconcile(r.name(), scimComponent(r.realm()).getId(), 48);
+            var response = postReconcile(r.name(), scimComponent(r.realm()).getId(), FORTY_EIGHT_HOURS);
             assertEquals(200, response.statusCode(),
                 "the reconciler endpoint should succeed; body was: " + response.body());
             assertEquals(1, userDeleteCount(), "the reconciler deprovisions the user once it is no longer cached");

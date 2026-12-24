@@ -68,6 +68,8 @@ dependencies {
     compileOnly(libs.keycloak.model.jpa)
     compileOnly(libs.keycloak.ldap.federation)
     compileOnly(libs.guava)
+    // Keycloak ships Micrometer. Its Prometheus registry serves the meters on /metrics.
+    compileOnly(libs.micrometer.core)
 
     implementation(libs.resilience4j.retry)
     implementation(libs.jakarta.ws.rs)

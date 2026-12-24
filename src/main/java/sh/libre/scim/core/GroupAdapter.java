@@ -17,7 +17,6 @@ import de.captaingoldfish.scim.sdk.common.constants.enums.PatchOp;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import de.captaingoldfish.scim.sdk.common.resources.multicomplex.Member;
 import de.captaingoldfish.scim.sdk.common.resources.complex.Meta;
-import org.apache.commons.lang3.StringUtils;
 import org.jboss.logging.Logger;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
@@ -147,7 +146,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
     public void apply(GroupModel group) {
         setId(group.getId());
         setDisplayName(group.getName());
-        this.skip = StringUtils.equals(group.getFirstAttribute("scim-skip"), "true")
+        this.skip = "true".equals(group.getFirstAttribute("scim-skip"))
                 || skippedByGroupFilter(group)
                 || skippedBySubgroupOf(group);
         if (this.skip) {
@@ -171,7 +170,7 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
     public void applyForProvisioning(GroupModel group) {
         setId(group.getId());
         setDisplayName(group.getName());
-        this.skip = StringUtils.equals(group.getFirstAttribute("scim-skip"), "true")
+        this.skip = "true".equals(group.getFirstAttribute("scim-skip"))
                 || skippedByGroupFilter(group)
                 || skippedBySubgroupOf(group);
     }

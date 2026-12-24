@@ -8,6 +8,8 @@ jakarta-persistence = "3.2.0"
 jakarta-ws-rs = "4.0.0"
 junit = "5.14.5"
 keycloak = "26.0.8"
+# The 26.0.8 version. The plugin then uses only the APIs that every supported Keycloak has.
+micrometer = "1.13.5"
 mockito = "5.25.0"
 nimbus-jose-jwt = "9.48"
 openrewrite = "6.29.4"
@@ -35,6 +37,7 @@ keycloak-model-jpa = { module = "org.keycloak:keycloak-model-jpa", version.ref =
 keycloak-server-spi = { module = "org.keycloak:keycloak-server-spi", version.ref = "keycloak" }
 keycloak-server-spi-private = { module = "org.keycloak:keycloak-server-spi-private", version.ref = "keycloak" }
 keycloak-services = { module = "org.keycloak:keycloak-services", version.ref = "keycloak" }
+micrometer-core = { module = "io.micrometer:micrometer-core", version.ref = "micrometer" }
 mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
 mockito-junit-jupiter = { module = "org.mockito:mockito-junit-jupiter", version.ref = "mockito" }
 nimbus-jose-jwt = { module = "com.nimbusds:nimbus-jose-jwt", version.ref = "nimbus-jose-jwt" }

@@ -53,7 +53,10 @@ scale.
 ### What IS the bottleneck
 
 Per-phase timing inside `ScimClient.create`, for a 1000-user
-`triggerFullSync`, instrumented with `ScimClientMetrics`:
+`triggerFullSync`, instrumented with `ScimClientMetrics`. Release 2.0
+removed that class. The perf harness now reads the SCIM series on
+Keycloak's `/metrics` before and after each scenario, and prints the
+change. See [Metrics](configuration.md#metrics).
 
 ```
 ScimClient create: count=1002 total=43941ms (avg 43.85ms)
@@ -277,7 +280,7 @@ deletion volumes most deployments see.
 
 1. **Perf-test rig fidelity**. The Testcontainers SSH tunnel adds
    about 25 to 30 ms per request, which dominates the
-   `ScimClientMetrics` numbers in the perf reports. Putting WireMock
+   per-request numbers in the perf reports. Putting WireMock
    in a sibling container on Keycloak's Docker network would remove
    the tunnel, and give realistic per-request numbers. This affects
    only test-rig measurements, not production behavior.

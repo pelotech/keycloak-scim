@@ -317,9 +317,30 @@ public class ScimClient {
      * is handled the same way as a fault while it is sent.
      */
     private <T extends ResourceNode> WireResult<T> sendRetried(
-            Retry retry, Supplier<WireRequest> request, Class<T> type) {
-        return auth.sendWithAuthRefresh(
-            () -> retry.executeSupplier(() -> send(request.get(), type)), WireResult::status);
+            String resource, String operation, Retry retry, Supplier<WireRequest> request, Class<T> type) {
+        return timed(resource, operation, () -> retry.executeSupplier(() -> send(request.get(), type)));
+    }
+
+    /**
+     * Runs {@code send} inside the token refresh, and records one timer
+     * sample for it. A metrics fault never stops the send.
+     */
+    private <R extends WireResult<?>> R timed(String resource, String operation, Supplier<R> send) {
+        long start = System.nanoTime();
+        String outcome = "transport_error";
+        try {
+            R result = auth.sendWithAuthRefresh(send, WireResult::status);
+            outcome = ScimMetrics.outcome(result.status());
+            return result;
+        } finally {
+            try {
+                var realm = session.getContext().getRealm();
+                ScimMetrics.recordRequest(realm == null ? "" : realm.getName(), model.getId(),
+                    resource, operation, outcome, System.nanoTime() - start);
+            } catch (RuntimeException e) {
+                LOGGER.debug("Cannot record the SCIM request metric", e);
+            }
+        }
     }
 
     /**
@@ -353,16 +374,11 @@ public class ScimClient {
 
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void create(
             AdapterFactory<M, S, A> factory, M kcModel) {
-        // This timing covers the adapter build and the apply. The sync path
-        // times the apply alone, in refreshOne, because it builds the adapter
-        // before it knows which push it needs.
-        long t0 = System.nanoTime();
         var adapter = getAdapter(factory);
         adapter.apply(kcModel);
         if (adapter.skip) {
             return;
         }
-        ScimClientMetrics.APPLY_MODEL_NANOS.add(System.nanoTime() - t0);
         createApplied(adapter);
     }
 
@@ -457,7 +473,7 @@ public class ScimClient {
         try (var span = TRACING.startSpan("scim.create", adapter.getType(), scimApplicationBaseUrl)) {
             WireResult<S> response;
             try {
-                response = sendRetried(retry,
+                response = sendRetried(adapter.getType(), "create", retry,
                     () -> ScimWire.create(adapter.getSCIMEndpoint(), adapter.toSCIM(false)),
                     adapter.getResourceClass());
             } catch (RuntimeException e) {
@@ -574,17 +590,11 @@ public class ScimClient {
                 response.status(), "create " + adapter.getId() + ": the response has no id");
         }
 
-        long t0 = System.nanoTime();
         // The local model already supplied the body. Only the server-assigned
         // id is needed; optional response fields must not prevent mapping it.
         adapter.setExternalId(remoteId);
-        long t1 = System.nanoTime();
-        ScimClientMetrics.APPLY_RESPONSE_NANOS.add(t1 - t0);
         adapter.saveMapping();
-        long t2 = System.nanoTime();
-        ScimClientMetrics.SAVE_MAPPING_NANOS.add(t2 - t1);
         purgeDeactivatedTombstones(adapter);
-        ScimClientMetrics.CREATE_COUNT.increment();
         warnOnActiveDisagreement(adapter, created);
         return true;
     }
@@ -819,7 +829,8 @@ public class ScimClient {
                 WireResult<S> response;
                 boolean recreated = false;
                 try {
-                    response = sendRetried(retry, () -> usesPatch(this.model, adapter.getType())
+                    response = sendRetried(adapter.getType(), "replace", retry,
+                        () -> usesPatch(this.model, adapter.getType())
                             ? ScimWire.patch(endpoint, externalId, adapter.toPatch())
                             : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)),
                         type);
@@ -980,7 +991,7 @@ public class ScimClient {
 
                 WireResult<S> response;
                 try {
-                    response = sendRetried(retry,
+                    response = sendRetried(adapter.getType(), "delete", retry,
                         () -> ScimWire.delete(adapter.getSCIMEndpoint(), adapter.getExternalId()),
                         adapter.getResourceClass());
                 } catch (RuntimeException e) {
@@ -1034,11 +1045,12 @@ public class ScimClient {
                 WireResult<User> response;
                 try {
                     if (usesPatch(this.model, "User")) {
-                        response = sendRetried(retry,
+                        response = sendRetried("User", "deactivate", retry,
                             () -> ScimWire.patch(endpoint, externalId, deactivatePatch()), User.class);
                     } else {
-                        WireResult<User> getResponse = sendRetried(retry,
-                            () -> ScimWire.get(endpoint, externalId), User.class);
+                        // The GET has no timer sample. The PUT below records the deactivate.
+                        WireResult<User> getResponse = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
+                            () -> send(ScimWire.get(endpoint, externalId), User.class)), WireResult::status);
                         span.setHttpStatus(getResponse.status());
                         if (getResponse.status() == 404) {
                             markDeactivated(mapping, adapter.getId(), "remote already gone (404)");
@@ -1055,7 +1067,7 @@ public class ScimClient {
                             return;
                         }
                         remote.setActive(false);
-                        response = sendRetried(retry,
+                        response = sendRetried("User", "deactivate", retry,
                             () -> ScimWire.replace(endpoint, externalId, remote), User.class);
                     }
                 } catch (RuntimeException e) {
@@ -1171,7 +1183,8 @@ public class ScimClient {
                 var retry = registry.retry("patchMembership");
                 WireResult<Group> response;
                 try {
-                    response = sendRetried(retry, () -> ScimWire.patch(
+                    response = sendRetried("Group", isAdd ? "group_member_add" : "group_member_remove",
+                        retry, () -> ScimWire.patch(
                             endpoint, groupExternalId, adapter.toMembershipPatch(userExternalId, isAdd)),
                         Group.class);
                 } catch (RuntimeException e) {
@@ -1333,12 +1346,7 @@ public class ScimClient {
             RefreshMode mode) {
         var adapter = getAdapter(factory);
         try {
-            // This timing covers the apply alone. The create entry point times
-            // the adapter build with it, so the two figures are close but not
-            // the same span of work.
-            long t0 = System.nanoTime();
             adapter.apply(resource);
-            long applyNanos = System.nanoTime() - t0;
             LOGGER.infof("Reconciling local resource %s", adapter.getId());
             // adapter.skip is a Boolean field; Mockito mocks skip field
             // initializers, so it's null (not the real default of false) on a
@@ -1367,9 +1375,6 @@ public class ScimClient {
                     return RefreshOutcome.CONTINUE;
                 }
                 LOGGER.info("Creating it");
-                // The meter reports the cost of a create, so only this branch
-                // adds the apply it paid for.
-                ScimClientMetrics.APPLY_MODEL_NANOS.add(applyNanos);
                 branch = "create";
                 pushed = createApplied(adapter);
                 if (pushed && hash != null) {
@@ -1717,9 +1722,8 @@ public class ScimClient {
         var request = ScimWire.bulk(assembleBulkCreate(pairs));
         WireResult<BulkResponse> response;
         try (var span = TRACING.startSpan("scim.bulkCreate", "User", scimApplicationBaseUrl)) {
-            response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
-                () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)),
-                WireResult::status);
+            response = timed("User", "bulk_create", () -> retry.executeSupplier(
+                () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
             span.setHttpStatus(response.status());
         }
 
@@ -1754,7 +1758,6 @@ public class ScimClient {
                 LOGGER.warnf("Bulk create failed for user %s: status=%s", adapter.getId(), String.valueOf(status));
             }
         }
-        ScimClientMetrics.CREATE_COUNT.add(created);
         return new BulkResult(created, skipped, failed);
     }
 }

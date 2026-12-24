@@ -131,9 +131,9 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             // phase 3 under his original entryUUID).
             deleteLdapEntry(ldapUserDn("alice"));
 
-            // threshold 0 makes every mapped federated user stale, so both
-            // deactivate: GET then PUT active:false each.
-            var resp = postReconcile(r.name(), scimComponentId, 0);
+            // Every mapped federated user is stale, so both deactivate: GET
+            // then PUT active:false each.
+            var resp = postReconcileAllStale(r.name(), scimComponentId);
             assertEquals(200, resp.statusCode(),
                 "reconcile should succeed; body was: " + resp.body());
             await().atMost(30, SECONDS).untilAsserted(() ->
@@ -145,7 +145,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
 
             // A second reconcile pass skips the flagged mappings locally: no HTTP at all.
             int before = totalUsersTraffic();
-            postReconcile(r.name(), scimComponentId, 0);
+            postReconcileAllStale(r.name(), scimComponentId);
             // Wait until no SCIM work is left, so unwanted traffic would have occurred.
             awaitScimIdle();
             assertEquals(before, totalUsersTraffic(),
@@ -193,7 +193,7 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             int bobFalsePutsBefore = activePutCount("ext-bob", false);
             int aliceTrafficBefore = wireMock.findAll(
                 anyRequestedFor(urlPathMatching("/Users/ext-alice.*"))).size();
-            postReconcile(r.name(), scimComponentId, 1);
+            postReconcile(r.name(), scimComponentId, 3600L);
             awaitScimIdle();
             assertEquals(bobFalsePutsBefore, activePutCount("ext-bob", false),
                 "bob is fresh again (flag cleared, witness refreshed): "
@@ -240,8 +240,8 @@ class ScimDeactivateReconcileIT extends IntegrationTestBase {
             // users plus the seeded alice and bob, so 5 deactivations, not 3.
             int mapped = 5;
 
-            // threshold 0: every mapped user is stale, so all deactivate.
-            var resp = postReconcile(r.name(), scimComponentId, 0);
+            // Every mapped user is stale, so all deactivate.
+            var resp = postReconcileAllStale(r.name(), scimComponentId);
             assertEquals(200, resp.statusCode(),
                 "reconcile should succeed; body was: " + resp.body());
             await().atMost(30, SECONDS).untilAsserted(() -> {

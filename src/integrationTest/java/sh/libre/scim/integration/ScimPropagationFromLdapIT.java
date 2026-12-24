@@ -274,11 +274,11 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
                 .orElseThrow()
                 .getId();
 
-            var resp = postReconcile(r.name(), scimComponentId, 0);
+            var resp = postReconcileAllStale(r.name(), scimComponentId);
             assertEquals(200, resp.statusCode(),
                 "reconciler endpoint should succeed; body was: " + resp.body());
-            assertTrue(resp.body().contains("\"deleted\":1"),
-                "expected deleted=1 in reconciler response, got: " + resp.body());
+            assertTrue(resp.body().contains("\"usersRemoved\":1"),
+                "expected usersRemoved=1 in reconciler response, got: " + resp.body());
 
             await().atMost(20, SECONDS).untilAsserted(() -> {
                 int deletes = wireMock.countRequestsMatching(

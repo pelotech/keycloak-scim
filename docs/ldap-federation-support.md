@@ -55,7 +55,7 @@ recovery. To provision existing users, see
   [#35235](https://github.com/keycloak/keycloak/issues/35235) leaves
   the local `UserModel` in place, and no admin `USER/DELETE` event
   fires. The plugin now ships a reconciler (`ReconcilerRunner` and
-  `POST /realms/{realm}/scim-reconcile/{componentId}`). It sends a
+  `POST /admin/realms/{realm}/scim/components/{componentId}/reconcile`). It sends a
   SCIM DELETE for mapping rows whose local user is gone, or whose
   `ldap-federation-last-seen` attribute is older than a configurable
   threshold. The test `reconcilerDeletesScimResourcesForMissingLdapUsers`
@@ -418,7 +418,7 @@ the reconciler.
 
 Values are in seconds, to match Keycloak's own federation-sync config
 convention, for example `fullSyncPeriod`. The endpoint also accepts a
-`thresholdHours` query parameter, for operator-forced passes.
+`staleThresholdSeconds` query parameter, for operator-forced passes.
 
 Config validation at component save time (shipped, in
 `ReconcilerConfigValidator`):
@@ -443,15 +443,17 @@ never reaches the timer.
 
 ### Manual trigger (shipped)
 
-A convenience endpoint through `RealmResourceProviderFactory`.
-`POST /realms/{realm}/scim-reconcile/{componentId}` forces an
-immediate reconciliation pass for the given SCIM provider, without
-waiting for the timer. The optional `thresholdHours` query parameter
-overrides the default for a single call, useful for operator-forced
-cleanups. It returns `{"deleted": N}`. The caller needs a bearer token
-issued by that realm, for a user who holds the realm's `manage-users`
-admin role. See
-[the endpoint reference](configuration.md#caller-authentication).
+A route on Keycloak's admin API, through
+`AdminRealmResourceProviderFactory`.
+`POST /admin/realms/{realm}/scim/components/{componentId}/reconcile`
+forces an immediate reconciliation pass for the given SCIM provider,
+without waiting for the timer. Without a query parameter, the pass uses
+the component's `ldap-reconciler-stale-threshold-seconds`, as the timed
+pass does. The optional `staleThresholdSeconds` query parameter
+replaces it for a single call, useful for operator-forced cleanups. It
+returns the users and groups that the pass removed. The caller needs an
+admin API token that may manage the realm's users. See
+[the endpoint reference](configuration.md#reconcile-endpoint).
 
 ### Scheduled trigger (shipped)
 

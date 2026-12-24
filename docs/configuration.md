@@ -12,8 +12,9 @@ The plugin adds five things to a Keycloak realm:
    Federation provider. It has no settings of its own. When attached,
    it turns on propagation for LDAP-imported users.
 3. A **`scim` event listener**, registered on the realm.
-4. A **`/realms/{realm}/scim-reconcile/...`** REST endpoint. It takes
-   query parameters, not stored settings.
+4. A **reconcile route on the admin API**,
+   `/admin/realms/{realm}/scim/...`. It takes query parameters, not
+   stored settings.
 5. **User attributes** that the plugin reads (to let an operator opt a
    user out) and writes (to track when it last saw a user).
 
@@ -1105,49 +1106,119 @@ verification state was not yet visible when the event fired. To
 restrict *which* users propagate, use the `users-required-role` component
 setting. It applies the same way on both the event and sync paths.
 
-## /scim-reconcile/* REST endpoint
+## Reconcile endpoint
 
-This realm-scoped endpoint is mounted at
-`/realms/{realm}/scim-reconcile/...` by
-`ScimReconcileResourceProviderFactory`.
+The plugin adds routes to Keycloak's admin API, under
+`/admin/realms/{realm}/scim`.
 
 | Method | Path | Query | Description |
 | --- | --- | --- | --- |
-| `POST` | `/{componentId}` | `thresholdHours` (optional, default 48) | Forces a reconciliation pass for the SCIM provider component with the given ID. Returns `200 {"deleted": N, "groupsDeleted": D, "userDeleteMode": "delete"\|"deactivate"}`. `deleted` counts user deprovision operations: SCIM DELETE calls, or in-place `active: false` deactivations when the component has `users-removal=deactivate` (`userDeleteMode` names which of the two happened). `groupsDeleted` counts federated groups with zero local members that the group phase deleted. The `thresholdHours` query parameter overrides `ldap-reconciler-stale-threshold-seconds` for this one call. Use it for operator-driven cleanups after a known LDAP cleanup. |
-| `GET` | `/metrics` | — | Returns a plain-text summary of `ScimClient.create` per-phase timing counters (applyModel, query, http send, applyResponse, saveMapping). Useful for live diagnostics. Counters accumulate across the JVM lifetime. The last line, `SCIM async work pending: N`, gives the async SCIM tasks and `/Bulk` operations on this node that are queued or running. It is a live value, not a counter, and reset does not change it. Integration tests wait for it to be zero before they check that a call did not occur. |
-| `POST` | `/metrics/reset` | — | Zeros the metrics counters. The performance test harness uses this between scenarios. |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds` (optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
+
+Without `staleThresholdSeconds`, the pass uses the component's
+`ldap-reconciler-stale-threshold-seconds`, the same value as the timed
+pass. With it, the parameter replaces the setting for this one pass. A
+value below 1 gives `400`.
+
+A `200` response has this body:
+
+```json
+{"usersRemoved": 3, "usersRemoval": "deactivate", "groupsRemoved": 1,
+ "staleThresholdSeconds": 172800}
+```
+
+- `usersRemoved`: users that the pass deleted or deactivated on the SCIM
+  server.
+- `usersRemoval`: the component's `users-removal` value, `delete` or
+  `deactivate`.
+- `groupsRemoved`: federated groups with no local members that the pass
+  deleted on the SCIM server.
+- `staleThresholdSeconds`: the threshold that the pass used.
+
+An error from the plugin has the body `{"error": "..."}`. A component
+ID that is not a SCIM provider component gives `404`.
+
+### The old route
+
+Before 2.0, the route was `POST /realms/{realm}/scim-reconcile/{componentId}`,
+with the query parameter `thresholdHours`. In 2.x, each request to
+`/realms/{realm}/scim-reconcile/...` gets `410 Gone`, with a JSON body
+that names the new route. Release 3.0 removes the old route.
+
+The old `GET .../metrics` and `POST .../metrics/reset` routes are gone
+too. Use [Metrics](#metrics) instead.
 
 ### Caller authentication
 
-Keycloak does not authenticate `RealmResourceProvider` routes, so the
-provider checks the caller itself. All three routes above apply the
-same rule.
+Keycloak authenticates the caller, as for every admin API route. The
+caller sends an `Authorization: Bearer <access token>` header. The route
+then requires `manage-users` on the realm in the path. This is the rule
+of Keycloak's own user routes, so:
 
-The caller sends an `Authorization: Bearer <access token>` header. The
-token must be issued by the realm named in the request path. Keycloak
-verifies a bearer token against the realm of the current request. So a
-token minted by the `master` realm does not authenticate a request to
-`/realms/other/scim-reconcile/...`. To call the endpoint for realm `X`,
-use a user or a client service account that lives in realm `X`.
-
-The authenticated user must hold the realm's `manage-users` admin role.
-In an ordinary realm, that role lives on the `realm-management` client.
-The `master` realm has no `realm-management` client. There, the same
-role lives on the `master-realm` client, and the `admin` realm role
-includes it as a composite. Composite and group-inherited roles both
-count, so `realm-admin` in an ordinary realm and `admin` in `master`
-also pass.
+- An admin of the `master` realm can call the route for each realm that
+  it manages.
+- An account in the realm itself needs `manage-users` on the
+  `realm-management` client. `realm-admin` includes it.
+- Fine-grained admin permissions apply.
 
 Responses:
 
-- `401`, with a JSON error body, when the `Authorization` header is
-  missing, or the token does not verify against this realm.
-- `403`, when the token verifies but its user lacks `manage-users`.
+- `401`, when the `Authorization` header is missing, or the token does
+  not verify.
+- `403`, when the caller cannot manage the realm's users.
 
 A typical operator setup uses a confidential client in the target
 realm, with service accounts enabled, and grants its service-account
 user `realm-management` `manage-users`. Fetch a token from that realm's
 token endpoint with the `client_credentials` grant.
+
+Keycloak 26.8.2 and later accept an admin API token only if it has the
+`kc-admin-api` scope. Keycloak's own admin clients have it. For your
+own client, add the `kc-admin-api` client scope to the client as a
+default scope. Older versions do not have this scope and do not need
+it.
+
+## Metrics
+
+The plugin registers its meters with Micrometer, which Keycloak ships.
+Start Keycloak with `metrics-enabled=true` to see them on `/metrics` on
+the management port (9000 by default). With metrics off, the meters
+cost almost nothing and show nowhere.
+
+| Prometheus series | Type | Tags | Meaning |
+| --- | --- | --- | --- |
+| `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
+| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks and bulk lane creates. |
+| `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
+| `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |
+| `executor_*{name="scim-dispatch"}` | Micrometer executor meters | `name` | The dispatch pool: active threads, queued tasks, completed tasks. They show after the first async task. |
+
+Tag values:
+
+- `operation`: `create`, `replace`, `delete`, `deactivate`,
+  `group_member_add`, `group_member_remove`, `bulk_create`.
+- `resource`: `User` or `Group`.
+- `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
+  (5xx), `transport_error` (no response, for example a timeout).
+- `realm`: the realm name.
+- `component`: the SCIM provider component ID.
+
+User IDs, group IDs, URLs, and status codes are never tags. So the
+number of series stays bounded.
+
+Each node has its own meters. Prometheus scrapes each node, and a query
+sums over the nodes.
+
+Examples:
+
+```promql
+# SCIM errors per second, per component
+sum by (component) (rate(keycloak_scim_requests_seconds_count{outcome!="success"}[5m]))
+
+# Mean time of a user create
+rate(keycloak_scim_requests_seconds_sum{operation="create"}[5m])
+  / rate(keycloak_scim_requests_seconds_count{operation="create"}[5m])
+```
 
 ## User attributes the plugin uses
 
