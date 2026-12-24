@@ -1,0 +1,35 @@
+# Run time in seconds of each integration test class: the lowest of a few CI runs.
+# Only the CI shard split (-PitShard) reads this file. A missing class
+# counts as 10 seconds. Update the values when the split gets uneven.
+KeycloakNodeOptionsIT 62
+KeycloakPluginLoadsIT 2
+ScimBrokeredLoginIT 65
+ScimBulkBatchSizeIT 57
+ScimBulkUserCreateIT 11
+ScimChangedSyncIT 6
+ScimConfigKeysIT 5
+ScimConnectionReuseIT 6
+ScimCriticalPathRollbackIT 7
+ScimDeactivateReconcileIT 12
+ScimDeleteModeDeactivateIT 9
+ScimEffectiveRolesIT 77
+ScimExtensionAttributesIT 2
+ScimGroupPropagationIT 20
+ScimGroupReconcileIT 5
+ScimLdapGroupMembershipIT 5
+ScimLdapRoleMappingIT 3
+ScimMissingMappingIT 25
+ScimMultiTenancyIT 9
+ScimOidcAuthIT 10
+ScimPagedRefreshIT 32
+ScimPagedRefreshTimeoutIT 43
+ScimPropagationFromLdapIT 20
+ScimReconcileAuthIT 5
+ScimRecreateRemoteIdIT 2
+ScimResilienceIT 6
+ScimRoleAndWorkflowEventsIT 2
+ScimSyncLeaseIT 61
+ScimSyncLeaseStaleIT 19
+ScimSyncStopOnErrorIT 3
+ScimVaultIT 4
+ShadedJarContentsIT 0
