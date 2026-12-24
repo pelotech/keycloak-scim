@@ -72,6 +72,12 @@ class GroupAdapterGroupFilterTest {
         when(realm.getId()).thenReturn("realm-id");
         when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpaConnectionProvider);
         when(jpaConnectionProvider.getEntityManager()).thenReturn(entityManager);
+        // The member query of apply(GroupModel) finds no members.
+        var members = org.mockito.Mockito.mock(jakarta.persistence.TypedQuery.class,
+            org.mockito.Answers.RETURNS_SELF);
+        when(members.getResultList()).thenReturn(java.util.List.of());
+        when(entityManager.createQuery(anyString(), org.mockito.ArgumentMatchers.eq(String.class)))
+            .thenReturn(members);
 
         adapter = new GroupAdapter(session, COMPONENT_ID);
     }

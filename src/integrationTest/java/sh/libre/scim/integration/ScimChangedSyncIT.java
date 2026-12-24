@@ -1,7 +1,9 @@
 package sh.libre.scim.integration;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
+import static com.github.tomakehurst.wiremock.client.WireMock.patchRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
@@ -9,6 +11,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.keycloak.representations.idm.SynchronizationResultRepresentation;
 
 /**
@@ -45,6 +49,80 @@ class ScimChangedSyncIT extends IntegrationTestBase {
         var rep = resource.toRepresentation();
         change.accept(rep);
         resource.update(rep);
+    }
+
+    private int groupRequests() {
+        return wireMock.countRequestsMatching(anyRequestedFor(urlPathMatching("/Groups.*")).build()).getCount();
+    }
+
+    /** Requests that send the whole member list of the group: a PUT, or a PATCH that replaces members. */
+    private int memberListSends(String method, String member) {
+        var request = "put".equals(method)
+            ? putRequestedFor(urlPathMatching("/Groups/.*"))
+                .withRequestBody(matchingJsonPath("$.members[?(@.value == '" + member + "')]"))
+            : patchRequestedFor(urlPathMatching("/Groups/.*"))
+                .withRequestBody(matchingJsonPath(
+                    "$.Operations[?(@.path == 'members' && @.op == 'replace')].value[?(@.value == '"
+                        + member + "')]"));
+        return wireMock.countRequestsMatching(request.build()).getCount();
+    }
+
+    /**
+     * No event listener runs here, so a join sends nothing. That is a lost
+     * membership send. The next changed sync repairs it, for both update
+     * methods, and the sync after that sends nothing.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"patch", "put"})
+    void aChangedSyncRepairsALostMembershipSend(String method) {
+        stubScimUserCreateOkFor("cg-a");
+        String bExternalId = stubScimUserCreateOkFor("cg-b");
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        stubScimGroupUpdateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", method);
+        });
+        String aId = createAdminUser(r.realm(), "cg-a", "cg-a@test.local");
+        String bId = createAdminUser(r.realm(), "cg-b", "cg-b@test.local");
+        String groupId = createGroup(r.realm(), "cg-team");
+        r.realm().users().get(aId).joinGroup(groupId);
+
+        changedSync(r);
+        assertEquals(1, wireMock.countRequestsMatching(postRequestedFor(urlPathEqualTo("/Groups"))
+            .withRequestBody(matchingJsonPath("$.members[0].value")).build()).getCount(),
+            "the first changed sync creates the group with its member");
+        int afterCreate = groupRequests();
+
+        changedSync(r);
+        assertEquals(afterCreate, groupRequests(), "with no change, the changed sync sends no group request");
+
+        r.realm().users().get(bId).joinGroup(groupId);
+        changedSync(r);
+        assertEquals(afterCreate + 1, groupRequests(), "the changed group is sent once");
+        assertEquals(1, memberListSends(method, bExternalId),
+            "the send carries the member that the lost send left out");
+
+        changedSync(r);
+        assertEquals(afterCreate + 1, groupRequests(), "the sync after the repair sends nothing");
+    }
+
+    @Test
+    void aChangedSyncWithChangedGroupsOffSendsNoGroup() {
+        stubScimUserCreateOk();
+        stubScimGroupCreateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("sync-export-changed-groups", "false");
+        });
+        createGroup(r.realm(), "cg-off");
+
+        changedSync(r);
+
+        assertEquals(0, groupRequests(), "the setting is off, so the changed sync sends no group");
     }
 
     @Test

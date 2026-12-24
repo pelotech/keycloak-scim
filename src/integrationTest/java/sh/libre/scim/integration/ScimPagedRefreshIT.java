@@ -60,22 +60,6 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
                 .withBody("{\"detail\":\"slow down\"}")));
     }
 
-    /** A 201 for one userName. Added after a catch-all, it takes precedence. */
-    private void stubScimUserCreateOkFor(String userName) {
-        wireMock.stubFor(post(urlPathEqualTo("/Users"))
-            .withRequestBody(matchingJsonPath("$.userName", equalTo(userName)))
-            .willReturn(aResponse().withStatus(201)
-                .withHeader("Content-Type", "application/scim+json")
-                .withBody("""
-                    {
-                      "id": "%s",
-                      "userName": "%s",
-                      "displayName": "placeholder",
-                      "active": true,
-                      "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]
-                    }""".formatted(UUID.randomUUID(), userName))));
-    }
-
     /**
      * A 201 whose resource id is longer than the 36 characters the mapping
      * column holds. The push reaches the endpoint, then the insert of the
@@ -160,6 +144,27 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
         }
         assertEquals(names.size(), result.getUpdated(), "every user counts as updated");
         assertEquals(0, result.getFailed(), "a run that reaches the end reports no failure");
+    }
+
+    @Test
+    void refreshPagesThroughEveryGroup() {
+        stubScimUserCreateOk();
+        stubScimGroupCreateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("sync-export-page-size", "2");
+        });
+        var names = List.of("pg-a", "pg-b", "pg-c", "pg-d", "pg-e");
+        names.forEach(name -> createGroup(r.realm(), name));
+
+        syncScim(r);
+
+        for (String name : names) {
+            assertEquals(1, wireMock.countRequestsMatching(postRequestedFor(urlPathEqualTo("/Groups"))
+                .withRequestBody(matchingJsonPath("$.displayName", equalTo(name))).build()).getCount(),
+                "five groups on three pages: each is sent once, " + name);
+        }
     }
 
     @Test

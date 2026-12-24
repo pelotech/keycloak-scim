@@ -27,8 +27,7 @@ import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 /**
  * The parts of the sync coordinator that need no database: the gates that open
  * no transaction, the lease around the run, the failure containment around
- * each stage, how a stage's counters reach the run, and the group count
- * warning.
+ * each stage, and how a stage's counters reach the run.
  */
 class ScimSyncTest {
 
@@ -102,11 +101,23 @@ class ScimSyncTest {
     }
 
     @Test
-    void aChangedSyncOfAGroupsOnlyComponentTakesNoLease() {
+    void aChangedSyncOfAGroupsOnlyComponentTakesTheLease() {
+        var store = new FakeLeaseStore();
+
+        ScimSync.run(factoryWithRealmGone(), "realm-1",
+            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true"),
+            store, Clock.systemUTC(), true);
+
+        assertThat(store.rows).containsKey("comp-1");
+    }
+
+    @Test
+    void aChangedSyncWithoutChangedGroupsOfAGroupsOnlyComponentTakesNoLease() {
         var store = new FakeLeaseStore();
 
         ScimSync.run(mock(KeycloakSessionFactory.class), "realm-1",
-            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true"),
+            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true",
+                "sync-export-changed-groups", "false"),
             store, Clock.systemUTC(), true);
 
         assertThat(store.rows).isEmpty();
@@ -295,28 +306,6 @@ class ScimSyncTest {
         });
 
         assertThat(result.getFailed()).isEqualTo(1);
-    }
-
-    @Test
-    void theGroupCountWarningReadsTheRealmGroupCount() {
-        var session = mock(KeycloakSession.class);
-        var context = mock(KeycloakContext.class);
-        var realm = mock(RealmModel.class);
-        var groups = mock(GroupProvider.class);
-        when(session.getContext()).thenReturn(context);
-        when(context.getRealm()).thenReturn(realm);
-        when(session.groups()).thenReturn(groups);
-        when(groups.getGroupsCount(realm, false)).thenReturn(ScimSync.GROUP_COUNT_WARNING + 1);
-
-        assertThatCode(() -> ScimSync.warnIfManyGroups(session, model())).doesNotThrowAnyException();
-    }
-
-    @Test
-    void aFailedGroupCountDoesNotStopTheRefresh() {
-        var session = mock(KeycloakSession.class);
-        when(session.getContext()).thenThrow(new IllegalStateException("no context"));
-
-        assertThatCode(() -> ScimSync.warnIfManyGroups(session, model())).doesNotThrowAnyException();
     }
 
     // --- merging one stage into the run ---

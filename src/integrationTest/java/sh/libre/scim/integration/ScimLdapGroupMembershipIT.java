@@ -1,11 +1,16 @@
 package sh.libre.scim.integration;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -56,6 +61,40 @@ class ScimLdapGroupMembershipIT extends IntegrationTestBase {
         });
 
         syncUntilMembershipsAdded(r);
+    }
+
+    /**
+     * In READ_ONLY and LDAP_ONLY mode, Keycloak reads the members of a group
+     * under the mapper's groups path from LDAP, not from the database. A
+     * SCIM sync sends a group with the member list it reads from the
+     * database, so it would empty this group on the server. The sync must
+     * skip it.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"READ_ONLY", "LDAP_ONLY"})
+    void aScimSyncDoesNotSendAGroupWhoseMembersAreInLdap(String mode) {
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+
+        var r = newRealmWithScimAndLdapGroups(cfg -> {
+            cfg.putSingle("users-enabled", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", "patch");
+            cfg.putSingle("sync-export", "true");
+        }, mode);
+        syncUntilMembershipsAdded(r);
+        int before = wireMock.countRequestsMatching(anyRequestedFor(urlPathMatching("/Groups.*")).build())
+            .getCount();
+
+        String scimId = scimComponent(r.realm()).getId();
+        r.realm().userStorage().syncUsers(scimId, "triggerChangedUsersSync");
+        r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
+        awaitScimIdle();
+
+        assertEquals(before, wireMock.countRequestsMatching(anyRequestedFor(urlPathMatching("/Groups.*")).build())
+            .getCount(), "neither SCIM sync sends the LDAP group");
     }
 
     @Test

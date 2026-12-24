@@ -13,14 +13,17 @@ import jakarta.persistence.EntityManager;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
+import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.models.RealmModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.user.SynchronizationResult;
 import sh.libre.scim.config.ScimSettings;
 
 /**
  * Pages sync-export through Keycloak's local user table by username, one
- * transaction per page.
+ * transaction per page. {@link #forGroups} pages through the local group
+ * table by group ID in the same way.
  *
  * <p>The cursor is the last username examined. Each page reads the next rows
  * of {@code (id, username)} straight from {@code UserEntity}. It then loads
@@ -47,7 +50,10 @@ final class RefreshPageStep implements PageStep<String> {
 
     private static final Logger LOGGER = Logger.getLogger(RefreshPageStep.class);
 
-    /** One row of the page query: a user id and the username the cursor moves by. */
+    /**
+     * One row of the page query: a user id and the username the cursor moves
+     * by. For a group, both fields hold the group id.
+     */
     record UserRow(String id, String username) {}
 
     /**
@@ -92,6 +98,14 @@ final class RefreshPageStep implements PageStep<String> {
 
     private static final String NEXT_PAGE = PAGE_FILTER + "\n   and u.username > :after" + PAGE_ORDER;
 
+    // Realm groups only. Type 0 leaves out the groups of an organization,
+    // as Keycloak's own group list does.
+    private static final String GROUP_FILTER = "select g.id from GroupEntity g where g.realm = :realmId and g.type = 0";
+
+    private static final String FIRST_GROUP_PAGE = GROUP_FILTER + " order by g.id";
+
+    private static final String NEXT_GROUP_PAGE = GROUP_FILTER + " and g.id > :after order by g.id";
+
     private final KeycloakSessionFactory sessionFactory;
     private final String realmId;
     private final ComponentModel model;
@@ -111,6 +125,8 @@ final class RefreshPageStep implements PageStep<String> {
     private final RefreshMode mode;
     // The runner keeps one step for the whole run, so the count crosses pages.
     private final ThrottleStreak throttleStreak = new ThrottleStreak();
+    /** True when the step pages through groups instead of users. */
+    private boolean groups;
 
     /**
      * @param leaseLost whether this run has lost the component's lease. The
@@ -140,6 +156,16 @@ final class RefreshPageStep implements PageStep<String> {
         this.policy = SyncErrorPolicy.fromConfig(ScimSettings.of(model).syncOnFailure());
     }
 
+    /** A step that sends the realm's groups, with their members. */
+    static RefreshPageStep forGroups(KeycloakSessionFactory sessionFactory, String realmId, ComponentModel model,
+                                     Duration pageBudget, Clock clock, BooleanSupplier leaseLost,
+                                     Runnable progressReporter, RefreshMode mode) {
+        var step = new RefreshPageStep(sessionFactory, realmId, model, pageBudget, clock, leaseLost,
+            progressReporter, mode);
+        step.groups = true;
+        return step;
+    }
+
     @Override
     public String initialCursor() {
         return null;
@@ -161,19 +187,15 @@ final class RefreshPageStep implements PageStep<String> {
             // configuration must stay the same from the first page to the last.
             var client = ScimClient.forSyncPage(model, session);
             var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
-            var page = new Page(after, size, queryRows(em, realmId, model.getId(), after, size));
+            var page = new Page(after, size, groups
+                ? queryGroupRows(em, realmId, after, size)
+                : queryRows(em, realmId, model.getId(), after, size));
             var counters = new SynchronizationResult();
             var transaction = session.getTransactionManager();
             var rowProgress = processRows(page, throttleStreak,
-                row -> {
-                    // A cache miss validates a federated user against its
-                    // directory and returns null if the entry is gone. A
-                    // cache hit returns the cached copy without that check;
-                    // removing such users is the reconciler's job.
-                    var user = session.users().getUserById(realm, row.id());
-                    return refreshLoaded(row.id(), user, counters,
-                        u -> client.refreshOne(UserAdapter::new, u, counters, policy, mode));
-                },
+                row -> groups
+                    ? refreshGroup(session, realm, client, row.id(), counters)
+                    : refreshUser(session, realm, client, row.id(), counters),
                 transaction::getRollbackOnly,
                 leaseLost,
                 () -> overBudget(start, clock.instant(), pageBudget),
@@ -181,6 +203,33 @@ final class RefreshPageStep implements PageStep<String> {
             return new PageOutcome<>(rowProgress.cursor(), rowProgress.progressed(),
                 rowProgress.exhausted(), counters, rowProgress.stopReason());
         });
+    }
+
+    private RefreshOutcome refreshUser(KeycloakSession session, RealmModel realm, ScimClient client, String id,
+                                       SynchronizationResult counters) {
+        // A cache miss validates a federated user against its directory and
+        // returns null if the entry is gone. A cache hit returns the cached
+        // copy without that check; removing such users is the reconciler's job.
+        var user = session.users().getUserById(realm, id);
+        return refreshLoaded(id, user, counters,
+            u -> client.refreshOne(UserAdapter::new, u, counters, policy, mode));
+    }
+
+    /**
+     * Sends one group with its members. A group whose members Keycloak reads
+     * from LDAP is skipped: the database has not all of them, so the send
+     * would remove the others on the server. The LDAP mapper of this plugin
+     * sends those memberships.
+     */
+    private RefreshOutcome refreshGroup(KeycloakSession session, RealmModel realm, ScimClient client, String id,
+                                        SynchronizationResult counters) {
+        var group = session.groups().getGroupById(realm, id);
+        if (group != null && GroupAdapter.membersInLdap(realm, group)) {
+            LOGGER.debugf("SCIM sync: group %s skipped, its members are in LDAP", id);
+            return RefreshOutcome.CONTINUE;
+        }
+        return refreshLoaded(id, group, counters,
+            g -> client.refreshOne(GroupAdapter::forSync, g, counters, policy, mode));
     }
 
     /**
@@ -204,6 +253,17 @@ final class RefreshPageStep implements PageStep<String> {
         return query.getResultList().stream()
             .map(r -> new UserRow((String) r[0], (String) r[1]))
             .toList();
+    }
+
+    /** Reads up to {@code size} group ids after {@code after}, or from the start when it is null. */
+    static List<UserRow> queryGroupRows(EntityManager em, String realmId, String after, int size) {
+        var query = em.createQuery(after == null ? FIRST_GROUP_PAGE : NEXT_GROUP_PAGE, String.class)
+            .setParameter("realmId", realmId)
+            .setMaxResults(size);
+        if (after != null) {
+            query.setParameter("after", after);
+        }
+        return query.getResultList().stream().map(id -> new UserRow(id, id)).toList();
     }
 
     /**
@@ -231,7 +291,7 @@ final class RefreshPageStep implements PageStep<String> {
         try {
             return push.apply(user);
         } catch (RuntimeException e) {
-            LOGGER.errorf(e, "SCIM sync: user %s failed with an unexpected error", id);
+            LOGGER.errorf(e, "SCIM sync: resource %s failed with an unexpected error", id);
             counters.increaseFailed();
             return RefreshOutcome.CONTINUE;
         }

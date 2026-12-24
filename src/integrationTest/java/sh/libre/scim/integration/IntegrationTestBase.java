@@ -341,12 +341,22 @@ public abstract class IntegrationTestBase {
      */
     protected TestRealm newRealmWithScimAndLdapGroups(
             Consumer<MultivaluedHashMap<String, String>> scimCfgCustomizer) {
+        return newRealmWithScimAndLdapGroups(scimCfgCustomizer, "READ_ONLY");
+    }
+
+    /** @param mode the mode of the LDAP group mapper: IMPORT, READ_ONLY or LDAP_ONLY */
+    protected TestRealm newRealmWithScimAndLdapGroups(
+            Consumer<MultivaluedHashMap<String, String>> scimCfgCustomizer, String mode) {
         TestRealm r = newRealmWithScimAndLdapAndConfig(scimCfgCustomizer);
-        addLdapGroupMapper(r.realm(), r.ldapId());
+        addLdapGroupMapper(r.realm(), r.ldapId(), mode);
         return r;
     }
 
     protected void addLdapGroupMapper(RealmResource realm, String ldapId) {
+        addLdapGroupMapper(realm, ldapId, "READ_ONLY");
+    }
+
+    protected void addLdapGroupMapper(RealmResource realm, String ldapId, String mode) {
         var mapper = new ComponentRepresentation();
         mapper.setName("groups");
         mapper.setProviderType("org.keycloak.storage.ldap.mappers.LDAPStorageMapper");
@@ -358,7 +368,7 @@ public abstract class IntegrationTestBase {
         cfg.putSingle("membership.attribute.type", "DN");
         cfg.putSingle("group.name.ldap.attribute", "cn");
         cfg.putSingle("group.object.classes", "groupOfNames");
-        cfg.putSingle("mode", "READ_ONLY");
+        cfg.putSingle("mode", mode);
         cfg.putSingle("preserve.group.inheritance", "false");
         cfg.putSingle("membership.user.ldap.attribute", "uid");
         cfg.putSingle("groups.path", "/");
@@ -633,6 +643,28 @@ public abstract class IntegrationTestBase {
             response = response.withFixedDelay(delayMs);
         }
         wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(response));
+    }
+
+    /**
+     * A 201 for one userName. Added after a catch-all, it takes precedence.
+     *
+     * @return the remote id that the stub gives the user
+     */
+    protected String stubScimUserCreateOkFor(String userName) {
+        String id = UUID.randomUUID().toString();
+        wireMock.stubFor(post(urlPathEqualTo("/Users"))
+            .withRequestBody(matchingJsonPath("$.userName", equalTo(userName)))
+            .willReturn(aResponse().withStatus(201)
+                .withHeader("Content-Type", "application/scim+json")
+                .withBody("""
+                    {
+                      "id": "%s",
+                      "userName": "%s",
+                      "displayName": "placeholder",
+                      "active": true,
+                      "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]
+                    }""".formatted(id, userName))));
+        return id;
     }
 
     /** Current count of POST /Bulk requests WireMock has received. */

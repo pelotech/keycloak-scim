@@ -1338,8 +1338,7 @@ public class ScimClient {
     /**
      * Like the 4-argument form, with a refresh mode.
      *
-     * @param mode what to send. See {@link RefreshMode}. Only a user has a body
-     *     hash, so a group is always sent when it has a mapping.
+     * @param mode what to send. See {@link RefreshMode}.
      */
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> RefreshOutcome refreshOne(
             AdapterFactory<M, S, A> factory, M resource, SynchronizationResult syncRes, SyncErrorPolicy policy,
@@ -1449,10 +1448,15 @@ public class ScimClient {
         }
     }
 
-    /** The body hash for a user, or null for any other resource type. */
+    /**
+     * The body hash for a user or a group, or null for any other type. A
+     * group's body holds its sorted member list, so {@code put} and
+     * {@code patch} hash the same input.
+     */
     // package-private so a test can compute the expected value
     static String bodyHashOf(Adapter<?, ?> adapter) {
-        return adapter instanceof UserAdapter user ? ScimBodyHash.of(user.toSCIM(false)) : null;
+        return adapter instanceof UserAdapter || adapter instanceof GroupAdapter
+            ? ScimBodyHash.of(adapter.toSCIM(false)) : null;
     }
 
     /**
