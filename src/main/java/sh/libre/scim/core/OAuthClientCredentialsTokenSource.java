@@ -14,13 +14,20 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.concurrent.locks.ReentrantLock;
 import org.apache.http.HttpEntity;
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.context.Context;
+import java.io.InputStream;
+import java.net.URI;
+import org.apache.http.HttpRequest;
 import org.apache.http.client.methods.CloseableHttpResponse;
+import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
 import org.apache.http.util.EntityUtils;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.client.config.RequestConfig;
 import org.apache.http.client.methods.Configurable;
+import sh.libre.scim.config.ScimSettings.OAuthClientAuth;
 import sh.libre.scim.wire.WireTransport;
 import org.jboss.logging.Logger;
 
@@ -46,6 +53,8 @@ public final class OAuthClientCredentialsTokenSource {
     // plan) call invalidate(componentId) on onUpdate/preRemove to keep the
     // cache consistent with the configured set of components.
     private static final ConcurrentHashMap<String, Entry> CACHE = new ConcurrentHashMap<>();
+    // Token endpoints found by discovery, by componentId. Cleared with the token on a config save.
+    private static final ConcurrentHashMap<String, Discovered> DISCOVERED = new ConcurrentHashMap<>();
     private static final Set<String> WARNED_NO_EXPIRES_IN = ConcurrentHashMap.newKeySet();
     private static volatile Clock clock = Clock.systemUTC();
 
@@ -159,7 +168,10 @@ public final class OAuthClientCredentialsTokenSource {
      * mint is cheaper than introducing a synchronization point that blocks
      * SCIM dispatchers during refresh.
      */
-    public static void invalidate(String componentId) { CACHE.remove(componentId); }
+    public static void invalidate(String componentId) {
+        CACHE.remove(componentId);
+        DISCOVERED.remove(componentId);
+    }
 
     /**
      * Parses a token-endpoint JSON response body into a {@link ParsedToken}.
@@ -230,19 +242,32 @@ public final class OAuthClientCredentialsTokenSource {
         @Override
         public MintResult mint(OAuthConfig cfg) {
             CloseableHttpClient client = this.client.get();
-            HttpPost post = new HttpPost(cfg.tokenEndpoint());
             // Start from the client's defaults, so only the timeouts change.
             var config = client instanceof Configurable c && c.getConfig() != null
                 ? RequestConfig.copy(c.getConfig()) : RequestConfig.custom();
-            post.setConfig(config
+            RequestConfig requestConfig = config
                 .setConnectTimeout(timeouts.connectMillis())
                 .setSocketTimeout(timeouts.socketMillis())
                 .setConnectionRequestTimeout(timeouts.leaseMillis())
-                .build());
-            post.setHeader("Authorization", basicAuthHeader(cfg.clientId(), cfg.clientSecret()));
+                .build();
+            String tokenEndpoint = cfg.tokenEndpoint() == null || cfg.tokenEndpoint().isBlank()
+                ? tokenEndpointOf(cfg.issuerUrl(), client, requestConfig)
+                : cfg.tokenEndpoint();
+            HttpPost post = new HttpPost(tokenEndpoint);
+            post.setConfig(requestConfig);
+            boolean inBody = cfg.clientAuth() == OAuthClientAuth.POST;
+            if (!inBody) {
+                post.setHeader("Authorization", basicAuthHeader(cfg.clientId(), cfg.clientSecret()));
+            }
             post.setHeader("Content-Type", "application/x-www-form-urlencoded");
             post.setHeader("Accept", "application/json");
-            post.setEntity(new StringEntity(formBody(cfg.scope()), StandardCharsets.UTF_8));
+            String form = formBody(cfg.scope());
+            if (inBody) {
+                form += "&client_id=" + java.net.URLEncoder.encode(cfg.clientId(), StandardCharsets.UTF_8)
+                    + "&client_secret=" + java.net.URLEncoder.encode(cfg.clientSecret(), StandardCharsets.UTF_8);
+            }
+            post.setEntity(new StringEntity(form, StandardCharsets.UTF_8));
+            injectTraceContext(post);
             try (CloseableHttpResponse resp = client.execute(post)) {
                 int status = resp.getStatusLine().getStatusCode();
                 HttpEntity entity = resp.getEntity();
@@ -276,6 +301,46 @@ public final class OAuthClientCredentialsTokenSource {
             }
         }
 
+        /** The cached discovery result for this component, or a new discovery. */
+        private String tokenEndpointOf(String issuer, CloseableHttpClient client, RequestConfig requestConfig) {
+            if (issuer == null || issuer.isBlank()) {
+                throw new IllegalStateException("neither the token URL nor the issuer URL is set");
+            }
+            String expected = issuer.trim();
+            Discovered d = DISCOVERED.get(componentId);
+            if (d == null || !d.issuer().equals(expected)) {
+                d = new Discovered(expected, discover(expected, client, requestConfig));
+                DISCOVERED.put(componentId, d);
+            }
+            return d.tokenEndpoint();
+        }
+
+        /** Reads the OpenID Connect discovery document of {@code issuer} and returns its token_endpoint. */
+        private String discover(String issuer, CloseableHttpClient client, RequestConfig requestConfig) {
+            // OpenID Connect Discovery 1.0, section 4.1: remove a final "/" before the suffix.
+            String url = (issuer.endsWith("/") ? issuer.substring(0, issuer.length() - 1) : issuer)
+                + "/.well-known/openid-configuration";
+            HttpGet get = new HttpGet(url);
+            get.setConfig(requestConfig);
+            get.setHeader("Accept", "application/json");
+            injectTraceContext(get);
+            String body;
+            try (CloseableHttpResponse resp = client.execute(get)) {
+                int status = resp.getStatusLine().getStatusCode();
+                if (status < 200 || status >= 300) {
+                    LOG.warnf("OAuth discovery at %s returned %d for component %s", url, status, componentId);
+                    throw TokenEndpointException.http(status, "discovery at " + url + " returned " + status);
+                }
+                body = readBounded(resp.getEntity());
+            } catch (IOException e) {
+                LOG.warnf("OAuth discovery at %s failed for component %s: %s", url, componentId, e.getMessage());
+                throw TokenEndpointException.transport("discovery at " + url + " failed: " + e.getMessage(), e);
+            }
+            String endpoint = parseDiscovery(issuer, body);
+            LOG.debugf("OAuth discovery for component %s found token endpoint %s", componentId, endpoint);
+            return endpoint;
+        }
+
         static String basicAuthHeader(String clientId, String clientSecret) {
             // URL-encode per RFC 6749 §2.3.1 — Java's URLEncoder uses
             // application/x-www-form-urlencoded (space → "+"), which is what the RFC requires.
@@ -294,14 +359,82 @@ public final class OAuthClientCredentialsTokenSource {
                 + java.net.URLEncoder.encode(scope, StandardCharsets.UTF_8);
         }
 
+        /** The document is untrusted input, so a large body fails the read instead of filling memory. */
+        private static String readBounded(HttpEntity entity) throws IOException {
+            if (entity == null) {
+                return "";
+            }
+            try (InputStream in = entity.getContent()) {
+                byte[] bytes = in.readNBytes(MAX_DISCOVERY_BYTES + 1);
+                if (bytes.length > MAX_DISCOVERY_BYTES) {
+                    throw new IllegalStateException(
+                        "discovery document is larger than " + MAX_DISCOVERY_BYTES + " bytes");
+                }
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+        }
+
+        private static void injectTraceContext(HttpRequest request) {
+            GlobalOpenTelemetry.getPropagators().getTextMapPropagator()
+                .inject(Context.current(), request, (r, key, value) -> r.setHeader(key, value));
+        }
+
         private static String truncate(String s, int max) {
             if (s == null) return "";
             return s.length() <= max ? s : s.substring(0, max) + "…";
         }
     }
 
+    /** Most discovery documents are a few kilobytes. */
+    static final int MAX_DISCOVERY_BYTES = 256 * 1024;
+
+    /**
+     * Returns the token_endpoint of a discovery document. The issuer in the
+     * document must equal {@code issuer}, as OpenID Connect Discovery 1.0
+     * section 4.3 requires. The token_endpoint must be an absolute http or
+     * https URL with a host.
+     */
+    static String parseDiscovery(String issuer, String body) {
+        JsonNode root;
+        try {
+            root = TOKEN_RESPONSE_MAPPER.readTree(body);
+        } catch (Exception e) {
+            throw new IllegalStateException("discovery document not valid JSON", e);
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalStateException("discovery document is not a JSON object");
+        }
+        JsonNode docIssuer = root.get("issuer");
+        if (docIssuer == null || !docIssuer.isTextual() || !docIssuer.asText().equals(issuer)) {
+            throw new IllegalStateException("discovery document issuer "
+                + (docIssuer == null ? "is missing" : "'" + HttpTokenMinter.truncate(docIssuer.asText(), 200) + "'")
+                + " does not equal the issuer URL '" + issuer + "'");
+        }
+        JsonNode te = root.get("token_endpoint");
+        if (te == null || !te.isTextual() || te.asText().isBlank()) {
+            throw new IllegalStateException("discovery document has no token_endpoint");
+        }
+        String endpoint = te.asText();
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalStateException("discovery document token_endpoint is not a URL", e);
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null || !(scheme.equalsIgnoreCase("https") || scheme.equalsIgnoreCase("http"))
+                || uri.getHost() == null || uri.getHost().isBlank()) {
+            throw new IllegalStateException(
+                "discovery document token_endpoint is not an absolute http or https URL with a host");
+        }
+        return endpoint;
+    }
+
+    private record Discovered(String issuer, String tokenEndpoint) {}
+
     static void resetCacheForTests() {
         CACHE.clear();
+        DISCOVERED.clear();
         WARNED_NO_EXPIRES_IN.clear();
         clock = Clock.systemUTC();
     }

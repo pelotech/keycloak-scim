@@ -161,7 +161,7 @@ class RenamesTest {
     void everyFormSettingWithAnOldKeyIsInTheTable() {
         // Keys that keep their name and value format have no rename.
         var noOldKey = Set.of("endpoint", "content-type", "sync-import-page-size", "users-bulk-batch-size",
-            "sync-export-changed-groups");
+            "sync-export-changed-groups", "auth-oauth-issuer-url", "auth-oauth-client-auth");
         for (var key : ScimStorageProviderFactory.formKeys()) {
             if (!noOldKey.contains(key)) {
                 assertThat(Renames.forKey(key)).as(key).isPresent();

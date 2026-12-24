@@ -20,9 +20,11 @@ public final class ScimSettings {
     public static final String AUTH_BASIC_PASSWORD = "auth-basic-password";
     public static final String AUTH_BEARER_TOKEN = "auth-bearer-token";
     public static final String AUTH_OAUTH_TOKEN_URL = "auth-oauth-token-url";
+    public static final String AUTH_OAUTH_ISSUER_URL = "auth-oauth-issuer-url";
     public static final String AUTH_OAUTH_CLIENT_ID = "auth-oauth-client-id";
     public static final String AUTH_OAUTH_CLIENT_SECRET = "auth-oauth-client-secret";
     public static final String AUTH_OAUTH_SCOPE = "auth-oauth-scope";
+    public static final String AUTH_OAUTH_CLIENT_AUTH = "auth-oauth-client-auth";
     public static final String USERS_ENABLED = "users-enabled";
     public static final String USERS_REQUIRED_ROLE = "users-required-role";
     public static final String USERS_USERNAME_SOURCE = "users-username-source";
@@ -49,6 +51,7 @@ public final class ScimSettings {
     public static final String LDAP_RECONCILER_STALE_THRESHOLD_SECONDS = "ldap-reconciler-stale-threshold-seconds";
 
     public enum AuthMethod { NONE, BASIC, BEARER, OAUTH_CLIENT_CREDENTIALS }
+    public enum OAuthClientAuth { BASIC, POST }
     public enum UpdateMethod { PUT, PATCH }
     public enum AdminOnFailure { KEEP_CHANGE, UNDO_CHANGE, UNDO_IF_TEMPORARY }
     public enum SyncImportMode { OFF, MATCH_ONLY, CREATE_LOCAL, DELETE_REMOTE }
@@ -133,6 +136,8 @@ public final class ScimSettings {
     public String oauthClientId() { return raw(AUTH_OAUTH_CLIENT_ID); }
     public String oauthClientSecret() { return raw(AUTH_OAUTH_CLIENT_SECRET); }
     public String oauthScope() { return raw(AUTH_OAUTH_SCOPE); }
+    public String oauthIssuerUrl() { return raw(AUTH_OAUTH_ISSUER_URL); }
+    public OAuthClientAuth oauthClientAuth() { return choice(AUTH_OAUTH_CLIENT_AUTH, OAuthClientAuth.class, OAuthClientAuth.BASIC); }
     public boolean usersEnabled() { return bool(USERS_ENABLED, false); }
     public String usersRequiredRole() { return raw(USERS_REQUIRED_ROLE); }
     public String usernameSource() { return raw(USERS_USERNAME_SOURCE); }

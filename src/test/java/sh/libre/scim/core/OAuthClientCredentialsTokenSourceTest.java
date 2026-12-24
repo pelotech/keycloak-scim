@@ -226,6 +226,94 @@ class OAuthClientCredentialsTokenSourceTest {
         }
     }
 
+    @Test
+    void parseDiscovery_returnsTheTokenEndpoint() {
+        String body = "{\"issuer\":\"https://kc/realms/r\",\"token_endpoint\":\"https://kc/realms/r/token\"}";
+        assertThat(OAuthClientCredentialsTokenSource.parseDiscovery("https://kc/realms/r", body))
+            .isEqualTo("https://kc/realms/r/token");
+    }
+
+    @Test
+    void parseDiscovery_rejectsAnotherIssuer() {
+        String body = "{\"issuer\":\"https://evil/realms/r\",\"token_endpoint\":\"https://evil/token\"}";
+        assertThatThrownBy(() -> OAuthClientCredentialsTokenSource.parseDiscovery("https://kc/realms/r", body))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("does not equal");
+    }
+
+    @Test
+    void parseDiscovery_rejectsAMissingTokenEndpoint() {
+        assertThatThrownBy(() -> OAuthClientCredentialsTokenSource.parseDiscovery("https://kc",
+                "{\"issuer\":\"https://kc\"}"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("no token_endpoint");
+    }
+
+    @Test
+    void parseDiscovery_rejectsATokenEndpointThatIsNotHttp() {
+        assertThatThrownBy(() -> OAuthClientCredentialsTokenSource.parseDiscovery("https://kc",
+                "{\"issuer\":\"https://kc\",\"token_endpoint\":\"file:///etc/passwd\"}"))
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining("http or https");
+    }
+
+    @Test
+    void discoveryFindsTheTokenEndpointOnceAndPostSendsTheSecretInTheBody() {
+        var wm = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wm.start();
+        try {
+            String issuer = wm.baseUrl() + "/realms/r/";
+            wm.stubFor(get("/realms/r/.well-known/openid-configuration").willReturn(okJson(
+                "{\"issuer\":\"" + issuer + "\",\"token_endpoint\":\"" + wm.baseUrl() + "/token\"}")));
+            wm.stubFor(post("/token").willReturn(okJson("{\"access_token\":\"t\",\"expires_in\":300}")));
+
+            io.opentelemetry.api.GlobalOpenTelemetry.resetForTest();
+            io.opentelemetry.api.GlobalOpenTelemetry.set(io.opentelemetry.api.OpenTelemetry.propagating(
+                io.opentelemetry.context.propagation.ContextPropagators.create(
+                    io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator.getInstance())));
+            var span = io.opentelemetry.api.trace.Span.wrap(io.opentelemetry.api.trace.SpanContext.create(
+                "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331",
+                io.opentelemetry.api.trace.TraceFlags.getSampled(), io.opentelemetry.api.trace.TraceState.getDefault()));
+
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
+            var c = new OAuthConfig(null, "id", "s&c", null, issuer,
+                sh.libre.scim.config.ScimSettings.OAuthClientAuth.POST);
+            try (var ignored = span.makeCurrent()) {
+                minter.mint(c);
+                minter.mint(c);
+            }
+
+            String traceparent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
+            wm.verify(1, getRequestedFor(urlEqualTo("/realms/r/.well-known/openid-configuration"))
+                .withHeader("traceparent", equalTo(traceparent)));
+            wm.verify(2, postRequestedFor(urlEqualTo("/token"))
+                .withoutHeader("Authorization")
+                .withHeader("traceparent", equalTo(traceparent))
+                .withRequestBody(equalTo("grant_type=client_credentials&client_id=id&client_secret=s%26c")));
+        } finally {
+            io.opentelemetry.api.GlobalOpenTelemetry.resetForTest();
+            wm.stop();
+        }
+    }
+
+    @Test
+    void aLargeDiscoveryDocumentFailsTheMint() {
+        var wm = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wm.start();
+        try {
+            wm.stubFor(get("/.well-known/openid-configuration").willReturn(okJson(
+                "{\"x\":\"" + "a".repeat(OAuthClientCredentialsTokenSource.MAX_DISCOVERY_BYTES) + "\"}")));
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
+
+            assertThatThrownBy(() -> minter.mint(new OAuthConfig(null, "id", "s", null, wm.baseUrl(),
+                    sh.libre.scim.config.ScimSettings.OAuthClientAuth.BASIC)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("larger than");
+        } finally {
+            wm.stop();
+        }
+    }
+
     /** Keycloak's shared client in production. The minter must not close it. */
     private static final org.apache.http.impl.client.CloseableHttpClient CLIENT =
         org.apache.http.impl.client.HttpClients.createDefault();

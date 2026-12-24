@@ -117,7 +117,8 @@ class ScimStorageProviderFactoryTest {
         assertThatThrownBy(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("auth-oauth-token-url");
+            .hasMessageContaining("auth-oauth-token-url")
+            .hasMessageContaining("auth-oauth-issuer-url");
     }
 
     @Test
@@ -143,6 +144,32 @@ class ScimStorageProviderFactoryTest {
         assertThatCode(() ->
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
             .doesNotThrowAnyException();
+    }
+
+    @Test
+    void clientCredentials_issuerUrlInsteadOfTokenUrl_accepted() {
+        var factory = new ScimStorageProviderFactory();
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-issuer-url", "https://kc/realms/main",
+            "auth-oauth-client-auth", "post"));
+        assertThatCode(() ->
+                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
+            .doesNotThrowAnyException();
+    }
+
+    @Test
+    void clientCredentials_malformedIssuerUrl_rejected() {
+        var factory = new ScimStorageProviderFactory();
+        var model = componentWithAuthMethod("oauth-client-credentials", Map.of(
+            "auth-oauth-client-id", "id",
+            "auth-oauth-client-secret", "s",
+            "auth-oauth-issuer-url", "not-a-url"));
+        assertThatThrownBy(() ->
+                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("auth-oauth-issuer-url");
     }
 
     @Test
