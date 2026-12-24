@@ -1,51 +1,30 @@
 package sh.libre.scim.integration;
 
-import dasniko.testcontainers.keycloak.KeycloakContainer;
 import org.junit.jupiter.api.Test;
 import org.keycloak.representations.info.ServerInfoRepresentation;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
-
-import java.io.File;
-import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Smoke test: a real Keycloak container starts with the shaded plugin JAR
- * mounted into /opt/keycloak/providers/, and the SCIM storage SPI and the
- * LDAP storage mapper factory both register without errors.
- *
- * Container startup takes ~30s. The Keycloak image (~500MB) is pulled on
- * first run and cached locally afterwards.
+ * Smoke test: Keycloak starts with the shaded plugin JAR in
+ * /opt/keycloak/providers/, and the SCIM storage SPI and the LDAP storage
+ * mapper factory both register without errors. It uses the shared Keycloak,
+ * which has the same image and settings as a container of its own.
  *
  * To run: ./gradlew integrationTest
  */
-@Testcontainers
-class KeycloakPluginLoadsIT {
-
-    private static final File PLUGIN_JAR = new File(
-        System.getProperty(
-            "keycloak.plugin.jar",
-            "build/docker/keycloak-scim.jar"
-        )
-    );
-
-    @Container
-    static final KeycloakContainer keycloak =
-        new KeycloakContainer(IntegrationTestBase.KEYCLOAK_IMAGE)
-            .withProviderLibsFrom(List.of(PLUGIN_JAR));
+class KeycloakPluginLoadsIT extends IntegrationTestBase {
 
     @Test
     void keycloakStartsWithPluginJarLoaded() {
-        assertTrue(keycloak.isRunning(), "Keycloak container should be running");
-        assertNotNull(keycloak.getAuthServerUrl(), "auth server URL should be exposed");
+        assertTrue(keycloak().isRunning(), "Keycloak container should be running");
+        assertNotNull(keycloak().getAuthServerUrl(), "auth server URL should be exposed");
     }
 
     @Test
     void scimStorageProviderFactoryIsRegistered() {
-        var admin = AdminClients.forContainer(keycloak);
+        var admin = admin();
         ServerInfoRepresentation info = admin.serverInfo().getInfo();
 
         var userStorageProviders = info.getComponentTypes()
@@ -59,7 +38,7 @@ class KeycloakPluginLoadsIT {
 
     @Test
     void scimLdapStorageMapperFactoryIsRegistered() {
-        var admin = AdminClients.forContainer(keycloak);
+        var admin = admin();
         ServerInfoRepresentation info = admin.serverInfo().getInfo();
 
         var ldapMappers = info.getComponentTypes()
@@ -79,7 +58,7 @@ class KeycloakPluginLoadsIT {
         // component not found" from "route doesn't exist at all" (a plain
         // Keycloak 404). The route requires an admin token, and the
         // master admin holds manage-users through the admin realm role.
-        var admin = AdminClients.forContainer(keycloak);
+        var admin = admin();
         var response = postToReconcile("nope", admin.tokenManager().getAccessTokenString());
 
         org.junit.jupiter.api.Assertions.assertEquals(404, response.statusCode(),
@@ -99,7 +78,7 @@ class KeycloakPluginLoadsIT {
     private static java.net.http.HttpResponse<String> postToReconcile(
             String componentId, String token) throws Exception {
         var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(
-            keycloak.getAuthServerUrl() + "/admin/realms/master/scim/components/" + componentId + "/reconcile"))
+            keycloak().getAuthServerUrl() + "/admin/realms/master/scim/components/" + componentId + "/reconcile"))
             .POST(java.net.http.HttpRequest.BodyPublishers.noBody());
         if (token != null) {
             request.header("Authorization", "Bearer " + token);

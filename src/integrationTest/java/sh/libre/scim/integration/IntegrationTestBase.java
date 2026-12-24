@@ -35,9 +35,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Hashtable;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -104,11 +106,13 @@ public abstract class IntegrationTestBase {
 
     protected static final Network network = Network.newNetwork();
 
-    /** Overrideable via `-Dkeycloak.image=<image:tag>` so CI can run a matrix
-     *  across supported Keycloak majors. Default tracks our minimum
-     *  supported version. */
-    protected static final String KEYCLOAK_IMAGE =
-        System.getProperty("keycloak.image", "quay.io/keycloak/keycloak:26.0.8");
+    /**
+     * The Keycloak image with the plugin installed and the Keycloak build step
+     * done. The Gradle task integrationTestImage builds it from
+     * {@code -Dkeycloak.image}, so CI can run a matrix across Keycloak versions.
+     */
+    protected static final String KEYCLOAK_IMAGE = Objects.requireNonNull(
+        System.getProperty("it.keycloak.image"), "run the tests with Gradle, which builds the image");
 
     /**
      * Role-refresh delay for the shared Keycloak. Long by default, so a role
@@ -210,15 +214,31 @@ public abstract class IntegrationTestBase {
     protected static KeycloakContainer keycloak() {
         synchronized (KEYCLOAK_LOCK) {
             if (keycloak == null) {
-                keycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
-                    .withProviderLibsFrom(List.of(PLUGIN_JAR))
-                    .withNetwork(network)
+                keycloak = newKeycloak()
                     .withEnabledMetrics()
                     .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_ROLE_REFRESH_DELAY_SECONDS", String.valueOf(ROLE_REFRESH_DELAY_SECONDS));
                 keycloak.start();
             }
             return keycloak;
         }
+    }
+
+    /**
+     * A new Keycloak container on the test image. The image has the build step
+     * done, so the container starts with "start --optimized". The env sets the
+     * runtime defaults that start-dev used to give.
+     */
+    protected static KeycloakContainer newKeycloak() {
+        return new KeycloakContainer(KEYCLOAK_IMAGE)
+            .withOptimizedFlag()
+            .withNetwork(network)
+            .withEnv("KC_HTTP_ENABLED", "true")
+            .withEnv("KC_HOSTNAME_STRICT", "false")
+            .withEnv("KC_CACHE", "local")
+            // In production mode, newer Keycloak versions report "started"
+            // before the bootstrap ends, and answer 503 until then.
+            .waitingFor(Wait.forHttp("/health/ready").forPort(9000)
+                .withStartupTimeout(Duration.ofMinutes(2)));
     }
 
     /** Admin client for the shared Keycloak. Starts that container if needed. */

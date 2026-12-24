@@ -13,15 +13,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
-import java.util.List;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import dasniko.testcontainers.keycloak.KeycloakContainer;
-import org.junit.jupiter.api.AfterAll;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.representations.idm.RealmRepresentation;
@@ -29,41 +24,16 @@ import org.testcontainers.images.builder.Transferable;
 import sh.libre.scim.config.ScimSettings;
 
 /**
- * The secret settings accept a Keycloak vault reference. This class runs its
- * own Keycloak with the file vault on. The file vault reads the file
+ * The secret settings accept a Keycloak vault reference. The test image has
+ * the file vault on, so this class uses the shared Keycloak. The file vault reads the file
  * {@code <realm>_<key>} in the vault directory, with each {@code _} in the
  * realm and the key written as {@code __}. It reads the file on each lookup,
  * so a test can add a file after the container starts.
  */
 class ScimVaultIT extends IntegrationTestBase {
 
+    /** The vault directory. src/integrationTest/docker/Dockerfile sets it. */
     private static final String VAULT_DIR = "/opt/keycloak/vault";
-
-    private static KeycloakContainer vaultKeycloak;
-    private static Keycloak vaultAdmin;
-
-    @BeforeAll
-    static void startVaultKeycloak() {
-        vaultKeycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
-            .withProviderLibsFrom(List.of(PLUGIN_JAR))
-            .withNetwork(network)
-            .withEnv("KC_VAULT", "file")
-            .withEnv("KC_VAULT_DIR", VAULT_DIR)
-            // The file vault stops startup when its directory does not exist.
-            .withCopyToContainer(Transferable.of("unused"), VAULT_DIR + "/unused");
-        vaultKeycloak.start();
-        vaultAdmin = AdminClients.forContainer(vaultKeycloak);
-    }
-
-    @AfterAll
-    static void stopVaultKeycloak() {
-        if (vaultAdmin != null) {
-            vaultAdmin.close();
-        }
-        if (vaultKeycloak != null) {
-            vaultKeycloak.stop();
-        }
-    }
 
     /** A realm whose name has an underscore, so the file name needs the escape. */
     private RealmResource newRealm(Consumer<MultivaluedHashMap<String, String>> scimConfig) {
@@ -71,8 +41,8 @@ class ScimVaultIT extends IntegrationTestBase {
         var rep = new RealmRepresentation();
         rep.setRealm(name);
         rep.setEnabled(true);
-        vaultAdmin.realms().create(rep);
-        RealmResource realm = vaultAdmin.realm(name);
+        admin().realms().create(rep);
+        RealmResource realm = admin().realm(name);
         addScimStorageProvider(realm, scimConfig);
         enableScimEventListener(realm);
         return realm;
@@ -80,7 +50,7 @@ class ScimVaultIT extends IntegrationTestBase {
 
     private static void putVaultSecret(RealmResource realm, String key, String secret) {
         String file = realm.toRepresentation().getRealm().replace("_", "__") + "_" + key.replace("_", "__");
-        vaultKeycloak.copyFileToContainer(
+        keycloak().copyFileToContainer(
             Transferable.of(secret.getBytes(StandardCharsets.UTF_8)), VAULT_DIR + "/" + file);
     }
 
@@ -141,7 +111,7 @@ class ScimVaultIT extends IntegrationTestBase {
         createAdminUser(realm, "vault-missing", "vault-missing@test.local");
 
         await().atMost(20, SECONDS).untilAsserted(() -> assertTrue(
-            vaultKeycloak.getLogs().contains(
+            keycloak().getLogs().contains(
                 "auth-bearer-token: the Keycloak vault has no value for the reference ${vault.not-there}"),
             "expected the error that names the setting"));
         assertFalse(wireMock.getAllServeEvents().stream()

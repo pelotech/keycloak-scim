@@ -3,18 +3,15 @@ package sh.libre.scim.integration;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import dasniko.testcontainers.keycloak.KeycloakContainer;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.net.Socket;
-import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.keycloak.admin.client.Keycloak;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.representations.idm.RealmRepresentation;
 import org.testcontainers.Testcontainers;
@@ -35,11 +32,9 @@ class ScimConnectionReuseIT extends IntegrationTestBase {
 
     private static final AtomicInteger ACCEPTED = new AtomicInteger();
     private static ServerSocket relay;
-    private static KeycloakContainer reuseKeycloak;
-    private static Keycloak reuseAdmin;
 
     @BeforeAll
-    static void startRelayAndKeycloak() throws Exception {
+    static void startRelay() throws Exception {
         relay = new ServerSocket(0);
         var acceptor = new Thread(() -> {
             while (!relay.isClosed()) {
@@ -56,23 +51,12 @@ class ScimConnectionReuseIT extends IntegrationTestBase {
         });
         acceptor.setDaemon(true);
         acceptor.start();
-        // Must run before the container starts, so it can reach the relay.
+        // The shared Keycloak can reach a port exposed after it started.
         Testcontainers.exposeHostPorts(relay.getLocalPort());
-        reuseKeycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
-            .withProviderLibsFrom(List.of(PLUGIN_JAR))
-            .withNetwork(network);
-        reuseKeycloak.start();
-        reuseAdmin = AdminClients.forContainer(reuseKeycloak);
     }
 
     @AfterAll
-    static void stopRelayAndKeycloak() throws Exception {
-        if (reuseAdmin != null) {
-            reuseAdmin.close();
-        }
-        if (reuseKeycloak != null) {
-            reuseKeycloak.stop();
-        }
+    static void stopRelay() throws Exception {
         if (relay != null) {
             relay.close();
         }
@@ -107,8 +91,8 @@ class ScimConnectionReuseIT extends IntegrationTestBase {
         var realmRep = new RealmRepresentation();
         realmRep.setRealm(realmName);
         realmRep.setEnabled(true);
-        reuseAdmin.realms().create(realmRep);
-        RealmResource realm = reuseAdmin.realm(realmName);
+        admin().realms().create(realmRep);
+        RealmResource realm = admin().realm(realmName);
         addScimStorageProvider(realm, cfg -> {
             cfg.putSingle("endpoint", "http://host.testcontainers.internal:" + relay.getLocalPort());
             cfg.putSingle("sync-export", "true");
