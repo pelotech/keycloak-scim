@@ -141,12 +141,13 @@ public class ScimDispatcher implements AutoCloseable {
 
     /**
      * Async SCIM work on this node not yet finished: tasks in the dispatch
-     * pool plus operations in the bulk lane. Zero means this node has no
-     * SCIM call in progress or waiting. Integration tests wait for zero
-     * before they check that a call did not occur.
+     * pool, operations in the bulk lane, and changes in the group lane.
+     * Zero means this node has no SCIM call in progress or waiting.
+     * Integration tests wait for zero before they check that a call did not
+     * occur.
      */
     public static int pendingAsyncWork() {
-        return PENDING.get() + ScimBulkLane.pendingOps();
+        return PENDING.get() + ScimBulkLane.pendingOps() + ScimGroupLane.pendingOps();
     }
 
     /** Whether the node drains its queues because it stops. */

@@ -309,6 +309,8 @@ is off.
 | `groups-name-regex` | string | — | Optional Java regular expression. It must match the whole group name. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-under` | string | — | Optional group name, or a full path that starts with `/`, for example `/customers`. The plugin sends only groups below this group, not the group itself. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. |
+| `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
+| `groups-patch-batch-size` | string | `100` | The most members in one PATCH that sends collected membership changes. Used only with `groups-coalesce-seconds` above 0 and `groups-update-method=patch`. A whole number greater than zero. |
 
 With `groups-update-method=patch` (the default), a group update sends a
 PATCH, and a membership change sends a PATCH for one member when both
@@ -320,6 +322,43 @@ grows with the group. If the server answers a PUT with 405 Method Not
 Allowed, the plugin uses PATCH instead. With `put`, the plugin does not
 send group membership from a federated (LDAP) provider. See
 [LDAP federation support](ldap-federation-support.md).
+
+#### Collected membership changes
+
+By default, each membership change sends one request. If you add 4,500
+users to one group, the plugin sends 4,500 group requests. With
+`groups-coalesce-seconds` above 0, the plugin collects the changes:
+
+- Admin API and internal membership changes go to the group lane after
+  the commit. A user update for a SCIM role still goes out at once.
+- The lane has `dispatch-threads` workers. One group always goes to the
+  same worker, so its changes stay in order. Each worker has a queue of
+  `dispatch-queue-capacity` changes. A full queue blocks the caller after
+  its commit. It drops nothing.
+- A worker takes the first change to a group, waits up to
+  `groups-coalesce-seconds`, and then takes all queued changes.
+- The worker sends the state that the database has at send time. A
+  member gets an add, and a user who is not a member gets a remove. A
+  user who joined and left in the wait gets nothing.
+- With `patch`, one PATCH has one `add` with all added members, and one
+  filtered `remove` for each removed member. The plugin splits it into
+  PATCH requests of at most `groups-patch-batch-size` members. With
+  `put`, the plugin sends one PUT with the whole member list.
+- RFC 7644 makes a PATCH atomic, so one unknown member can fail it. If
+  the server answers 400 or 409, the plugin sends the members one at a
+  time. A member that still fails is logged and skipped. A 404 for the
+  group drops the changes. A 429, a 5xx, or a transport failure after
+  the retries is logged, and the changes are dropped. The next sync with
+  `sync-export=true`, or the changed users sync, sends the group again.
+- A group whose members Keycloak reads from LDAP gets its changes one at
+  a time, as without the lane.
+- Each node collects only its own changes. The nodes do not coordinate.
+  If two nodes change one membership at the same moment, the server can
+  keep the wrong state for a short time. The group's body hash then does
+  not match, so the next changed users sync sends the group again.
+
+With 100 joins in one second, `groups-coalesce-seconds=1` sent 1 PATCH
+instead of 100 (`ScimGroupMembershipBurstPerfTest`).
 
 ### Failures during admin changes
 
@@ -356,7 +395,8 @@ follows `sync-on-failure` below.
 The save rejects `admin-on-failure` other than `keep-change` together
 with `users-bulk-create` on. Bulk creates run after the commit, so they
 cannot take part in a rollback. Use a component without bulk creates
-instead.
+instead. The same rule applies to `groups-coalesce-seconds` above 0:
+collected membership changes go out after the commit.
 
 Know these three things before you set `undo-change` or
 `undo-if-temporary`:
@@ -1068,7 +1108,9 @@ send nothing. When the group grants a SCIM role, the plugin also updates
 the user. The realm must use the `scim` listener.
 
 - Admin API changes still go out at once, inside the request, so that
-  `admin-on-failure` works. They are not sent a second time.
+  `admin-on-failure` works. They are not sent a second time. With
+  `groups-coalesce-seconds` above 0, both go to the group lane after the
+  commit. See [Collected membership changes](#collected-membership-changes).
 - LDAP imports are not sent a second time either. The `scim-ldap-sync`
   mapper sends their memberships.
 - On Keycloak 26.0 to 26.3, these events do not name the user, so the
@@ -1233,7 +1275,8 @@ cost almost nothing and show nowhere.
 Tag values:
 
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
-  `group_member_add`, `group_member_remove`, `bulk_create`.
+  `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
+  PATCH, see `groups-coalesce-seconds`), `bulk_create`.
 - `resource`: `User` or `Group`.
 - `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
   (5xx), `transport_error` (no response, for example a timeout).
@@ -1273,8 +1316,8 @@ restart, not a rebuild (`kc.sh build`).
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes, commit-time changes, and the reconciler's deletes. The bulk lane has its own pool of the same size. So with `users-bulk-create` on, the node has about twice this many SCIM threads. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
-| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
+| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes, commit-time changes, and the reconciler's deletes. The bulk lane and the group lane each have their own pool of the same size. Each lane starts its pool at its first use. So with `users-bulk-create` on, the node has about twice this many SCIM threads, and with `groups-coalesce-seconds` above 0 too, about three times. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
+| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one, and each worker of the group lane has one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
 | `dispatch-block-warn-seconds` | `10` | How long a producer waits on a full queue before each back-pressure WARN. Many WARNs mean a slow SCIM server holds up the sync. |
 | `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |

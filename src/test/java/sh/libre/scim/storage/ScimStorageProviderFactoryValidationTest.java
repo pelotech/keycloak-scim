@@ -172,6 +172,55 @@ class ScimStorageProviderFactoryValidationTest {
             .doesNotThrowAnyException();
     }
 
+    // --- groups-coalesce-seconds + groups-patch-batch-size ---
+
+    private ComponentModel modelWithCoalesce(String adminOnFailure, String seconds) {
+        var model = modelWith(List.of());
+        if (adminOnFailure != null) {
+            model.getConfig().putSingle(ScimSettings.ADMIN_ON_FAILURE, adminOnFailure);
+        }
+        model.getConfig().putSingle(ScimSettings.GROUPS_COALESCE_SECONDS, seconds);
+        return model;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"undo-change", "undo-if-temporary"})
+    void anUndo_withCoalescing_isRejected(String adminOnFailure) {
+        assertThatThrownBy(() -> validate(modelWithCoalesce(adminOnFailure, "1")))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("admin-on-failure=" + adminOnFailure)
+            .hasMessageContaining("groups-coalesce-seconds");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "1", "60"})
+    void aCoalesceWaitFromZeroToSixty_passes(String seconds) {
+        assertThatCode(() -> validate(modelWithCoalesce(null, seconds))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void anUndo_withoutCoalescing_passes() {
+        assertThatCode(() -> validate(modelWithCoalesce("undo-change", "0"))).doesNotThrowAnyException();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"-1", "61", "1.5", "", " 1", "abc"})
+    void aCoalesceWaitOutsideZeroToSixty_isRejected(String seconds) {
+        assertThatThrownBy(() -> validate(modelWithCoalesce(null, seconds)))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("groups-coalesce-seconds must be a whole number from 0 to 60");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-5", "x"})
+    void aGroupsPatchBatchSizeBelowOne_isRejected(String size) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.GROUPS_PATCH_BATCH_SIZE, size);
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("groups-patch-batch-size");
+    }
+
     /** Old keys are moved first, then checked under their new names. */
     @Test
     void oldRollbackAndBulkKeys_areMovedThenRejected() {

@@ -173,6 +173,54 @@ class PendingChangesTest {
         order.verify(client).patchGroupMembership(any(), eq("g2"), eq("u2"), eq(false));
     }
 
+    /** A realm with one SCIM component that collects membership changes and one that does not. */
+    private static RealmModel realmWithCoalescing() {
+        var r = mock(RealmModel.class);
+        when(r.getId()).thenReturn("realm-1");
+        var coalescing = scimComponent("c-wait", "2");
+        var direct = scimComponent("c-now", "0");
+        when(r.getComponentsStream()).thenAnswer(i -> Stream.of(coalescing, direct));
+        return r;
+    }
+
+    private static ComponentModel scimComponent(String id, String coalesceSeconds) {
+        var model = new ComponentModel();
+        model.setProviderId(sh.libre.scim.storage.ScimStorageProviderFactory.ID);
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle("groups-enabled", "true");
+        config.putSingle("groups-coalesce-seconds", coalesceSeconds);
+        model.setConfig(config);
+        model.setId(id);
+        return model;
+    }
+
+    @Test
+    void onlyTheCoalescingComponentGetsGroupLaneItems() {
+        var r = realmWithCoalescing();
+        PendingChanges.membership(session, r, "g1", "u1", true, false);
+        PendingChanges.coalesce(session, r, "g2", "u2", false);
+
+        assertThat(PendingChanges.of(session, r).laneItems()).containsExactly(
+            new ScimGroupLane.Item("realm-1", "c-wait", "g2", "u2", false, 2),
+            new ScimGroupLane.Item("realm-1", "c-wait", "g1", "u1", true, 2));
+    }
+
+    @Test
+    void theGroupLaneSkipsUsersThatTheLdapMapperHandles() {
+        var r = realmWithCoalescing();
+        PendingChanges.coalesce(session, r, "g1", "u1", true);
+        PendingChanges.handledByLdap(session, r, "u1");
+
+        assertThat(PendingChanges.of(session, r).laneItems()).isEmpty();
+    }
+
+    @Test
+    void aRealmWithoutCoalescingHasNoGroupLaneItems() {
+        PendingChanges.membership(session, realm, "g1", "u1", true, false);
+
+        assertThat(pending().laneItems()).isEmpty();
+    }
+
     @Test
     void sendRespectsTheComponentsPropagationSettings() {
         var client = mock(ScimClient.class);

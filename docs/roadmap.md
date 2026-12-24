@@ -19,10 +19,12 @@ unchanged users. See [Upgrading from 1.9](upgrading-from-1.9.md).
 - **Group stage in the changed users sync.** Done in 2.0. Both syncs send
   each group with its full member list, in pages. The changed users sync
   sends only the groups whose body hash changed.
-- **Coalesce group membership changes.** Not done. Many membership
-  changes to one group in a short time each send one PATCH. A background
-  flusher could send one change per group. It needs a plan for cluster
-  coordination first.
+- **Coalesce group membership changes.** Done in 2.0, off by default.
+  With `groups-coalesce-seconds` above 0, a group lane collects the
+  changes to one group and sends the state at send time in one request.
+  Each node collects only its own changes, with no coordination. The
+  changed users sync repairs a rare wrong order between two nodes. See
+  [Collected membership changes](configuration.md#collected-membership-changes).
 - **End-to-end tests for more paths.** Done. Tests cover workflow
   `set-user-attribute`, `grant-role`, and `disable-user` steps, admin
   deletes, the removal of an invalid LDAP user, the removal of a managed

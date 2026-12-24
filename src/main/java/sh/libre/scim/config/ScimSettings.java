@@ -38,6 +38,8 @@ public final class ScimSettings {
     public static final String GROUPS_NAME_REGEX = "groups-name-regex";
     public static final String GROUPS_UNDER = "groups-under";
     public static final String GROUPS_UPDATE_METHOD = "groups-update-method";
+    public static final String GROUPS_COALESCE_SECONDS = "groups-coalesce-seconds";
+    public static final String GROUPS_PATCH_BATCH_SIZE = "groups-patch-batch-size";
     public static final String ADMIN_ON_FAILURE = "admin-on-failure";
     public static final String SYNC_IMPORT_MODE = "sync-import-mode";
     public static final String SYNC_IMPORT_PAGE_SIZE = "sync-import-page-size";
@@ -60,6 +62,9 @@ public final class ScimSettings {
     public static final int DEFAULT_SYNC_EXPORT_PAGE_MAX_SECONDS = 45;
     public static final int DEFAULT_SYNC_IMPORT_PAGE_SIZE = 100;
     public static final int DEFAULT_USERS_BULK_BATCH_SIZE = 20;
+    /** The longest coalesce wait. A longer wait holds more changes in memory and delays them more. */
+    public static final int MAX_GROUPS_COALESCE_SECONDS = 60;
+    public static final int DEFAULT_GROUPS_PATCH_BATCH_SIZE = 100;
     public static final String DEFAULT_CONTENT_TYPE = "application/scim+json";
 
     private static final Logger LOGGER = Logger.getLogger(ScimSettings.class);
@@ -154,6 +159,30 @@ public final class ScimSettings {
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }
     public String groupsUnder() { return raw(GROUPS_UNDER); }
     public UpdateMethod groupsUpdateMethod() { return choice(GROUPS_UPDATE_METHOD, UpdateMethod.class, UpdateMethod.PATCH); }
+    public int groupsPatchBatchSize() { return positiveInt(GROUPS_PATCH_BATCH_SIZE, DEFAULT_GROUPS_PATCH_BATCH_SIZE); }
+
+    /**
+     * Seconds that the group lane waits to collect membership changes. 0, the
+     * default, sends each change at once. A stored value that the save checks
+     * reject reads as 0.
+     */
+    public int groupsCoalesceSeconds() {
+        String value = raw(GROUPS_COALESCE_SECONDS);
+        if (value == null) {
+            return 0;
+        }
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed >= 0 && parsed <= MAX_GROUPS_COALESCE_SECONDS) {
+                return parsed;
+            }
+        } catch (NumberFormatException e) {
+            // The warning below reports it; the cause adds nothing.
+        }
+        LOGGER.warnf("Component %s has an unusable %s of '%s'; using 0 instead",
+            model.getId(), GROUPS_COALESCE_SECONDS, forMessage(value));
+        return 0;
+    }
     public AdminOnFailure adminOnFailure() { return choice(ADMIN_ON_FAILURE, AdminOnFailure.class, AdminOnFailure.KEEP_CHANGE); }
     public SyncImportMode syncImportMode() { return choice(SYNC_IMPORT_MODE, SyncImportMode.class, SyncImportMode.OFF); }
     public boolean syncExport() { return bool(SYNC_EXPORT, false); }
