@@ -58,6 +58,7 @@ public class ScimLdapStorageMapperFactory implements LDAPStorageMapperFactory<LD
 
     @Override
     public void close() {
-        // no-op
+        // The first factory of the plugin to close drains the SCIM queues.
+        ScimDispatcher.drainOnShutdown();
     }
 }

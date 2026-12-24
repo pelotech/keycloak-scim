@@ -108,6 +108,11 @@ final class ScimBulkLane implements AutoCloseable {
     int pending() { return pending.get(); }
 
     void submit(BulkUserOp op) {
+        if (ScimDispatcher.draining()) {
+            // Nobody drains the queue after this, so the op must not wait in it.
+            sendOnCaller(op);
+            return;
+        }
         pending.incrementAndGet();
         try {
             BackpressureSupport.blockingPut(queue, op, blockWarnMs, capacity, blockedWarnings, () -> !running);
@@ -118,6 +123,14 @@ final class ScimBulkLane implements AutoCloseable {
         } catch (RuntimeException e) {
             pending.decrementAndGet();
             throw e;
+        }
+    }
+
+    private void sendOnCaller(BulkUserOp op) {
+        try {
+            componentGroupSink.accept(List.of(op));
+        } catch (RuntimeException e) {
+            LOGGER.errorf(e, "scim bulk lane: 1 operation for component %s failed", op.componentId());
         }
     }
 
@@ -141,6 +154,7 @@ final class ScimBulkLane implements AutoCloseable {
                     try {
                         componentGroupSink.accept(group);
                     } catch (RuntimeException e) {
+                        ScimDispatcher.countDrainFailure(group.size());
                         LOGGER.errorf(e, "scim bulk lane: %d operations for component %s failed",
                             group.size(), group.get(0).componentId());
                     }
@@ -166,6 +180,7 @@ final class ScimBulkLane implements AutoCloseable {
                 withComponent(factory, chunk, (session, component) ->
                     new ScimClient(component, session).bulkCreateUsers(chunk));
             } catch (RuntimeException e) {
+                ScimDispatcher.countDrainFailure(chunk.size());
                 LOGGER.errorf(e, "scim bulk lane: a chunk of %d operations for component %s failed",
                     chunk.size(), chunk.get(0).componentId());
             }

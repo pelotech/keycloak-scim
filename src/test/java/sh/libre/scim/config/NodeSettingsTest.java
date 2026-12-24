@@ -103,6 +103,15 @@ class NodeSettingsTest {
     void optionsAreDeclared() {
         assertThat(NodeSettings.metadata()).extracting(p -> p.getName()).containsExactly(
             "dispatch-threads", "dispatch-queue-capacity", "dispatch-block-warn-seconds",
-            "http-max-concurrent", "role-refresh-delay-seconds", "bulk-drain-size");
+            "http-max-concurrent", "role-refresh-delay-seconds", "bulk-drain-size", "shutdown-drain-seconds");
+    }
+
+    @Test
+    void theShutdownDrainIsOffByDefault() {
+        assertThat(read(Map.of(), Map.of()).shutdownDrainSeconds()).isZero();
+        assertThat(read(Map.of("shutdown-drain-seconds", "0"), Map.of()).shutdownDrainSeconds()).isZero();
+        assertThat(read(Map.of("shutdown-drain-seconds", "25"), Map.of()).shutdownDrainSeconds()).isEqualTo(25);
+        assertThatThrownBy(() -> read(Map.of("shutdown-drain-seconds", "-1"), Map.of()))
+            .isInstanceOf(IllegalArgumentException.class);
     }
 }

@@ -1257,8 +1257,10 @@ restart, not a rebuild (`kc.sh build`).
 | `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
 | `bulk-drain-size` | `20` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
+| `shutdown-drain-seconds` | `0` | How long a stopping node waits for its SCIM queues to empty. `0` turns this off. With a value above 0, a stopping node stops the intake (a new task runs on the caller's thread), waits up to this many seconds, and logs how many queued tasks it sent and dropped. A task that fails in that time is not retried. Keycloak can stop its caches before it closes the plugin, and then each queued task fails. We measured this on 26.0.8 (no task sent in three starts) and on 26.8.3 (all sent in two starts of three, none in the third). The changed users sync repairs what a stop loses. Keep the value well below the time Kubernetes gives a pod to stop (30 seconds by default). |
 
-Each value must be a whole number greater than zero. A bad value stops
+Each value must be a whole number greater than zero, except
+`shutdown-drain-seconds`, which can be 0. A bad value stops
 Keycloak at startup, with one error that names the option and the
 value. A `bulk-drain-size` larger than `dispatch-queue-capacity` stops
 it too.

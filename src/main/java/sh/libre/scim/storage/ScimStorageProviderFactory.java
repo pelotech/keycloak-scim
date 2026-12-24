@@ -29,6 +29,7 @@ import sh.libre.scim.config.KeyMove;
 import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.config.StartupKeyMove;
 import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
@@ -319,6 +320,12 @@ public class ScimStorageProviderFactory
         OAuthClientCredentialsTokenSource.invalidate(newModel.getId());
         ReconcilerScheduler.scheduleIfEnabled(
             session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
+    }
+
+    @Override
+    public void close() {
+        // The first factory of the plugin to close drains the SCIM queues.
+        ScimDispatcher.drainOnShutdown();
     }
 
     @Override

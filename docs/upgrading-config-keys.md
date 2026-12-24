@@ -233,6 +233,7 @@ option. When both are set, the option wins.
 | `scim.http.maxConcurrent` | `http-max-concurrent` | `32` |
 | `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` | `60` |
 | none | `bulk-drain-size` | `20`, or the -D `scim.dispatch.bulkBatchSize` when it is larger |
+| none | `shutdown-drain-seconds` | `0` (off) |
 | `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size` | `20` |
 
 For example, `-Dscim.dispatch.threads=16` becomes one of these:

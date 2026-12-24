@@ -143,18 +143,17 @@ deferred until a concrete identity provider needs it.
 
 ## Resilience
 
-- **Drain the SCIM queue on shutdown.** Not done. The dispatch pool
-  and the bulk lane use daemon threads, and no `close()` stops or drains
-  them. On a graceful stop, up to `dispatch-queue-capacity` (256)
-  queued tasks are lost: LDAP mapper sends, commit-time sends
-  (memberships, brokered logins, role changes), and bulk-lane creates.
-  Deletes are not affected, because they are sent inside the delete's
-  transaction. A full sync repairs the lost work; a changed users sync
-  repairs users but not memberships. Fix: on factory `close()`, stop
-  taking new tasks and wait a bounded time for the queue to empty, then
-  log how many tasks were dropped. Keycloak's `ExecutorsProvider` does
-  not help here; see the
-  [API evaluation](superpowers/specs/2026-12-19-keycloak-api-evaluation-design.md).
+- **Drain the SCIM queue on shutdown.** Done in 2.0, off by default.
+  The node option `shutdown-drain-seconds` turns it on. Each plugin
+  factory's `close()` starts it; the first one does the work. Measured:
+  Keycloak can stop its realm cache before it closes the plugin, so the
+  queued tasks fail. On 26.0.8 that happened in every start. On 26.8.3
+  it changed from one start to the next. The changed users sync repairs
+  the lost work, memberships included (2.0). Next step: on 26.8.3 and
+  later, declare the cache provider in `ProviderFactory.dependsOn()` so
+  that Keycloak closes the plugin first. See the
+  [release 2.0 design](superpowers/specs/2026-12-24-release-2.0-design.md),
+  part 5.
 - **SCIM-endpoint 5xx/429 retry.** _Done._ The SCIM SDK returns a 5xx
   response as a `ServerResponse` with `isSuccess()=false`, instead of
   throwing. So resilience4j's exception-based retry did not fire. Now

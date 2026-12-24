@@ -16,7 +16,8 @@ import org.keycloak.provider.ProviderConfigurationBuilder;
  * still work, with a WARN.
  */
 public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int dispatchBlockWarnSeconds,
-        int httpMaxConcurrent, int roleRefreshDelaySeconds, int bulkDrainSize, String summary) {
+        int httpMaxConcurrent, int roleRefreshDelaySeconds, int bulkDrainSize, int shutdownDrainSeconds,
+        String summary) {
 
     public static final String DISPATCH_THREADS = "dispatch-threads";
     public static final String DISPATCH_QUEUE_CAPACITY = "dispatch-queue-capacity";
@@ -24,6 +25,9 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     public static final String HTTP_MAX_CONCURRENT = "http-max-concurrent";
     public static final String ROLE_REFRESH_DELAY_SECONDS = "role-refresh-delay-seconds";
     public static final String BULK_DRAIN_SIZE = "bulk-drain-size";
+    public static final String SHUTDOWN_DRAIN_SECONDS = "shutdown-drain-seconds";
+    // Off: on 26.0.8 Keycloak stops its caches before it closes the plugin, so a drain sends almost nothing.
+    static final int DEFAULT_SHUTDOWN_DRAIN_SECONDS = 0;
     /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */
     public static final String OLD_BULK_BATCH_SIZE = "scim.dispatch.bulkBatchSize";
     // The same as the default users-bulk-batch-size: a burst then spreads over all lane threads.
@@ -65,6 +69,9 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
             .property().name(BULK_DRAIN_SIZE).type("int").defaultValue(DEFAULT_BULK_DRAIN_SIZE)
             .helpText("Operations the bulk lane takes from its queue at once. Not more than "
                 + DISPATCH_QUEUE_CAPACITY + ".").add()
+            .property().name(SHUTDOWN_DRAIN_SECONDS).type("int").defaultValue(DEFAULT_SHUTDOWN_DRAIN_SECONDS)
+            .helpText("Seconds a stopping node waits for its SCIM queues to empty. Default 0: off. "
+                + "Keycloak can stop its caches first, and then the queued tasks fail.").add()
             .build();
     }
 
@@ -110,7 +117,16 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
             source = oldBatchSize > DEFAULT_BULK_DRAIN_SIZE ? "old -D property" : "default";
         }
         summary.add(BULK_DRAIN_SIZE + "=" + drain + " (" + source + ")");
-        return new NodeSettings(threads, capacity, blockWarn, http, roleDelay, drain, summary.toString());
+
+        // 0 is a valid value here: it turns the drain off.
+        String shutdownValue = option.apply(SHUTDOWN_DRAIN_SECONDS);
+        int shutdown = DEFAULT_SHUTDOWN_DRAIN_SECONDS;
+        if (shutdownValue != null) {
+            String label = "option " + OPTION_PREFIX + SHUTDOWN_DRAIN_SECONDS;
+            shutdown = "0".equals(shutdownValue.trim()) ? 0 : toInt(label, shutdownValue, parse(label, shutdownValue));
+        }
+        summary.add(SHUTDOWN_DRAIN_SECONDS + "=" + shutdown + " (" + (shutdownValue == null ? "default" : "option") + ")");
+        return new NodeSettings(threads, capacity, blockWarn, http, roleDelay, drain, shutdown, summary.toString());
     }
 
     /** The old -D batch size, read with the same rules as at startup, or {@code dflt} when it is not set. */

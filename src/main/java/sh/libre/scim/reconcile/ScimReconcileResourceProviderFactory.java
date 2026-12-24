@@ -1,5 +1,7 @@
 package sh.libre.scim.reconcile;
 
+import sh.libre.scim.core.ScimDispatcher;
+
 import org.keycloak.Config;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
@@ -32,6 +34,7 @@ public class ScimReconcileResourceProviderFactory implements RealmResourceProvid
 
     @Override
     public void close() {
-        // no-op
+        // The first factory of the plugin to close drains the SCIM queues.
+        ScimDispatcher.drainOnShutdown();
     }
 }
