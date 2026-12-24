@@ -118,10 +118,6 @@ The OAuth 2.0 `CLIENT_CREDENTIALS` mode, shipped in 1.0.0,
 deliberately deferred the following. Each item was considered, and
 deferred until a concrete identity provider needs it.
 
-- **OIDC discovery** (`.well-known/openid-configuration`). Today the
-  operator supplies the token endpoint URL directly.
-- **`client_secret_post`** client authentication. Only
-  `client_secret_basic` is supported today.
 - **`private_key_jwt` or mTLS bearer** (RFC 8705).
 - **`audience` request parameter.** Keycloak does not honor it on the
   client_credentials request body anyway. Configure audience through

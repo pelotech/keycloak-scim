@@ -21,6 +21,7 @@ import org.keycloak.representations.idm.RealmRepresentation;
 import java.net.URL;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -54,6 +55,8 @@ import static org.awaitility.Awaitility.await;
  * <p>SCIM 401 triggers cache invalidation and retry: {@link #scim401TriggersRefreshAndRetry}.
  * <p>Token endpoint outage fails the operation, plugin survives: {@link #tokenEndpointDown_eventFailsButPluginSurvives}.
  * <p>oauth-scope round-trips into the JWT scope claim: {@link #scopeForwardedToTokenEndpoint}.
+ * <p>The issuer URL finds the token endpoint by discovery: {@link #issuerUrlFindsTheTokenEndpointByDiscovery}.
+ * <p>client_secret_post gets a token: {@link #clientSecretPostGetsAToken}.
  */
 class ScimOidcAuthIT extends IntegrationTestBase {
 
@@ -436,7 +439,50 @@ class ScimOidcAuthIT extends IntegrationTestBase {
         assertThat(claims.getStringClaim("scope")).contains("scim:write");
     }
 
+    /**
+     * With only the issuer URL set, the plugin finds the token endpoint of
+     * the test realm by OpenID Connect discovery.
+     */
+    @Test
+    void issuerUrlFindsTheTokenEndpointByDiscovery() throws Exception {
+        updateComponent(Map.of(
+            "auth-oauth-token-url", "",
+            "auth-oauth-issuer-url", "http://localhost:8080/realms/" + realmName));
+        stubScimUserCreateOk();
+
+        createAdminUser(realm, "issuer-user", "issuer@test.local");
+        awaitUserPostFor("issuer-user");
+
+        verifyJwtAgainstRealmJwks(lastScimBearer());
+    }
+
+    /** With client_secret_post, Keycloak accepts the client ID and secret in the form body. */
+    @Test
+    void clientSecretPostGetsAToken() throws Exception {
+        updateComponent(Map.of("auth-oauth-client-auth", "post"));
+        stubScimUserCreateOk();
+
+        createAdminUser(realm, "post-user", "post@test.local");
+        awaitUserPostFor("post-user");
+
+        var claims = verifyJwtAgainstRealmJwks(lastScimBearer());
+        assertThat(claims.getStringClaim("azp")).isEqualTo(SA_CLIENT_ID);
+    }
+
     // ---------- helpers ----------
+
+    private void updateComponent(Map<String, String> settings) {
+        var componentResource = realm.components().component(scimComponentId);
+        var rep = componentResource.toRepresentation();
+        settings.forEach(rep.getConfig()::putSingle);
+        componentResource.update(rep);
+    }
+
+    private String lastScimBearer() {
+        var requests = wireMock.findAll(postRequestedFor(urlPathMatching("/Users.*")));
+        assertThat(requests).isNotEmpty();
+        return stripBearer(requests.get(requests.size() - 1).getHeader("Authorization"));
+    }
 
     /**
      * Returns the Keycloak token endpoint URL as seen from inside the Keycloak

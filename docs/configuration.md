@@ -61,10 +61,12 @@ run. The tables below give the checks for each setting.
 | `auth-basic-username` | string | — | The username for `basic`. Required when `auth-method` is `basic`. |
 | `auth-basic-password` | secret | — | The password for `basic`. Required when `auth-method` is `basic`. Accepts a [vault reference](#vault-references). |
 | `auth-bearer-token` | secret | — | The static token for `bearer`. Required when `auth-method` is `bearer`. Accepts a [vault reference](#vault-references). |
-| `auth-oauth-token-url` | string | — | The OAuth 2.0 token endpoint, for example `https://keycloak.example.com/realms/main/protocol/openid-connect/token`. Required when `auth-method` is `oauth-client-credentials`. It must be an absolute `http` or `https` URL with a host. |
+| `auth-oauth-token-url` | string | — | The OAuth 2.0 token endpoint, for example `https://keycloak.example.com/realms/main/protocol/openid-connect/token`. When `auth-method` is `oauth-client-credentials`, set this or `auth-oauth-issuer-url`. This setting wins when you set both. It must be an absolute `http` or `https` URL with a host. |
+| `auth-oauth-issuer-url` | string | — | The OpenID Connect issuer, for example `https://keycloak.example.com/realms/main`. Used only when `auth-oauth-token-url` is empty. The plugin reads the token endpoint from the discovery document. See [OAuth 2.0 client credentials](#oauth-20-client-credentials). It must be an absolute `http` or `https` URL with a host. |
 | `auth-oauth-client-id` | string | — | The OAuth client ID. Required when `auth-method` is `oauth-client-credentials`. |
 | `auth-oauth-client-secret` | secret | — | The OAuth client secret. Required when `auth-method` is `oauth-client-credentials`. Accepts a [vault reference](#vault-references). |
 | `auth-oauth-scope` | string | — | Optional. Scopes, separated by spaces. When set, the plugin sends it as the `scope` parameter of the token request. When empty, the plugin sends no `scope`. |
+| `auth-oauth-client-auth` | list | `basic` | How the token request sends the client ID and secret. Options: `basic` (`client_secret_basic`, in an `Authorization` header), `post` (`client_secret_post`, in the form body). |
 
 The plugin ignores the fields of the methods that `auth-method` does not
 select.
@@ -114,17 +116,42 @@ bearer token from the token endpoint. It sends the token as
 4. Set `auth-oauth-token-url` to the full token endpoint URL, for
    example
    `https://keycloak.example.com/realms/main/protocol/openid-connect/token`.
-   The save fails if the URL is blank, relative, or has no host.
+   Or leave it empty and set `auth-oauth-issuer-url`, for example
+   `https://keycloak.example.com/realms/main`. The save fails if both
+   are empty, or if a set URL is relative or has no host.
 5. Optionally, set `auth-oauth-scope` to a list of scopes, separated by
    spaces. When it is empty (the default), the plugin sends no `scope`
    parameter in the token request.
+6. Optionally, set `auth-oauth-client-auth` to `post` if the
+   authorization server accepts only `client_secret_post`.
 
 **Token request format.** The plugin sends a `POST` to the token
 endpoint with:
 
 - `Authorization: Basic <base64(URLEncode(clientId):URLEncode(clientSecret))>`,
   using RFC 6749 §2.3.1 `client_secret_basic` client authentication.
+  With `auth-oauth-client-auth` set to `post`, the request has no
+  `Authorization` header. The body then also carries `client_id` and
+  `client_secret` (`client_secret_post`).
 - Body `grant_type=client_credentials` (plus `scope=…` when set).
+- A `traceparent` header when a trace is active, as on the SCIM
+  requests.
+
+**Find the token endpoint by discovery.** When `auth-oauth-token-url`
+is empty, the plugin sends a `GET` to
+`<auth-oauth-issuer-url>/.well-known/openid-configuration` before the
+first token request. It removes a final `/` from the issuer before it
+adds this path. The plugin then checks the document:
+
+- The `issuer` in the document must equal `auth-oauth-issuer-url`
+  exactly. This is the OpenID Connect Discovery 1.0 rule.
+- The `token_endpoint` must be an absolute `http` or `https` URL with
+  a host.
+- The document must be 256 KiB or smaller.
+
+A failed discovery fails the token request. The same retry applies as
+for the token request. Each node keeps the found token endpoint for the
+component until the component changes or is deleted.
 
 **Token cache.** The plugin caches tokens in a JVM-wide map, keyed by
 SCIM component ID. So all concurrent SCIM requests for a given
@@ -144,11 +171,6 @@ without manual intervention.
 below is deliberate. The team considered each one and deferred it until
 there is a concrete need:
 
-- **No OIDC discovery.** You must supply the token endpoint URL
-  directly. The plugin does not fetch or follow
-  `.well-known/openid-configuration`.
-- **No `client_secret_post`.** The plugin supports only
-  `client_secret_basic` (RFC 6749 §2.3.1).
 - **No `private_key_jwt` or mTLS bearer** (RFC 8705).
 - **No `audience` request parameter.** Keycloak does not honour
   `audience` in the client_credentials request body. Configure

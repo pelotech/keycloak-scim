@@ -107,7 +107,13 @@ public class ScimStorageProviderFactory
                 .name(ScimSettings.AUTH_OAUTH_TOKEN_URL)
                 .type(ProviderConfigProperty.STRING_TYPE)
                 .label("Connection: OAuth token URL")
-                .helpText("The OAuth 2.0 token endpoint, for example https://idp.example.com/realms/main/protocol/openid-connect/token. Required when authentication is oauth-client-credentials.")
+                .helpText("The OAuth 2.0 token endpoint, for example https://idp.example.com/realms/main/protocol/openid-connect/token. When authentication is oauth-client-credentials, set this or the OAuth issuer URL. This URL wins when you set both.")
+                .add()
+                .property()
+                .name(ScimSettings.AUTH_OAUTH_ISSUER_URL)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Connection: OAuth issuer URL")
+                .helpText("The OpenID Connect issuer, for example https://idp.example.com/realms/main. The plugin reads the token endpoint from the discovery document of the issuer. Used only when the OAuth token URL is empty.")
                 .add()
                 .property()
                 .name(ScimSettings.AUTH_OAUTH_CLIENT_ID)
@@ -127,6 +133,14 @@ public class ScimStorageProviderFactory
                 .type(ProviderConfigProperty.STRING_TYPE)
                 .label("Connection: OAuth scope")
                 .helpText("Optional. Scopes, separated by spaces, sent as the scope parameter of the token request. Leave empty to send none.")
+                .add()
+                .property()
+                .name(ScimSettings.AUTH_OAUTH_CLIENT_AUTH)
+                .type(ProviderConfigProperty.LIST_TYPE)
+                .label("Connection: OAuth client authentication")
+                .helpText("How the token request sends the client ID and secret. Default basic: in an Authorization header (client_secret_basic). post: in the form body (client_secret_post).")
+                .options("basic", "post")
+                .defaultValue("basic")
                 .add()
                 .property()
                 .name(ScimSettings.USERS_ENABLED)
@@ -424,7 +438,21 @@ public class ScimStorageProviderFactory
         if ("oauth-client-credentials".equals(authMethod)) {
             requireNonBlank(model, ScimSettings.AUTH_OAUTH_CLIENT_ID);
             requireNonBlank(model, ScimSettings.AUTH_OAUTH_CLIENT_SECRET);
-            requireHttpUrl(ScimSettings.AUTH_OAUTH_TOKEN_URL, requireNonBlank(model, ScimSettings.AUTH_OAUTH_TOKEN_URL));
+            String tokenUrl = model.get(ScimSettings.AUTH_OAUTH_TOKEN_URL);
+            String issuerUrl = model.get(ScimSettings.AUTH_OAUTH_ISSUER_URL);
+            boolean hasTokenUrl = tokenUrl != null && !tokenUrl.isBlank();
+            boolean hasIssuerUrl = issuerUrl != null && !issuerUrl.isBlank();
+            if (!hasTokenUrl && !hasIssuerUrl) {
+                throw new ComponentValidationException(ScimSettings.AUTH_OAUTH_TOKEN_URL + " or "
+                    + ScimSettings.AUTH_OAUTH_ISSUER_URL + " is required when " + ScimSettings.AUTH_METHOD
+                    + " is oauth-client-credentials");
+            }
+            if (hasTokenUrl) {
+                requireHttpUrl(ScimSettings.AUTH_OAUTH_TOKEN_URL, tokenUrl.trim());
+            }
+            if (hasIssuerUrl) {
+                requireHttpUrl(ScimSettings.AUTH_OAUTH_ISSUER_URL, issuerUrl.trim());
+            }
         }
 
         // New checks. Each runs only when its value changes in this save, so
