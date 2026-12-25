@@ -581,3 +581,116 @@ row. "Before" is `main` without the clause.
 All refreshes sent 0 PUT requests. The difference is 0.2 to 0.6 s in each
 row, and it does not grow with the user count. That matches the run-to-run
 noise of this rig (up to 0.6 s, above), not a cost per user.
+
+## Large group migration (2.0)
+
+This scenario rehearses one operator task. The operator moves a role from
+direct user grants to a grant through one group. To do this, an operator
+script adds about 4,500 existing users to that one group through the admin
+API. It sends one `PUT /admin/realms/{realm}/users/{id}/groups/{groupId}`
+per user, 8 requests in parallel. The test is
+`LargeGroupMigrationPerfTest`:
+
+```
+./gradlew performanceTest --tests '*LargeGroupMigrationPerfTest' \
+  -Dkeycloak.image=quay.io/keycloak/keycloak:26.8.3 -Dperf.migration.users=4500
+```
+
+Other settings: `-Dperf.migration.concurrency` (default 8),
+`-Dperf.migration.patchDelayMs` (default 50),
+`-Dperf.migration.coalesceSeconds` (default 2), and
+`-Dperf.migration.runs=off,coalesce,role` (default all three).
+
+Setup: Keycloak 26.8.3 on Postgres 16, one node, Apple M4 Max with 36 GiB
+of memory, Docker through OrbStack, embedded WireMock SCIM server. One realm
+per run, one SCIM component with `groups-enabled=true`, the default
+`groups-update-method=patch`, `sync-export=true`, and the `scim` event
+listener. The test creates the users through the admin API, waits until each
+user has a SCIM mapping, creates the group, and runs one changed users sync,
+so that each user has a body hash, as on a live system. The setup has no
+server delay. From the start of the migration, the server waits 50 ms
+before it answers each group PATCH, group PUT, and user PUT.
+
+The server keeps a model of the group's members. It applies each group
+PATCH and PUT in arrival order. After each run, the test waits until the
+plugin is idle and compares the model with Keycloak's member list. Then it
+runs one changed users sync and compares again.
+
+The runs:
+
+- **off**: `groups-coalesce-seconds=0`, the default. Each join sends one
+  PATCH inside the admin request.
+- **coalesce 2 s**: `groups-coalesce-seconds=2`. The group lane collects the
+  joins and sends them after the commit.
+- **role**: as **off**, but each user already has a role with the `scim`
+  attribute, and the group gives the same role. So each join also sends a
+  user PUT. This is the real shape of the migration.
+- **coalesce 10 s**: `groups-coalesce-seconds=10`, with 1,500 users, to show
+  how the wait time changes the result.
+
+| Run | Users | Admin wall time | Last group write | Admin p50 / p95 / p99 / max | Group PATCH | Members per PATCH (max / mean) | User PUT | Changed sync after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| off | 4,500 | 36.7 s | 36.7 s | 63 / 72 / - / 344 ms | 4,500 | 1 / 1 | 0 | 5.8 s: 1 PATCH, 0 user PUT |
+| coalesce 2 s | 4,500 | 37.7 s | 39.6 s | 15 / 48 / 1,688 / 1,788 ms | 53 | 100 / 84.9 | 0 | 5.5 s: 1 PATCH, 0 user PUT |
+| role | 4,500 | 69.2 s | 69.2 s | 121 / 130 / 139 / 490 ms | 4,500 | 1 / 1 | 4,500 | 273 s: 1 PATCH, 4,500 user PUT |
+| coalesce 10 s | 1,500 | 51.3 s | 61.2 s | 17 / 49 / 9,614 / 9,662 ms | 18 | 100 / 83.3 | 0 | 2.7 s: 1 PATCH, 0 user PUT |
+
+The first run of **off** did not record p99. A second run of **coalesce
+2 s** gave the same result as the first (37.5 s, 53 PATCH requests, max
+1,698 ms).
+
+In all runs:
+
+- The server's member set was equal to Keycloak's member set, after the
+  migration and after the changed sync. No member was missing or extra.
+- No admin request failed. The server answered no request with an error.
+- The Keycloak log had no WARN or ERROR line during the migration and the
+  sync. There was no back-pressure WARN.
+- The used heap after the run was 122 to 170 MiB. The highest sample during
+  a run was 200 MiB.
+
+### What the numbers show
+
+**Coalescing does not make this migration faster.** With
+`groups-coalesce-seconds=2`, the server gets 53 requests instead of 4,500,
+but the migration takes the same time. Most admin requests end in 15 ms,
+and about 1 in 20 waits up to 1.8 s. With 10 seconds, the slow requests
+wait up to 9.7 s, and the migration takes 51 s for 1,500 users.
+
+The cause is the group lane. One group always goes to one worker, and each
+worker has a queue of `dispatch-queue-capacity` changes (default 256). The
+worker takes the first change, waits the full `groups-coalesce-seconds`,
+and then takes the queued changes. When the queue is full during the wait,
+the admin request blocks after its commit until the wait ends. So one group
+gets at most about `dispatch-queue-capacity / groups-coalesce-seconds`
+changes per second: about 128 at 2 s, 26 at 10 s, and 4 at 60 s. At 60 s,
+this migration would take about 18 minutes, and each blocked request would
+wait up to 60 s. Such a wait is longer than `dispatch-block-warn-seconds`,
+so it also logs back-pressure WARNs.
+
+**A role on the group doubles the admin time and fills the next changed
+sync.** Each join sends a user PUT and a group PATCH inside the request.
+Each user PUT also clears the user's body hash. So the next changed users
+sync sends every migrated user again: 4,500 PUT requests, one at a time,
+273 s at 50 ms per request. The next role refresh does the same if it runs
+first.
+
+**The changed sync sends the whole group in one PATCH.** After the
+migration, the sync sends one PATCH that replaces the 4,500 members.
+`groups-patch-batch-size` does not apply to the sync.
+
+### What an operator should set for this migration
+
+- Keep `groups-coalesce-seconds=0` (the default) for a bulk change to one
+  large group. The admin requests take one SCIM round trip longer, but the
+  time is even and easy to predict. With 8 parallel requests and a 50 ms
+  server, the migration runs at about 120 joins per second.
+- If you use coalescing for normal traffic, keep the value small (1 to 2
+  seconds), or raise `dispatch-queue-capacity` above the number of changes
+  to one group in one wait. Do not expect a bulk script to finish sooner.
+- Plan for the changed users sync after a migration through a group that
+  gives a SCIM role. It sends every migrated user once. Run it in a quiet
+  period, or turn on `users-bulk-replace` if your server supports `/Bulk`.
+- Make sure that your SCIM server accepts one PATCH with all members of the
+  group. If it limits the operations or the body size, set
+  `sync-export-changed-groups=false`.

@@ -219,6 +219,8 @@ tasks.register<Test>("performanceTest") {
     // the gradle daemon but invisible to Integer.getInteger() inside tests.
     listOf(
         "perf.userCount", "perf.scimSinkLatencyMs", "perf.membershipCount", "it.roles.refreshDelaySeconds",
+        "perf.migration.users", "perf.migration.concurrency", "perf.migration.patchDelayMs", "perf.migration.runs",
+        "perf.migration.coalesceSeconds",
     ).forEach { prop ->
         System.getProperty(prop)?.let { systemProperty(prop, it) }
     }

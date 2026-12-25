@@ -15,11 +15,11 @@ import org.keycloak.admin.client.KeycloakBuilder;
  * newer than the pinned admin-client model classes returns fields those classes
  * don't know about, which Jackson rejects by default.
  */
-final class AdminClients {
+public final class AdminClients {
 
     private AdminClients() {}
 
-    static Keycloak forContainer(KeycloakContainer container) {
+    public static Keycloak forContainer(KeycloakContainer container) {
         ObjectMapper mapper = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
