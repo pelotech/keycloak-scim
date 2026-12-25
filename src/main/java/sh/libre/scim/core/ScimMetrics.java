@@ -4,6 +4,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Metrics;
@@ -67,6 +68,17 @@ public final class ScimMetrics {
                 "operation", operation, "outcome", outcome)
             .register(Metrics.globalRegistry)
             .record(nanos, TimeUnit.NANOSECONDS);
+    }
+
+    /** Counts one operation of a /Bulk response, by the status of that operation. */
+    static void recordBulkOperation(String realm, String component, String resource, String operation,
+                                    String outcome) {
+        Counter.builder("keycloak.scim.bulk.operations")
+            .description("Operations in the /Bulk responses of the SCIM server, by the result of each one")
+            .tags("realm", realm, "component", component, "resource", resource,
+                "operation", operation, "outcome", outcome)
+            .register(Metrics.globalRegistry)
+            .increment();
     }
 
     /** The outcome tag for an HTTP status. */

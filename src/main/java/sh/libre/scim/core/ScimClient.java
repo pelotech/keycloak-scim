@@ -19,6 +19,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 
 import de.captaingoldfish.scim.sdk.common.constants.enums.HttpMethod;
 import de.captaingoldfish.scim.sdk.common.request.BulkRequest;
@@ -1567,12 +1568,14 @@ public class ScimClient {
                 return RefreshOutcome.CONTINUE;
             }
             if (userReplaces != null && adapter instanceof UserAdapter user) {
-                userReplaces.add(new PendingReplace(user, mapping, hash));
+                // Read the old hash now, as the single path does before its send.
+                userReplaces.add(new PendingReplace(user, mapping, hash, mapping.getBodyHash()));
                 return userReplaces.size() < userReplaceBatchSize
                     ? RefreshOutcome.DEFERRED : flushUserReplaces(syncRes, policy);
             }
             LOGGER.info("Replacing it");
-            return pushCounted(adapter.getId(), "replace", () -> replaceAndStoreHash(adapter, mapping, hash),
+            return pushCounted(adapter.getId(), "replace",
+                () -> replaceAndStoreHash(adapter, mapping, hash, mapping.getBodyHash()),
                 syncRes, policy);
         } catch (ScimPropagationException e) {
             return countFailure(adapter.getId(), e, syncRes, policy);
@@ -1585,12 +1588,11 @@ public class ScimClient {
      *
      * @return true when the replace reached the endpoint
      */
-    private boolean replaceAndStoreHash(Adapter<?, ?> adapter, ScimResource mapping, String hash) {
+    private boolean replaceAndStoreHash(Adapter<?, ?> adapter, ScimResource mapping, String hash,
+            String hashBefore) {
         // A 404 re-create gives the adapter a new remote id and
         // replaces this row with a new one. Read the old id first.
         String externalIdBefore = mapping.getExternalId();
-        // The hash write only succeeds if the hash is still this value.
-        String hashBefore = mapping.getBodyHash();
         // Hand over the row read above. A second read of it would take
         // page capacity and return the same row.
         boolean pushed = replaceApplied(adapter, mapping);
@@ -1648,18 +1650,85 @@ public class ScimClient {
         return e.isThrottled() ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
     }
 
-    /** One user replace that waits in the batch: the applied adapter, its mapping row and its body hash. */
-    record PendingReplace(UserAdapter adapter, ScimResource mapping, String hash) {}
+    /**
+     * One user replace that waits in the batch: the applied adapter, its
+     * mapping row, its new body hash, and the stored hash when it went into
+     * the batch. The hash write only succeeds if the stored hash is still
+     * {@code hashBefore}.
+     */
+    record PendingReplace(UserAdapter adapter, ScimResource mapping, String hash, String hashBefore) {}
 
     /**
      * Turns on {@code users-bulk-replace} for this client: {@link #refreshOne}
      * keeps the user replaces and sends them in /Bulk requests of at most
      * {@code batchSize} operations. The caller must call
      * {@link #flushUserReplaces} before its transaction ends.
+     *
+     * <p>The server's /ServiceProviderConfig decides first: a server that
+     * says it has no /Bulk gets single requests, and its maxOperations caps
+     * the batch.
      */
     void batchUserReplaces(int batchSize) {
-        userReplaceBatchSize = batchSize;
-        userReplaces = new ArrayList<>(batchSize);
+        var bulk = bulkCapability();
+        if (!bulk.tryBulk()) {
+            LOGGER.debugf("SCIM server of component %s has no /Bulk; replaces go one at a time", model.getId());
+            return;
+        }
+        userReplaceBatchSize = bulk.batchSize(batchSize);
+        userReplaces = new ArrayList<>(userReplaceBatchSize);
+    }
+
+    /** What the server says about /Bulk, from the node-wide cache. See {@link BulkCapability}. */
+    BulkCapability bulkCapability() {
+        return BulkCapability.of(model.getId(), scimApplicationBaseUrl, this::fetchBulkCapability);
+    }
+
+    /**
+     * Reads the server's /ServiceProviderConfig once, with no retry. A
+     * failure gives {@link BulkCapability#UNKNOWN}: try /Bulk and fall back.
+     */
+    private BulkCapability fetchBulkCapability() {
+        var request = ScimWire.serviceProviderConfig();
+        try {
+            WireResult<ObjectNode> result = timed("ServiceProviderConfig", "read",
+                () -> ScimWire.parse(request, transport().send(request, timeouts), ObjectNode.class));
+            if (result.isOk() && result.resource() != null) {
+                return BulkCapability.parse(result.resource());
+            }
+            LOGGER.warnf("SCIM /ServiceProviderConfig of component %s returned HTTP %d; "
+                + "the plugin tries /Bulk and reads the document again in %s",
+                model.getId(), result.status(), BulkCapability.TTL);
+        } catch (RuntimeException e) {
+            LOGGER.warnf("SCIM /ServiceProviderConfig of component %s failed (%s); "
+                + "the plugin tries /Bulk and reads the document again in %s",
+                model.getId(), e.getMessage(), BulkCapability.TTL);
+        }
+        return BulkCapability.UNKNOWN;
+    }
+
+    /** Counts one operation of a /Bulk response. A metrics fault never stops the sync. */
+    private void recordBulkOperation(String operation, Integer status) {
+        try {
+            var realm = session.getContext().getRealm();
+            ScimMetrics.recordBulkOperation(realm == null ? "" : realm.getName(), model.getId(), "User",
+                operation, status == null ? "missing" : ScimMetrics.outcome(status));
+        } catch (RuntimeException e) {
+            LOGGER.debug("Cannot record the SCIM bulk operation metric", e);
+        }
+    }
+
+    /**
+     * A /Bulk request got 404, 405 or 501. Remembers it, so the next batches
+     * of this component skip /Bulk until the cache entry ends.
+     *
+     * @return true when the status means the server has no /Bulk
+     */
+    private boolean rememberNoBulk(int status) {
+        if (!BulkCapability.meansNoBulk(status)) {
+            return false;
+        }
+        BulkCapability.markNone(model.getId(), scimApplicationBaseUrl);
+        return true;
     }
 
     /**
@@ -1711,6 +1780,9 @@ public class ScimClient {
             // The server has no /Bulk, or the request is too large for it.
             LOGGER.warnf("SCIM /Bulk replace failed with HTTP %d; sending its %d users one at a time",
                 status, batch.size());
+            if (rememberNoBulk(status)) {
+                userReplaces = null; // the rest of this page goes one at a time too
+            }
             return combine(batch, true, p -> replaceOne(p, syncRes, policy));
         }
         var bulk = response.resource();
@@ -1725,6 +1797,7 @@ public class ScimClient {
                 .filter(o -> o.getLocation().filter(l -> l.endsWith("/" + p.mapping().getExternalId())).isPresent())
                 .findFirst());
             Integer status = op.map(o -> o.getStatus()).orElse(null);
+            recordBulkOperation("bulk_replace", status);
             if (status != null && recreatesAfterFailedReplace(status)) {
                 // The single path sends the PUT, gets the 404 and re-creates the user.
                 return replaceOne(p, syncRes, policy);
@@ -1739,7 +1812,7 @@ public class ScimClient {
                         "bulk replace " + id + ": " + op.get().getResponse().map(Object::toString).orElse(""));
                 }
                 if (p.hash() != null) {
-                    writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.mapping().getBodyHash(), p.hash());
+                    writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.hashBefore(), p.hash());
                 }
                 return true;
             }, syncRes, policy);
@@ -1748,7 +1821,7 @@ public class ScimClient {
 
     private RefreshOutcome replaceOne(PendingReplace p, SynchronizationResult syncRes, SyncErrorPolicy policy) {
         return pushCounted(p.adapter().getId(), "replace",
-            () -> replaceAndStoreHash(p.adapter(), p.mapping(), p.hash()), syncRes, policy);
+            () -> replaceAndStoreHash(p.adapter(), p.mapping(), p.hash(), p.hashBefore()), syncRes, policy);
     }
 
     /**
@@ -2072,6 +2145,7 @@ public class ScimClient {
         }
 
         if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
+            rememberNoBulk(rejected.status());
             LOGGER.warnf("SCIM /Bulk request failed: HTTP %d %s — %d user create(s) lost this round",
                 rejected.status(), rejected.body(), pending.size());
             return new BulkResult(0, skipped, failed + pending.size());
@@ -2088,9 +2162,15 @@ public class ScimClient {
         int created = 0;
         for (var adapter : pending) {
             var maybe = bulk.getByBulkId(adapter.getId());
-            if (maybe.isEmpty()) { failed++; LOGGER.warnf("No bulk response op for user %s", adapter.getId()); continue; }
+            if (maybe.isEmpty()) {
+                recordBulkOperation("bulk_create", null);
+                failed++;
+                LOGGER.warnf("No bulk response op for user %s", adapter.getId());
+                continue;
+            }
             var rop = maybe.get();
             Integer status = rop.getStatus();
+            recordBulkOperation("bulk_create", status);
             var extId = rop.getResourceId();
             if (status != null && status >= 200 && status < 300 && extId.isPresent()) {
                 adapter.setExternalId(extId.get());

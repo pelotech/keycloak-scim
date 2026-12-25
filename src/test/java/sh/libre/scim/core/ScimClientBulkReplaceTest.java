@@ -25,6 +25,9 @@ import java.util.stream.Stream;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Metrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.common.util.MultivaluedHashMap;
@@ -50,15 +53,29 @@ class ScimClientBulkReplaceTest {
     private ComponentModel model;
     private final Map<String, ScimResource> rows = new HashMap<>();
     private final List<WireRequest> sent = new ArrayList<>();
+    /** The answer to GET /ServiceProviderConfig. A 404 keeps the behavior without the document. */
+    private WireResponse serviceProviderConfig = new WireResponse(404, "");
+    private int serviceProviderConfigReads;
+    private final SimpleMeterRegistry meters = new SimpleMeterRegistry();
+
+    @AfterEach
+    void tearDown() {
+        Metrics.globalRegistry.remove(meters);
+        meters.close();
+        BulkCapability.resetForTests();
+    }
 
     @BeforeEach
     void setUp() {
+        BulkCapability.resetForTests();
+        Metrics.globalRegistry.add(meters);
         session = mock(KeycloakSession.class);
         var context = mock(KeycloakContext.class);
         var realm = mock(RealmModel.class);
         when(session.getContext()).thenReturn(context);
         when(context.getRealm()).thenReturn(realm);
         when(realm.getId()).thenReturn("realm-1");
+        when(realm.getName()).thenReturn("realm-one");
         model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
         config.putSingle("auth-mode", "NONE");
@@ -115,6 +132,10 @@ class ScimClientBulkReplaceTest {
     private ScimClient client(int size, Function<WireRequest, WireResponse> server) {
         var client = spy(ScimClient.forSyncPage(model, session));
         client.transport = (request, timeouts) -> {
+            if (request.path().equals("/ServiceProviderConfig")) {
+                serviceProviderConfigReads++;
+                return serviceProviderConfig;
+            }
             sent.add(request);
             return server.apply(request);
         };
@@ -231,6 +252,14 @@ class ScimClientBulkReplaceTest {
         verify(client).replaceApplied(any(), eq(rows.get("u1")));
         verify(client).replaceApplied(any(), eq(rows.get("u2")));
         assertThat(counters.getUpdated()).isEqualTo(2);
+
+        // The 404 marked "no /Bulk": the rest of this page and the next page skip it.
+        refresh(client, user("u3"), counters);
+        var nextPage = client(2, answers(Map.of()));
+        refresh(nextPage, user("u4"), counters);
+        assertThat(sent).as("only the first /Bulk request").hasSize(1);
+        verify(client).replaceApplied(any(), eq(rows.get("u3")));
+        verify(nextPage).replaceApplied(any(), eq(rows.get("u4")));
     }
 
     @Test
@@ -265,5 +294,84 @@ class ScimClientBulkReplaceTest {
         var op = JSON.readTree(sent.get(0).body()).get("Operations").get(0);
         assertThat(op.get("method").asText()).isEqualTo("PATCH");
         assertThat(op.get("data").get("Operations")).isNotNull();
+    }
+
+    @Test
+    void aServerThatSaysNoBulkGetsSingleRequestsAndNoBulkRequest() {
+        serviceProviderConfig = new WireResponse(200, "{\"bulk\":{\"supported\":false,\"maxOperations\":0}}");
+        var client = client(2, answers(Map.of()));
+        var counters = new SynchronizationResult();
+
+        assertThat(refresh(client, user("u1"), counters)).isEqualTo(RefreshOutcome.CONTINUE);
+        assertThat(refresh(client, user("u2"), counters)).isEqualTo(RefreshOutcome.CONTINUE);
+
+        assertThat(sent).as("no /Bulk request").isEmpty();
+        verify(client, times(2)).replaceApplied(any(), any());
+        assertThat(counters.getUpdated()).isEqualTo(2);
+    }
+
+    @Test
+    void maxOperationsOfTheServerCapsTheBatch() {
+        serviceProviderConfig = new WireResponse(200, "{\"bulk\":{\"supported\":true,\"maxOperations\":2}}");
+        var client = client(5, answers(Map.of()));
+        var counters = new SynchronizationResult();
+        for (var id : List.of("u1", "u2", "u3")) {
+            refresh(client, user(id), counters);
+        }
+        client.flushUserReplaces(counters, AUTO);
+
+        assertThat(operationCounts()).containsExactly(2, 1);
+    }
+
+    @Test
+    void theDocumentIsReadOncePerComponentEvenWhenItFails() {
+        serviceProviderConfig = new WireResponse(500, "down");
+        client(2, answers(Map.of()));
+        client(2, answers(Map.of()));
+
+        assertThat(serviceProviderConfigReads).isEqualTo(1);
+    }
+
+    @Test
+    void aTooLargeRequestFallsBackButKeepsBulkForTheNextBatch() {
+        var client = client(1, request -> new WireResponse(413, "{}"));
+        var counters = new SynchronizationResult();
+        refresh(client, user("u1"), counters);
+        refresh(client, user("u2"), counters);
+
+        assertThat(sent).hasSize(2);
+        verify(client, times(2)).replaceApplied(any(), any());
+    }
+
+    @Test
+    void theOldHashIsTheOneReadWhenTheUserWentIntoTheBatch() {
+        var client = client(2, answers(Map.of()));
+        var counters = new SynchronizationResult();
+        refresh(client, user("u1"), counters);
+        rows.get("u1").setBodyHash("1".repeat(64));
+
+        client.flushUserReplaces(counters, AUTO);
+
+        verify(client).writeBodyHash(eq(rows.get("u1")), anyString(), eq("0".repeat(64)), anyString());
+    }
+
+    @Test
+    void eachOperationIsCountedByItsOutcome() {
+        var client = client(3, answers(Map.of("u2", 400, "u3", 503)));
+        var counters = new SynchronizationResult();
+        for (var id : List.of("u1", "u2", "u3")) {
+            refresh(client, user(id), counters);
+        }
+
+        assertThat(bulkOperations("success")).isEqualTo(1);
+        assertThat(bulkOperations("client_error")).isEqualTo(1);
+        assertThat(bulkOperations("server_error")).isEqualTo(1);
+    }
+
+    private double bulkOperations(String outcome) {
+        return meters.get("keycloak.scim.bulk.operations")
+            .tags("realm", "realm-one", "component", "comp-1", "resource", "User",
+                "operation", "bulk_replace", "outcome", outcome)
+            .counter().count();
     }
 }

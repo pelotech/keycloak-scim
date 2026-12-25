@@ -47,6 +47,11 @@ public final class ScimWire {
         return new WireRequest(WireOp.LIST, "/" + endpoint + "?startIndex=" + startIndex + "&count=" + count, null);
     }
 
+    /** The server's /ServiceProviderConfig document (RFC 7644, section 4). */
+    public static WireRequest serviceProviderConfig() {
+        return new WireRequest(WireOp.GET, "/ServiceProviderConfig", null);
+    }
+
     public static WireRequest bulk(BulkRequest bulk) {
         return new WireRequest(WireOp.BULK, "/Bulk", bulk.toString());
     }
