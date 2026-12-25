@@ -287,13 +287,27 @@ With `users-bulk-create` on, the plugin puts LDAP user **create**
 operations into SCIM `/Bulk` requests, instead of one `POST /Users` for
 each user.
 
-- The SCIM server must support `/Bulk`.
 - The plugin caps `users-bulk-batch-size` at the server's
   `maxOperations`. See
   [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
-  A server with no `maxOperations` in its document can still refuse a
-  large request with a `413` or `400` for the whole request. Then its
-  creates are lost for that round.
+- A server that says it has no `/Bulk` gets one `POST /Users` per user.
+- When the server rejects the whole request with a `4xx` other than
+  `429`, or a `501`, or answers a `2xx` with no body that parses, the
+  plugin creates each user of that batch with its own `POST /Users`.
+  After a `404`, `405` or `501`, the next batches skip `/Bulk` for one
+  hour. If a single create then fails with a `5xx`, a `429` or a
+  transport error, the rest of the batch is not sent.
+- A `5xx` or a `429` for the whole request, or a transport error after
+  the retries, loses the creates of that batch for that round. The user
+  has no mapping. A later sync with `sync-export` on creates it. With
+  `users-create-on-update` on, the next admin or account update of the
+  user creates it too.
+- The plugin retries the whole request after a `5xx` or a transport
+  error. A server that applied some creates before it failed sees them
+  again, and can answer `409` for them. A `409` counts as a failure, and
+  the plugin does not link the user to the existing server user. A sync
+  with `sync-import-mode=match-only` links it by username or email. See
+  the [roadmap](roadmap.md).
 - The bulk lane takes up to `bulk-drain-size` operations from its queue
   at once, for all components. It groups them by component, and sends
   each group in requests of at most that component's
@@ -355,8 +369,8 @@ the same auth headers and uses the same timeouts as other requests. It
 keeps the result on each node for one hour. A change of `endpoint`
 reads the document again.
 
-- `bulk.supported` is `false`: user replaces go one at a time, and the
-  plugin sends no `/Bulk` request.
+- `bulk.supported` is `false`: user creates and replaces go one at a
+  time, and the plugin sends no `/Bulk` request.
 - `bulk.maxOperations` is above 0: the batch size is the smaller of
   `users-bulk-batch-size` and `maxOperations`. This applies to creates
   and replaces.

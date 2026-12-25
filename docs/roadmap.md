@@ -180,6 +180,18 @@ deferred until a concrete identity provider needs it.
   README). The user replaces of a SCIM sync can use `/Bulk` too (opt-in,
   `users-bulk-replace`). Every other change still sends one HTTP
   request.
+- **Adopt an existing server user on a create `409`.** _Open._ Neither
+  create path links a user to a server user that already exists. The
+  single path throws on any non-2xx create response, a `409` included
+  (`ScimClient.handleCreateResponse`). The `/Bulk` create path counts a
+  `409` operation as failed and saves no mapping. A `409` can come from a
+  retried `/Bulk` create: the plugin retries the whole request after a
+  `5xx` or a transport error, and a server that applied some creates
+  before it failed sees them again. The user then has no mapping, and
+  each later create gets `409` again. Today only a sync with
+  `sync-import-mode=match-only` (or another import mode) links it, by
+  username or email. A fix could look up the server user by `externalId`
+  or `userName` after a `409` and save the mapping.
 
 ## Performance / observability
 
