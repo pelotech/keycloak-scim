@@ -28,6 +28,8 @@ import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakContext;
+import org.keycloak.models.GroupModel;
+import org.keycloak.models.GroupProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
@@ -39,16 +41,22 @@ import sh.libre.scim.wire.WireOp;
 import sh.libre.scim.wire.WireRequest;
 import sh.libre.scim.wire.WireResponse;
 
-/** users-adopt-on-conflict: a user create that gets 409 adopts the existing server user. */
+/**
+ * users-adopt-on-conflict and groups-adopt-on-conflict: a create that gets 409
+ * adopts the existing server resource.
+ */
 class ScimClientAdoptTest {
 
     private static final String USER = "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],"
         + "\"id\":\"%s\",\"userName\":\"%s\"%s}";
+    private static final String GROUP = "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],"
+        + "\"id\":\"%s\",\"displayName\":\"%s\"%s}";
 
     private KeycloakSession session;
     private RealmModel realm;
     private ComponentModel model;
     private TypedQuery<ScimResource> byServerId;
+    private EntityManager em;
     private final List<WireRequest> sent = new ArrayList<>();
     private final List<ScimResource> saved = new ArrayList<>();
     /** The filter text of a lookup, decoded, to the users the server lists for it. */
@@ -81,7 +89,7 @@ class ScimClientAdoptTest {
         when(session.users()).thenReturn(users);
         when(users.getUserById(eq(realm), anyString())).thenAnswer(i -> user(i.getArgument(1)));
         var jpa = mock(JpaConnectionProvider.class);
-        var em = mock(EntityManager.class);
+        em = mock(EntityManager.class);
         when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpa);
         when(jpa.getEntityManager()).thenReturn(em);
         TypedQuery<ScimResource> noRow = mock(TypedQuery.class, RETURNS_SELF);
@@ -121,6 +129,7 @@ class ScimClientAdoptTest {
                         + "\"totalResults\":" + listed.size() + ",\"Resources\":[" + String.join(",", listed) + "]}");
                 }
                 case REPLACE -> new WireResponse(200, request.body());
+                case PATCH -> new WireResponse(204, "");
                 case BULK -> new WireResponse(200, "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:BulkResponse\"],"
                     + "\"Operations\":[{\"method\":\"POST\",\"bulkId\":\"u1\",\"status\":\"409\"}]}");
                 default -> new WireResponse(404, "");
@@ -268,5 +277,149 @@ class ScimClientAdoptTest {
         assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-1");
         assertThat(sent).filteredOn(r -> r.op() == WireOp.REPLACE).extracting(WireRequest::path)
             .containsExactly("/Users/srv-1");
+    }
+
+    // Groups
+
+    private static String serverGroup(String id, String displayName, String externalId) {
+        return GROUP.formatted(id, displayName, externalId == null ? "" : ",\"externalId\":\"" + externalId + "\"");
+    }
+
+    /** A local group g1 named Team, with one member whose remote id is srv-u1. */
+    @SuppressWarnings("unchecked")
+    private GroupModel group() {
+        when(realm.getComponentsStream()).thenAnswer(i -> Stream.empty());
+        TypedQuery<String> members = mock(TypedQuery.class, RETURNS_SELF);
+        when(members.getResultList()).thenReturn(List.of("srv-u1"));
+        when(em.createQuery(anyString(), eq(String.class))).thenReturn(members);
+        var group = mock(GroupModel.class);
+        when(group.getId()).thenReturn("g1");
+        when(group.getName()).thenReturn("Team");
+        return group;
+    }
+
+    private boolean createGroup() {
+        var adapter = new GroupAdapter(session, "comp-1");
+        adapter.apply(group());
+        return client().createApplied(adapter);
+    }
+
+    private void assertGroupNotAdopted() {
+        assertThatThrownBy(this::createGroup).isInstanceOf(InvalidResponseFromScimEndpointException.class)
+            .hasMessageContaining("409");
+        assertThat(saved).isEmpty();
+        assertThat(sent).noneMatch(r -> r.op() == WireOp.REPLACE || r.op() == WireOp.PATCH);
+    }
+
+    @Test
+    void aGroupMatchByExternalIdIsAdoptedAndPatchedWithAllMembers() {
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g1")));
+
+        assertThat(createGroup()).isTrue();
+
+        assertThat(saved).extracting(ScimResource::getType, ScimResource::getId, ScimResource::getExternalId)
+            .containsExactly(org.assertj.core.groups.Tuple.tuple("Group", "g1", "srv-g"));
+        var patch = sent.stream().filter(r -> r.op() == WireOp.PATCH).toList();
+        assertThat(patch).extracting(WireRequest::path).containsExactly("/Groups/srv-g");
+        assertThat(patch.getFirst().body()).contains("\"members\"").contains("srv-u1");
+        assertThat(lookups()).containsExactly("externalId eq \"g1\"");
+    }
+
+    @Test
+    void aGroupAdoptedWithPutSendsTheWholeGroup() {
+        model.getConfig().putSingle("groups-update-method", "put");
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g1")));
+
+        assertThat(createGroup()).isTrue();
+
+        var put = sent.stream().filter(r -> r.op() == WireOp.REPLACE).toList();
+        assertThat(put).extracting(WireRequest::path).containsExactly("/Groups/srv-g");
+        assertThat(put.getFirst().body()).contains("srv-u1");
+    }
+
+    @Test
+    void aGroupMatchByDisplayNameNeedsTheSetting() {
+        server.put("displayName eq \"Team\"", List.of(serverGroup("srv-g", "TEAM", null)));
+
+        assertGroupNotAdopted();
+        assertThat(lookups()).containsExactly("externalId eq \"g1\"");
+
+        sent.clear();
+        model.getConfig().putSingle("groups-adopt-on-conflict", "external-id-or-display-name");
+        assertThat(createGroup()).isTrue();
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-g");
+        assertThat(lookups()).containsExactly("externalId eq \"g1\"", "displayName eq \"Team\"");
+    }
+
+    @Test
+    void offSendsNoGroupLookup() {
+        model.getConfig().putSingle("groups-adopt-on-conflict", "off");
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g1")));
+
+        assertGroupNotAdopted();
+        assertThat(lookups()).isEmpty();
+    }
+
+    @Test
+    void twoGroupsWithTheDisplayNameAreNotAdopted() {
+        model.getConfig().putSingle("groups-adopt-on-conflict", "external-id-or-display-name");
+        server.put("displayName eq \"Team\"", List.of(serverGroup("srv-g", "Team", null), serverGroup("srv-h", "Team", null)));
+
+        assertGroupNotAdopted();
+    }
+
+    @Test
+    void aServerGroupWithTheExternalIdOfAnotherGroupIsNotAdopted() {
+        model.getConfig().putSingle("groups-adopt-on-conflict", "external-id-or-display-name");
+        server.put("displayName eq \"Team\"", List.of(serverGroup("srv-g", "Team", "other-kc-group")));
+
+        assertGroupNotAdopted();
+    }
+
+    @Test
+    void aListedGroupThatDoesNotMatchTheFilterIsNotAdopted() {
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g7")));
+
+        assertGroupNotAdopted();
+    }
+
+    @Test
+    void aServerGroupThatAnotherGroupMapsToIsNotAdopted() {
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g1")));
+        var row = new ScimResource();
+        row.setId("g2");
+        row.setExternalId("srv-g");
+        when(byServerId.getResultList()).thenReturn(List.of(row));
+
+        assertGroupNotAdopted();
+    }
+
+    @Test
+    void aRejectedExternalIdLookupFallsBackToDisplayNameWhenAllowed() {
+        model.getConfig().putSingle("groups-adopt-on-conflict", "external-id-or-display-name");
+        server.put("displayName eq \"Team\"", List.of(serverGroup("srv-g", "Team", null)));
+        var client = client();
+        var normal = client.transport;
+        client.transport = (request, timeouts) -> request.op() == WireOp.LIST && filterOf(request).startsWith("externalId")
+            ? new WireResponse(400, "{\"scimType\":\"invalidFilter\"}") : normal.send(request, timeouts);
+        var adapter = new GroupAdapter(session, "comp-1");
+        adapter.apply(group());
+
+        assertThat(client.createApplied(adapter)).isTrue();
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-g");
+    }
+
+    @Test
+    void theLdapProvisionPathAdoptsWithoutASend() {
+        server.put("externalId eq \"g1\"", List.of(serverGroup("srv-g", "Team", "g1")));
+        var group = group();
+        var groups = mock(GroupProvider.class);
+        when(session.groups()).thenReturn(groups);
+        when(groups.getGroupById(realm, "g1")).thenReturn(group);
+
+        client().provisionGroupForMembership(GroupAdapter::new, group);
+
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-g");
+        assertThat(sent).extracting(WireRequest::op).containsExactly(WireOp.CREATE, WireOp.LIST);
     }
 }

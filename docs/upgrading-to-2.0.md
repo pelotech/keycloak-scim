@@ -117,6 +117,7 @@ These defaults change behavior without a change to your settings.
 | --- | --- | --- |
 | `shutdown-drain-seconds` (node option) | `10` | A stopping node waits up to 10 seconds for its SCIM queues to empty. Set `0` to turn it off. Keep it well below the time Kubernetes gives a pod to stop (30 seconds by default). See [Node settings](configuration.md#node-settings). |
 | `users-adopt-on-conflict` | `external-id` | When a user create gets HTTP `409`, the plugin looks up the server user whose `externalId` is the Keycloak user ID, and links to it. In 1.x the create failed. Set `off` to keep the 1.x behavior. See [When a create gets 409](configuration.md#when-a-create-gets-409). |
+| `groups-adopt-on-conflict` | `external-id` | When a group create gets HTTP `409`, the plugin looks up the server group whose `externalId` is the Keycloak group ID, links to it, and sends the group with all its members. In 1.x the create failed. Set `off` to keep the 1.x behavior. See [When a create gets 409](configuration.md#when-a-create-gets-409). |
 | HTTP `501` | not retried | A `501` from the SCIM server is no longer retried, and it is not a temporary failure for `admin-on-failure=undo-if-temporary`. |
 
 ## New features

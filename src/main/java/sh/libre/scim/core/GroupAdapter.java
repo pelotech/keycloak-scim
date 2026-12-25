@@ -49,8 +49,8 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
     private Set<String> members = new HashSet<String>();
     /** The remote IDs of the members, sorted, read from a local group. */
     private List<String> memberExternalIds = List.of();
-    /** Whether {@link #toPatch()} also replaces the member list. Only a sync sets it. */
-    private boolean patchMembers;
+    /** Whether {@link #toPatch()} also replaces the member list. A sync and an adopt after a 409 set it. */
+    boolean patchMembers;
 
     public GroupAdapter(KeycloakSession session, String componentId) {
         super(session, componentId, "Group", Logger.getLogger(GroupAdapter.class));

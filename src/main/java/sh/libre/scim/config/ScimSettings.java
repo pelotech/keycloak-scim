@@ -42,6 +42,7 @@ public final class ScimSettings {
     public static final String GROUPS_UPDATE_METHOD = "groups-update-method";
     public static final String GROUPS_COALESCE_SECONDS = "groups-coalesce-seconds";
     public static final String GROUPS_PATCH_BATCH_SIZE = "groups-patch-batch-size";
+    public static final String GROUPS_ADOPT_ON_CONFLICT = "groups-adopt-on-conflict";
     public static final String ADMIN_ON_FAILURE = "admin-on-failure";
     public static final String SYNC_IMPORT_MODE = "sync-import-mode";
     public static final String SYNC_IMPORT_PAGE_SIZE = "sync-import-page-size";
@@ -60,6 +61,8 @@ public final class ScimSettings {
     public enum AdminOnFailure { KEEP_CHANGE, UNDO_CHANGE, UNDO_IF_TEMPORARY }
     /** What a user create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
     public enum AdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_USERNAME }
+    /** What a group create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
+    public enum GroupAdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_DISPLAY_NAME }
     public enum SyncImportMode { OFF, MATCH_ONLY, CREATE_LOCAL, DELETE_REMOTE }
 
     public static final int DEFAULT_SYNC_EXPORT_PAGE_SIZE = 50;
@@ -167,6 +170,9 @@ public final class ScimSettings {
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }
     public String groupsUnder() { return raw(GROUPS_UNDER); }
     public UpdateMethod groupsUpdateMethod() { return choice(GROUPS_UPDATE_METHOD, UpdateMethod.class, UpdateMethod.PATCH); }
+    public GroupAdoptOnConflict groupsAdoptOnConflict() {
+        return choice(GROUPS_ADOPT_ON_CONFLICT, GroupAdoptOnConflict.class, GroupAdoptOnConflict.EXTERNAL_ID);
+    }
     public int groupsPatchBatchSize() { return positiveInt(GROUPS_PATCH_BATCH_SIZE, DEFAULT_GROUPS_PATCH_BATCH_SIZE); }
 
     /**

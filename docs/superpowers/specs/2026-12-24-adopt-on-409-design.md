@@ -105,8 +105,7 @@ then `replace`), so the `409` stays visible.
   `/Bulk` fall-back. They all go through `handleCreateResponse`.
 - A `409` operation in a `/Bulk` create response.
 
-Groups are out of scope. A group has no `externalId` that the plugin
-sets, and `displayName` is not unique on many servers. The re-create in
+Groups came later; see "Groups" below. The re-create in
 the replace path (after a `404`) is out of scope too: it does not call
 `handleCreateResponse`, so a `409` there fails as before.
 
@@ -120,3 +119,62 @@ the replace path (after a `404`) is out of scope too: it does not call
 - Integration (`ScimAdoptOnConflictIT`): WireMock answers `409` to
   `POST /Users` and lists one user for the filter. The plugin saves the
   mapping and sends `PUT` to that server id.
+
+## Groups
+
+A group create can get `409` for the same reasons. The first version of
+this design left groups out, on the belief that the plugin sets no group
+`externalId`. That was wrong: `GroupAdapter.toSCIM` sets `externalId` to
+the Keycloak group id, and the PATCH sends it too.
+
+### The setting
+
+Add `groups-adopt-on-conflict`, with `external-id` (default),
+`external-id-or-display-name` and `off`. It is a new setting, not a
+second use of `users-adopt-on-conflict`, for two reasons. The second
+lookup differs (`displayName`, not `userName`). And the risk differs: an
+operator can trust `userName` on a server and still have groups with the
+same name under different parents.
+
+### Lookup and checks
+
+The same code as for users (`ScimClient.findAdoptable`). The first lookup
+is `GET /Groups?filter=externalId eq "<Keycloak group id>"&count=2`. With
+`external-id-or-display-name`, when that lookup finds nothing or the
+server rejects it, the second lookup is by `displayName`. `displayName`
+compares without case (RFC 7643 sets `caseExact` false for it). The five
+checks of "When the plugin adopts" apply unchanged. The same bounds
+apply: at most two lookups, each with the create retries.
+
+### After the adopt
+
+The plugin saves the mapping. Then it sends a replace with the full
+member list, the same body a sync sends: `PATCH` with a `replace` of
+`members` (or a `remove` when the group has none), or a `PUT` with
+`groups-update-method=put`. The adapter already holds the remote ids of
+the members from `apply(GroupModel)`, so no new member code is needed.
+The adopt counts as a create.
+
+### Where
+
+- The admin event create and the sync group stage. Both go through
+  `handleCreateResponse`.
+- The LDAP membership path (`provisionGroupForMembership`). It adopts,
+  but only saves the mapping. Its adapter has no members on purpose:
+  reading the members of a federated group imports them again. A `PUT`
+  or a member `replace` from it would clear the server members. The
+  member add that follows uses the saved mapping.
+- Not covered: the group lane and the reconciler create no groups. The
+  re-create after a `404` stays out of scope, as for users.
+
+### Group tests
+
+- Unit (`ScimClientAdoptTest`): adopt by `externalId` with `PATCH` and
+  with `PUT`, both with the members; `displayName` only with the
+  setting; `off`; two matches; another `externalId`; a listed group that
+  does not match; a group that another mapping owns; a rejected
+  `externalId` lookup that falls back to `displayName`; the LDAP path
+  saves the mapping and sends no replace.
+- Integration (`ScimGroupAdoptOnConflictIT`): `POST /Groups` gets `409`
+  and the filter lists one group. The plugin sends the group to that id.
+  A later membership change goes to the same id with no second `POST`.
