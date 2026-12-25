@@ -622,7 +622,7 @@ public class ScimClient {
      * Keycloak user id, and then by userName when the setting allows it. Adopts
      * only one match that no other user owns. Then saves the mapping and sends
      * a replace, so the server user matches Keycloak. The body hash stays empty,
-     * as after a create. At most two GETs; no loop.
+     * as after a create. At most two lookups, each with the create retries; no loop.
      *
      * @return true when the mapping is saved and the replace sent; false after
      *     a WARN that names the reason
@@ -635,7 +635,8 @@ public class ScimClient {
             return false;
         }
         var found = findUsers(adapter, "externalId", adapter.getId());
-        if (found != null && found.isEmpty() && mode == ScimSettings.AdoptOnConflict.EXTERNAL_ID_OR_USERNAME) {
+        // A server that rejects the externalId filter can still accept a userName filter.
+        if ((found == null || found.isEmpty()) && mode == ScimSettings.AdoptOnConflict.EXTERNAL_ID_OR_USERNAME) {
             found = findUsers(adapter, "userName", adapter.toSCIM(false).getUserName().orElse(null));
         }
         if (found == null) {
