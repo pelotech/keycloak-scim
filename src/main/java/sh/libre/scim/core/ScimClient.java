@@ -232,7 +232,7 @@ public class ScimClient {
             //
             // An HTTP error response does not throw; it comes back as a
             // WireResult. The result predicate retries the transient ones
-            // (429 + any 5xx — see isRetryableStatus). See
+            // (429 and any 5xx but 501 — see isRetryableStatus). See
             // ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds.
             .retryExceptions(WireIOException.class)
             .retryOnResult(result ->
@@ -287,12 +287,13 @@ public class ScimClient {
             ScimPatchOps.replace("active", JsonNodeFactory.instance.booleanNode(false))));
     }
 
-    // 429 (rate-limited) + any 5xx are transient; retry with backoff.
+    // 429 (rate-limited) and any 5xx but 501 are transient; retry with backoff.
+    // 501 means the server does not implement the request, so a retry cannot help.
     // 401/403 are deliberately excluded — sendWithAuthRefresh handles those
     // (token re-mint + one retry), and this retry runs inside that wrapper.
     // package-private for tests
     static boolean isRetryableStatus(int status) {
-        return status == 429 || status >= 500;
+        return status == 429 || (status >= 500 && status != 501);
     }
 
     /**

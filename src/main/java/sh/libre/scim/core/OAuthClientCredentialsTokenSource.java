@@ -147,7 +147,7 @@ public final class OAuthClientCredentialsTokenSource {
 
     /**
      * Retry policy for token mints: transport faults ({@code status == 0}) and
-     * transient HTTP errors (429 + any 5xx, per {@link ScimClient#isRetryableStatus})
+     * transient HTTP errors (429 and any 5xx but 501, per {@link ScimClient#isRetryableStatus})
      * are retryable. Everything else — 4xx config errors, malformed-response
      * {@link IllegalStateException}s, and any other throwable — is fatal.
      */
