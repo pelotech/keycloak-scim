@@ -210,10 +210,18 @@ a realm import, every value is new, so every check runs.
 | `sync-export-page-max-seconds` is less than 300 | `sync-export-page-max-seconds` |
 | `users-bulk-batch-size`, when set, is 1 or more and not larger than the node's `bulk-drain-size` | `users-bulk-batch-size` |
 | On create, no secret setting is the literal `**********` | the secret key |
+| `groups-patch-batch-size`, when set, is 1 or more (*) | `groups-patch-batch-size` |
+| `groups-coalesce-seconds`, when set, is a whole number from 0 to 60 (*) | `groups-coalesce-seconds` |
+| `groups-coalesce-seconds` above 0 needs `admin-on-failure=keep-change` (*) | `admin-on-failure` and `groups-coalesce-seconds` |
+| `auth-method=oauth-client-credentials` has `auth-oauth-token-url` or `auth-oauth-issuer-url`. Each one that is set is an absolute `http` or `https` URL with a host (*) | the missing or bad key |
+
+(*) This check runs on each save, not only when its value changes. A
+stored value that it rejects blocks a change to any other field. Fix the
+value in the same save.
 
 The checks that existed before still run on each save, under the new key
 names. For example, `auth-method=oauth-client-credentials` still needs
-the client ID, the client secret, and the token URL.
+the client ID and the client secret.
 
 **A realm import of an old file with no `endpoint` now fails.** Add
 `endpoint` to the component in the file before you import it.
