@@ -1,6 +1,5 @@
 package sh.libre.scim.jpa;
 
-import sh.libre.scim.core.ScimDispatcher;
 
 import org.keycloak.Config.Scope;
 import org.keycloak.connections.jpa.entityprovider.JpaEntityProvider;
@@ -12,8 +11,7 @@ public class ScimResourceProviderFactory implements JpaEntityProviderFactory {
     final static String ID ="scim-resource";
     @Override
     public void close() {
-        // The first factory of the plugin to close drains the SCIM queues.
-        ScimDispatcher.drainOnShutdown();
+        // No drain here: see ScimReconcileResourceProviderFactory.close().
     }
 
     @Override
