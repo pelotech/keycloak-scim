@@ -302,13 +302,32 @@ class OAuthClientCredentialsTokenSourceTest {
         wm.start();
         try {
             wm.stubFor(get("/.well-known/openid-configuration").willReturn(okJson(
-                "{\"x\":\"" + "a".repeat(OAuthClientCredentialsTokenSource.MAX_DISCOVERY_BYTES) + "\"}")));
+                "{\"x\":\"" + "a".repeat(OAuthClientCredentialsTokenSource.MAX_RESPONSE_BYTES) + "\"}")));
             var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
 
             assertThatThrownBy(() -> minter.mint(new OAuthConfig(null, "id", "s", null, wm.baseUrl(),
                     sh.libre.scim.config.ScimSettings.OAuthClientAuth.BASIC)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("larger than");
+        } finally {
+            wm.stop();
+        }
+    }
+
+    @Test
+    void aLargeTokenResponseFailsTheMint() {
+        var wm = new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        wm.start();
+        try {
+            wm.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post("/token").willReturn(okJson(
+                "{\"access_token\":\"" + "a".repeat(OAuthClientCredentialsTokenSource.MAX_RESPONSE_BYTES)
+                    + "\",\"expires_in\":60}")));
+            var minter = new OAuthClientCredentialsTokenSource.HttpTokenMinter("comp-1", () -> CLIENT);
+
+            assertThatThrownBy(() -> minter.mint(new OAuthConfig(wm.baseUrl() + "/token", "id", "s", null, null,
+                    sh.libre.scim.config.ScimSettings.OAuthClientAuth.BASIC)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("token response is larger than");
         } finally {
             wm.stop();
         }

@@ -309,7 +309,7 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
             .header("Content-Type", "application/json")
             .PUT(HttpRequest.BodyPublishers.ofString("{\"membershipType\": \"MANAGED\", \"autoMembership\": true}"))
             .build();
-        int status = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
+        int status = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(request, HttpResponse.BodyHandlers.ofString()).statusCode();
         assertTrue(status / 100 == 2 || status == 405, "organization link update: " + status);
     }
 

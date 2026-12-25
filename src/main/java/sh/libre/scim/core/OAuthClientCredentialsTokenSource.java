@@ -22,7 +22,6 @@ import org.apache.http.HttpRequest;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
 import org.apache.http.client.methods.HttpPost;
-import org.apache.http.util.EntityUtils;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.client.config.RequestConfig;
@@ -271,9 +270,7 @@ public final class OAuthClientCredentialsTokenSource {
             try (CloseableHttpResponse resp = client.execute(post)) {
                 int status = resp.getStatusLine().getStatusCode();
                 HttpEntity entity = resp.getEntity();
-                String body = entity == null
-                    ? ""
-                    : EntityUtils.toString(entity, StandardCharsets.UTF_8);
+                String body = readBounded(entity, "token response");
                 if (status < 200 || status >= 300) {
                     String truncated = truncate(body, 200);
                     // Retryable (5xx/429) → WARN: a retry may recover it.
@@ -331,7 +328,7 @@ public final class OAuthClientCredentialsTokenSource {
                     LOG.warnf("OAuth discovery at %s returned %d for component %s", url, status, componentId);
                     throw TokenEndpointException.http(status, "discovery at " + url + " returned " + status);
                 }
-                body = readBounded(resp.getEntity());
+                body = readBounded(resp.getEntity(), "discovery document");
             } catch (IOException e) {
                 LOG.warnf("OAuth discovery at %s failed for component %s: %s", url, componentId, e.getMessage());
                 throw TokenEndpointException.transport("discovery at " + url + " failed: " + e.getMessage(), e);
@@ -359,16 +356,15 @@ public final class OAuthClientCredentialsTokenSource {
                 + java.net.URLEncoder.encode(scope, StandardCharsets.UTF_8);
         }
 
-        /** The document is untrusted input, so a large body fails the read instead of filling memory. */
-        private static String readBounded(HttpEntity entity) throws IOException {
+        /** The body is untrusted input, so a large body fails the read instead of filling memory. */
+        private static String readBounded(HttpEntity entity, String what) throws IOException {
             if (entity == null) {
                 return "";
             }
             try (InputStream in = entity.getContent()) {
-                byte[] bytes = in.readNBytes(MAX_DISCOVERY_BYTES + 1);
-                if (bytes.length > MAX_DISCOVERY_BYTES) {
-                    throw new IllegalStateException(
-                        "discovery document is larger than " + MAX_DISCOVERY_BYTES + " bytes");
+                byte[] bytes = in.readNBytes(MAX_RESPONSE_BYTES + 1);
+                if (bytes.length > MAX_RESPONSE_BYTES) {
+                    throw new IllegalStateException(what + " is larger than " + MAX_RESPONSE_BYTES + " bytes");
                 }
                 return new String(bytes, StandardCharsets.UTF_8);
             }
@@ -385,8 +381,8 @@ public final class OAuthClientCredentialsTokenSource {
         }
     }
 
-    /** Most discovery documents are a few kilobytes. */
-    static final int MAX_DISCOVERY_BYTES = 256 * 1024;
+    /** The most the plugin reads of a token response or a discovery document. Both are a few kilobytes. */
+    static final int MAX_RESPONSE_BYTES = 256 * 1024;
 
     /**
      * Returns the token_endpoint of a discovery document. The issuer in the

@@ -616,6 +616,13 @@ reports "Synchronization ignored as it's already in progress". A refused
 scheduled sync runs at its next period. Two SCIM providers in one realm may
 sync at the same time.
 
+Keycloak has its own sync lock, which refuses a second sync with the same
+message. The lock ends when the sync ends, or after 30 seconds, whichever
+comes first. On Keycloak 26.5 and later, the limit is the component's full
+or changed sync period when that period is longer than 30 seconds, for a
+periodic sync and for a sync that an admin starts. The limit cannot be
+configured. The lease protects a run that outlasts Keycloak's lock.
+
 A lease outlives a crashed node by at most two minutes. A run that makes no
 progress for ten minutes stops renewing, so a run hung in a call that
 never returns loses its lease in the same way. No manual step clears a

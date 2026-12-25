@@ -174,7 +174,7 @@ class ScimRoleAndWorkflowEventsIT extends IntegrationTestBase {
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
-        return HttpClient.newHttpClient().send(
+        return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(
             request.header("Authorization", "Bearer " + masterAdminToken()).build(),
             HttpResponse.BodyHandlers.ofString());
     }
