@@ -2092,6 +2092,10 @@ public class ScimClient {
      * persists a mapping for each operation the server accepted. Per-op failures are
      * logged, not fatal to the batch. {@code failOnErrors} is intentionally unset
      * (server attempts every op). Runs inside the lane's worker transaction.
+     *
+     * <p>A server that has no /Bulk, a 4xx other than 429, a 501, or a 2xx
+     * with no body that parses: each user goes on the single create path, as
+     * for replaces. A 5xx or a 429 counts each user as failed.
      */
     public BulkResult bulkCreateUsers(List<BulkUserOp> ops) {
         if (ops.isEmpty()) return BulkResult.EMPTY;
@@ -2133,6 +2137,9 @@ public class ScimClient {
             pending.add(adapter);
         }
         if (pending.isEmpty()) return new BulkResult(0, skipped, failed);
+        if (!bulkCapability().tryBulk()) {
+            return createOneByOne(pending, skipped, failed);
+        }
 
         var pairs = new ArrayList<String[]>(pending.size());
         for (var a : pending) {
@@ -2149,19 +2156,27 @@ public class ScimClient {
         }
 
         if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
-            rememberNoBulk(rejected.status());
-            LOGGER.warnf("SCIM /Bulk request failed: HTTP %d %s — %d user create(s) lost this round",
-                rejected.status(), rejected.body(), pending.size());
-            return new BulkResult(0, skipped, failed + pending.size());
+            int status = rejected.status();
+            if (status == 429 || (status >= 500 && status != 501)) {
+                // A single create would fail the same way. The next sync with sync-export creates them.
+                LOGGER.warnf("SCIM /Bulk create failed: HTTP %d %s; %d user create(s) lost this round",
+                    status, rejected.body(), pending.size());
+                return new BulkResult(0, skipped, failed + pending.size());
+            }
+            // The server has no /Bulk, or the request is too large for it.
+            LOGGER.warnf("SCIM /Bulk create failed with HTTP %d; sending its %d users one at a time",
+                status, pending.size());
+            rememberNoBulk(status);
+            return createOneByOne(pending, skipped, failed);
         }
 
         var bulk = response.resource();
         if (bulk == null) {
-            // Conformant servers return a body on a 2xx /Bulk; guard the degenerate
-            // empty/unparseable-body case so it doesn't NPE the whole batch.
-            LOGGER.warnf("SCIM /Bulk returned HTTP %d with no parseable body — %d create(s) lost this round",
-                response.status(), pending.size());
-            return new BulkResult(0, skipped, failed + pending.size());
+            // Conformant servers return a body on a 2xx /Bulk. Without one, the
+            // plugin cannot tell which creates the server applied.
+            LOGGER.warnf("SCIM /Bulk create returned HTTP %d with no body that parses; "
+                + "sending its %d users one at a time", response.status(), pending.size());
+            return createOneByOne(pending, skipped, failed);
         }
         int created = 0;
         for (var adapter : pending) {
@@ -2184,6 +2199,33 @@ public class ScimClient {
             } else {
                 failed++;
                 LOGGER.warnf("Bulk create failed for user %s: status=%s", adapter.getId(), String.valueOf(status));
+            }
+        }
+        return new BulkResult(created, skipped, failed);
+    }
+
+    /**
+     * Creates each user on the single path, for a server that has no /Bulk
+     * or refused the request. After a failure that a later request would
+     * meet too (a 5xx, a 429, or a transport error), the rest of the users
+     * count as failed and are not sent. So a server that fails during the
+     * fall-back costs one more failed create, not one per user.
+     */
+    private BulkResult createOneByOne(List<UserAdapter> pending, int skipped, int failed) {
+        int created = 0;
+        for (int i = 0; i < pending.size(); i++) {
+            var adapter = pending.get(i);
+            try {
+                handleCreateResponse(adapter, postResource(adapter));
+                created++;
+            } catch (ScimPropagationException e) {
+                failed++;
+                LOGGER.warnf(e, "Single create of user %s failed after the /Bulk fall-back", adapter.getId());
+                if (e.isTransient()) {
+                    failed += pending.size() - i - 1;
+                    LOGGER.warnf("%d user create(s) lost this round", pending.size() - i - 1);
+                    break;
+                }
             }
         }
         return new BulkResult(created, skipped, failed);
