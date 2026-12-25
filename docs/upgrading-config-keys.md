@@ -10,6 +10,7 @@ change realm JSON, Terraform, and scripts yourself. Read this page before
 you upgrade.
 
 For what each setting does, see [Configuration](configuration.md).
+For the other changes in 2.0, see [Upgrading to 2.0](upgrading-to-2.0.md).
 
 ## Keycloak version
 

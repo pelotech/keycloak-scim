@@ -526,6 +526,9 @@ Full reference and additional examples are in
 
 ## Documentation
 
+- [`docs/upgrading-to-2.0.md`](docs/upgrading-to-2.0.md): the breaking
+  changes in 2.0 and what to do for each. Read it before you upgrade from
+  1.11 or earlier.
 - [`docs/upgrading-config-keys.md`](docs/upgrading-config-keys.md): the
   new names of the SCIM component settings, and what to change in realm
   JSON and Terraform. Read it before you upgrade from 1.11 or earlier.
