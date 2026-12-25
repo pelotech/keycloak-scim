@@ -10,8 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
-import org.keycloak.services.resources.admin.permissions.AdminPermissionEvaluator;
-import org.keycloak.services.resources.admin.permissions.UserPermissionEvaluator;
+import org.keycloak.services.resources.admin.fgap.AdminPermissionEvaluator;
+import org.keycloak.services.resources.admin.fgap.UserPermissionEvaluator;
 
 import sh.libre.scim.config.ScimSettings;
 
@@ -43,7 +43,7 @@ class ScimAdminResourceTest {
     // The route needs a JAX-RS runtime, which unit tests do not have. So the
     // check throws a plain exception, and the test sees it before the route.
     @Test
-    void theProxyChecksManageUsersBeforeTheRoute() {
+    void theProviderChecksManageUsersBeforeTheRoute() {
         var users = mock(UserPermissionEvaluator.class);
         doThrow(new IllegalStateException("forbidden")).when(users).requireManage();
         var auth = mock(AdminPermissionEvaluator.class);

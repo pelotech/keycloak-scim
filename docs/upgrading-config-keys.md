@@ -11,6 +11,12 @@ you upgrade.
 
 For what each setting does, see [Configuration](configuration.md).
 
+## Keycloak version
+
+Plugin 2.0 needs Keycloak 26.5 or later. Upgrade Keycloak first. On an
+older Keycloak, stay on plugin 1.11.x. See
+[Supported Keycloak versions](configuration.md#supported-keycloak-versions).
+
 ## Summary
 
 1. Upgrade all nodes. Do not edit SCIM components while a node on the

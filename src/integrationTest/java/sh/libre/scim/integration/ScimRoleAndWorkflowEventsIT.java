@@ -24,8 +24,8 @@ import org.keycloak.representations.idm.RoleRepresentation;
 
 /**
  * Keycloak-internal role and workflow events send the user when its SCIM
- * body changed. The role events exist from Keycloak 26.4, and the workflow
- * step event from 26.6. Older versions skip those tests.
+ * body changed. The workflow step event exists from Keycloak 26.6. Older
+ * versions skip those tests.
  */
 class ScimRoleAndWorkflowEventsIT extends IntegrationTestBase {
 
@@ -52,7 +52,6 @@ class ScimRoleAndWorkflowEventsIT extends IntegrationTestBase {
      */
     @Test
     void anAdminRoleMappingSendsExactlyOnePut() {
-        assumeVersionAtLeast(26, 4, "the role grant event");
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         var r = newRealm();

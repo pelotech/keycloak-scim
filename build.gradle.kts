@@ -109,7 +109,7 @@ tasks.withType<Test>().configureEach {
 // The integration and perf tests run Keycloak from one image, built here once
 // per run: -Dkeycloak.image with the plugin JAR and the Keycloak build step
 // done. The tag is a hash of the inputs, so a changed JAR gives a new image.
-val itBaseImage = System.getProperty("keycloak.image") ?: "quay.io/keycloak/keycloak:26.0.8"
+val itBaseImage = System.getProperty("keycloak.image") ?: "quay.io/keycloak/keycloak:26.5.7"
 val itDockerfile = file("src/integrationTest/docker/Dockerfile")
 val itImageTag = providers.provider {
     val digest = MessageDigest.getInstance("SHA-256")

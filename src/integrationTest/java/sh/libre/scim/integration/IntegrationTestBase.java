@@ -70,7 +70,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Shared scaffolding for end-to-end integration tests against the full stack:
- * Keycloak 26.0.8 + osixia/openldap + an embedded WireMock SCIM sink.
+ * Keycloak 26.5.7 + osixia/openldap + an embedded WireMock SCIM sink.
  *
  * <p>Lifecycle: WireMock starts once per test class. Each container starts on
  * first use instead, through {@link #keycloak()}, {@link #admin()} and

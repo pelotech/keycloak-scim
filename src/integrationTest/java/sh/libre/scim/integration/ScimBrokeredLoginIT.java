@@ -86,11 +86,10 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
      * A returning login whose IdP claim moves the user to another group sends
      * one membership remove and one membership add. The FORCE mapper changes
      * the membership inside Keycloak, with no admin event, so this needs the
-     * membership events, which name the user from Keycloak 26.4.
+     * membership events, which name the user.
      */
     @Test
     void aReturningLoginThatMovesTheUserSendsTheMembershipChanges() throws Exception {
-        assumeMembershipEventsNameTheUser();
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         stubScimGroupCreateOk();
@@ -210,7 +209,6 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
      */
     @Test
     void aRoleThatAnIdpMapperGrantsAtLoginIsSentOnce() throws Exception {
-        assumeMembershipEventsNameTheUser();
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         stubScimGroupCreateOk();
@@ -315,16 +313,6 @@ class ScimBrokeredLoginIT extends IntegrationTestBase {
 
     private int userPutCount() {
         return wireMock.countRequestsMatching(putRequestedFor(urlPathMatching("/Users/.*")).build()).getCount();
-    }
-
-    /** Membership events name the user from Keycloak 26.4. Older versions skip the test. */
-    private static void assumeMembershipEventsNameTheUser() {
-        String version = admin().serverInfo().getInfo().getSystemInfo().getVersion();
-        String[] parts = version.split("[.-]");
-        int major = Integer.parseInt(parts[0]);
-        int minor = Integer.parseInt(parts[1]);
-        assumeTrue(major > 26 || (major == 26 && minor >= 4),
-            "membership events name the user only from Keycloak 26.4; this is " + version);
     }
 
     private void setIdpUserAttribute(String idpRealm, String username, String name, String value) {
