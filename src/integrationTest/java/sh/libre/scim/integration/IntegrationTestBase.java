@@ -1095,7 +1095,7 @@ public abstract class IntegrationTestBase {
      */
     protected HttpResponse<String> postReconcile(
             String realmName, String componentId, Long staleThresholdSeconds, String token) throws Exception {
-        var http = HttpClient.newHttpClient();
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         var request = HttpRequest.newBuilder(URI.create(
             keycloak().getAuthServerUrl() + "/admin/realms/" + realmName
                 + "/scim/components/" + componentId + "/reconcile"
@@ -1176,7 +1176,7 @@ public abstract class IntegrationTestBase {
         var form = "grant_type=client_credentials"
             + "&client_id=" + URLEncoder.encode(clientId, StandardCharsets.UTF_8)
             + "&client_secret=" + URLEncoder.encode(SERVICE_ACCOUNT_SECRET, StandardCharsets.UTF_8);
-        var http = HttpClient.newHttpClient();
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         var response = http.send(
             HttpRequest.newBuilder(URI.create(
                 keycloak().getAuthServerUrl() + "/realms/" + realmName
@@ -1246,7 +1246,7 @@ public abstract class IntegrationTestBase {
      * with its labels, as Prometheus writes it.
      */
     protected static java.util.Map<String, Double> scimMetrics() throws Exception {
-        var response = HttpClient.newHttpClient().send(
+        var response = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(
             HttpRequest.newBuilder(URI.create(keycloak().getMgmtServerUrl() + "/metrics")).GET().build(),
             HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {

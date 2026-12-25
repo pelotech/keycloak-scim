@@ -65,8 +65,9 @@ class ScimShutdownDrainIT extends IntegrationTestBase {
         var lines = new java.util.ArrayList<String>();
         for (int start = 1; start <= STARTS; start++) {
             wireMock.resetRequests();
+            // The test image already holds the plugin. start-dev, not --optimized,
+            // because the image is built for dev-file and this node uses Postgres.
             var node = new KeycloakContainer(KEYCLOAK_IMAGE)
-                .withProviderLibsFrom(List.of(PLUGIN_JAR))
                 .withNetwork(network)
                 // One worker and a slow server, so the creates wait in the queue.
                 .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS", "1")
