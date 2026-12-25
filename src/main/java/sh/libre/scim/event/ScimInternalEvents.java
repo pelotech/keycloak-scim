@@ -1,6 +1,5 @@
 package sh.libre.scim.event;
 
-import java.lang.reflect.Method;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -9,6 +8,7 @@ import org.keycloak.events.EventListenerProvider;
 import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.provider.ProviderEvent;
 
@@ -27,29 +27,19 @@ import sh.libre.scim.core.PendingChanges;
  * and {@code UserRemovedEvent} fires for deletes through the user manager.
  * The handler listens to both and sends each user once per session.
  *
- * <p>Newer Keycloak versions add events that the plugin finds at run time
- * (see {@link ReflectedEvent}): direct role grants and revokes (26.4), and
- * executed workflow steps (26.6). Both send the user only if its SCIM body
- * changed.
+ * <p>Direct role grants and revokes, and executed workflow steps, send the
+ * user only if its SCIM body changed. Keycloak 26.5 has no workflow step
+ * event (it came in 26.6), so the plugin finds that event at run time (see
+ * {@link ReflectedEvent}).
  */
 final class ScimInternalEvents {
 
     private static final Logger LOGGER = Logger.getLogger(ScimInternalEvents.class);
     private static final String DELETED_ATTRIBUTE = ScimInternalEvents.class.getName() + ".deleted.";
 
-    // Keycloak 26.0 membership events name the group but not the user. Newer
-    // versions add getUser(). Look it up once, so the plugin still loads on 26.0.
-    private static final Method JOIN_USER = userAccessor(GroupModel.GroupMemberJoinEvent.class);
-    private static final Method LEAVE_USER = userAccessor(GroupModel.GroupMemberLeaveEvent.class);
-
-    private static final String ROLE_GRANTED = "org.keycloak.models.RoleModel$RoleGrantedEvent";
-    private static final String ROLE_REVOKED = "org.keycloak.models.RoleModel$RoleRevokedEvent";
+    // Reflection: Keycloak 26.5 lacks this event. Remove it when the floor reaches 26.6.
     private static final String STEP_EXECUTED =
         "org.keycloak.models.workflow.WorkflowProviderEvent$WorkflowStepExecutedEvent";
-    private static final ReflectedEvent GRANTED =
-        ReflectedEvent.find(ROLE_GRANTED, "getKeycloakSession", "getRealm", "getUser");
-    private static final ReflectedEvent REVOKED =
-        ReflectedEvent.find(ROLE_REVOKED, "getKeycloakSession", "getRealm", "getUser");
     private static final ReflectedEvent STEP = ReflectedEvent.find(STEP_EXECUTED,
         "getKeycloakSession", "getRealm", "getResourceType", "getResourceId", "getStepProviderId");
 
@@ -62,16 +52,6 @@ final class ScimInternalEvents {
 
     private ScimInternalEvents() {}
 
-    /** Whether this Keycloak version tells which user joined or left a group. */
-    static boolean supported() {
-        return JOIN_USER != null && LEAVE_USER != null;
-    }
-
-    /** Whether this Keycloak version has the direct role grant and revoke events. */
-    static boolean roleEventsSupported() {
-        return GRANTED != null && REVOKED != null;
-    }
-
     /** Whether this Keycloak version has the executed workflow step event. */
     static boolean workflowEventsSupported() {
         return STEP != null;
@@ -82,15 +62,14 @@ final class ScimInternalEvents {
             onUserRemoved(removed.getKeycloakSession(), removed.getRealm(), removed.getUser());
         } else if (event instanceof UserModel.UserRemovedEvent removed) {
             onUserRemoved(removed.getKeycloakSession(), removed.getRealm(), removed.getUser());
-        } else if (event instanceof GroupModel.GroupMemberJoinEvent join && JOIN_USER != null) {
-            onMembership(join.getKeycloakSession(), join.getRealm(), join.getGroup(), userOf(JOIN_USER, join), true);
-        } else if (event instanceof GroupModel.GroupMemberLeaveEvent leave && LEAVE_USER != null) {
-            onMembership(leave.getKeycloakSession(), leave.getRealm(), leave.getGroup(),
-                userOf(LEAVE_USER, leave), false);
-        } else if (GRANTED != null && GRANTED.matches(event)) {
-            onRoleChange(GRANTED, event);
-        } else if (REVOKED != null && REVOKED.matches(event)) {
-            onRoleChange(REVOKED, event);
+        } else if (event instanceof GroupModel.GroupMemberJoinEvent join) {
+            onMembership(join.getKeycloakSession(), join.getRealm(), join.getGroup(), join.getUser(), true);
+        } else if (event instanceof GroupModel.GroupMemberLeaveEvent leave) {
+            onMembership(leave.getKeycloakSession(), leave.getRealm(), leave.getGroup(), leave.getUser(), false);
+        } else if (event instanceof RoleModel.RoleGrantedEvent granted) {
+            onRoleChange(granted.getKeycloakSession(), granted.getRealm(), granted.getUser());
+        } else if (event instanceof RoleModel.RoleRevokedEvent revoked) {
+            onRoleChange(revoked.getKeycloakSession(), revoked.getRealm(), revoked.getUser());
         } else if (STEP != null && STEP.matches(event)) {
             onWorkflowStep(
                 (KeycloakSession) STEP.get(event, "getKeycloakSession"),
@@ -99,11 +78,6 @@ final class ScimInternalEvents {
                 (String) STEP.get(event, "getResourceId"),
                 (String) STEP.get(event, "getStepProviderId"));
         }
-    }
-
-    private static void onRoleChange(ReflectedEvent type, ProviderEvent event) {
-        onRoleChange((KeycloakSession) type.get(event, "getKeycloakSession"),
-            (RealmModel) type.get(event, "getRealm"), (UserModel) type.get(event, "getUser"));
     }
 
     /**
@@ -129,8 +103,7 @@ final class ScimInternalEvents {
      * Sends a user after a workflow step. The step's transaction has already
      * committed, so the send goes to the worker pool at once.
      *
-     * @param resourceType the step's resource type, an enum of a class that
-     *     only newer Keycloak versions have
+     * @param resourceType the step's resource type, an enum
      */
     static void onWorkflowStep(KeycloakSession session, RealmModel realm, Object resourceType, String userId,
             String stepId) {
@@ -141,23 +114,6 @@ final class ScimInternalEvents {
             return;
         }
         PendingChanges.sendIfChanged(session, realm, userId);
-    }
-
-    private static Method userAccessor(Class<?> eventType) {
-        try {
-            return eventType.getMethod("getUser");
-        } catch (NoSuchMethodException e) {
-            return null;
-        }
-    }
-
-    private static UserModel userOf(Method accessor, ProviderEvent event) {
-        try {
-            return (UserModel) accessor.invoke(event);
-        } catch (ReflectiveOperationException e) {
-            LOGGER.debugf(e, "SCIM: cannot read the user of %s", event.getClass().getName());
-            return null;
-        }
     }
 
     @SuppressWarnings("unchecked")

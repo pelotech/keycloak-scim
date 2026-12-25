@@ -11,7 +11,7 @@ keycloak = "26.5.7"
 # The 26.5.7 version (the oldest supported Keycloak). The plugin then uses only the APIs that every supported Keycloak has.
 # The admin client (tests only) has its own version line, which works with every 26.x server.
 keycloak-admin-client = "26.0.8"
-micrometer = "1.13.5"
+micrometer = "1.14.7"
 mockito = "5.25.0"
 nimbus-jose-jwt = "9.48"
 openrewrite = "6.29.4"

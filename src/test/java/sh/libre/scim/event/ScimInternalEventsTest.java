@@ -101,7 +101,7 @@ class ScimInternalEventsTest {
         verify(listener, never()).deleteUser(any(), any());
     }
 
-    /** Stands in for Keycloak's workflow ResourceType, which 26.0 lacks. */
+    /** Stands in for Keycloak's workflow ResourceType. */
     enum FakeResourceType { USERS, CLIENTS }
 
     @Test

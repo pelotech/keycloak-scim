@@ -46,14 +46,6 @@ public class ScimEventListenerProviderFactory implements EventListenerProviderFa
         RoleRefreshScheduler.start(factory,
             Duration.ofSeconds(NodeSettings.require().roleRefreshDelaySeconds()));
         factory.register(ScimInternalEvents::onEvent);
-        if (!ScimInternalEvents.supported()) {
-            LOGGER.info("SCIM: this Keycloak version does not name the user in group membership events, "
-                + "so only admin API membership changes are sent");
-        }
-        if (!ScimInternalEvents.roleEventsSupported()) {
-            LOGGER.info("SCIM: this Keycloak version has no role grant events, "
-                + "so a direct role change without an admin event waits for the next sync");
-        }
         if (!ScimInternalEvents.workflowEventsSupported()) {
             LOGGER.info("SCIM: this Keycloak version has no workflow step events, "
                 + "so a workflow change waits for the next sync");
