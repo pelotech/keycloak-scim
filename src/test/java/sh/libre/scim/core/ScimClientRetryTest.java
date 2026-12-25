@@ -30,7 +30,7 @@ class ScimClientRetryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {200, 201, 400, 401, 403, 404, 409})
+    @ValueSource(ints = {200, 201, 400, 401, 403, 404, 409, 501})
     void nonRetryableStatuses(int status) {
         assertThat(ScimClient.isRetryableStatus(status)).isFalse();
     }

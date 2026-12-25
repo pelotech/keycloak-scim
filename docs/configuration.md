@@ -452,7 +452,7 @@ undo the Keycloak transaction.
 
 | Key | Type | Default | What it does |
 | --- | --- | --- | --- |
-| `admin-on-failure` | list | `keep-change` | What the plugin does with the Keycloak change when a send fails during an admin change. Options: `keep-change`, `undo-change`, `undo-if-temporary`. `keep-change` logs the failure and keeps the change. `undo-change` undoes the change on any classified failure. `undo-if-temporary` undoes it only on a temporary failure: a transport error, HTTP 429 or 5xx, or a known temporary database error during recovery. See the [rollback table](missing-user-mappings.md#interactive-rollback). |
+| `admin-on-failure` | list | `keep-change` | What the plugin does with the Keycloak change when a send fails during an admin change. Options: `keep-change`, `undo-change`, `undo-if-temporary`. `keep-change` logs the failure and keeps the change. `undo-change` undoes the change on any classified failure. `undo-if-temporary` undoes it only on a temporary failure: a transport error, HTTP 429 or a 5xx other than 501, or a known temporary database error during recovery. See the [rollback table](missing-user-mappings.md#interactive-rollback). |
 
 A missing mapping on a user update with `users-create-on-update` off is
 a classified failure. Duplicate rows and database lookup faults outside
@@ -1487,7 +1487,7 @@ Test aids and test settings. Leave them unset in production.
 ## What's NOT configurable (by design)
 
 - **Retry policy.** `ScimClient` retries `ProcessingException` and
-  `IORuntimeException` (network-level errors), plus 429 and 5xx
+  `IORuntimeException` (network-level errors), plus 429 and 5xx (but not 501)
   responses. Background calls make up to 10 attempts, with exponential
   backoff that starts at 500 ms and has no cap. This covers the LDAP
   mapper, the bulk lane, and the reconciler. No person waits for them.
