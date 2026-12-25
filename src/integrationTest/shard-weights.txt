@@ -18,6 +18,7 @@ ScimEffectiveRolesIT 78
 ScimExtensionAttributesIT 4
 ScimGroupCoalesceClusterIT 50
 ScimGroupCoalesceIT 16
+ScimGroupLockIT 40
 ScimGroupPropagationIT 20
 ScimGroupReconcileIT 6
 ScimLdapGroupMembershipIT 13
