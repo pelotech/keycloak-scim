@@ -79,16 +79,35 @@ What's added relative to upstream:
 
 | Component | Supported |
 | --- | --- |
-| Keycloak | 26.5 or later. Plugin 1.11.x supports 26.0.8 or later, and plugin 1.8.0 and earlier support 25.x. Workflow step events need 26.6. |
+| Keycloak | The latest minor version and the three before it: 26.5 to 26.8 today. See the support policy below. Workflow step events need 26.6. |
 | Java (build + runtime) | 21 |
 | Kubernetes (for ImageVolume mounting) | 1.33+ (image volumes beta, on by default) |
 | Architectures (OCI image) | linux/amd64, linux/arm64 |
 
+### Keycloak support policy: latest minus 3
+
 The plugin supports the latest Keycloak minor version and the three minor
-versions before it (today 26.5 to 26.8). A minor plugin release can raise
-the oldest supported version, with a release note. CI tests the oldest
-supported version and the latest version. See
-[Supported Keycloak versions](docs/configuration.md#supported-keycloak-versions).
+versions before it.
+
+- **Today:** Keycloak 26.8 is the latest, so the plugin supports 26.5, 26.6,
+  26.7, and 26.8.
+- **When Keycloak releases a new minor version,** the window moves up by
+  one. For example, when 26.9 comes out, the window becomes 26.6 to 26.9,
+  and 26.5 drops out.
+- **A minor plugin release raises the oldest supported version.** It is not
+  a major release. The release notes say which Keycloak version dropped out.
+- **CI tests two versions:** the oldest supported version and the latest
+  version.
+- **If your Keycloak is older than the window,** stay on the last plugin
+  release that supports it:
+
+  | Keycloak | Plugin |
+  | --- | --- |
+  | 26.0 to 26.4 | 1.11.x |
+  | 25.x | 1.8.0 and earlier |
+
+See [Supported Keycloak versions](docs/configuration.md#supported-keycloak-versions)
+for details.
 
 ## Quick start
 
