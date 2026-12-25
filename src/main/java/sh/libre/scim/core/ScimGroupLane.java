@@ -137,7 +137,7 @@ final class ScimGroupLane {
             var batch = new ArrayList<Item>();
             try {
                 batch.add(queue.take());
-                awaitMore(batch.get(0).waitSeconds() * 1000L);
+                awaitMore(queue, batch.get(0).waitSeconds() * 1000L);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
@@ -152,10 +152,14 @@ final class ScimGroupLane {
         }
     }
 
-    /** Waits for more changes. A drain ends the wait, so that the node can stop. */
-    private static void awaitMore(long millis) throws InterruptedException {
+    /**
+     * Waits for more changes. A drain ends the wait, so that the node can stop.
+     * A full queue ends it too: a longer wait cannot make the batch larger, and
+     * the callers that wait for space are admin requests.
+     */
+    private static void awaitMore(BlockingQueue<Item> queue, long millis) throws InterruptedException {
         long deadline = System.nanoTime() + millis * 1_000_000L;
-        while (!ScimDispatcher.draining() && System.nanoTime() < deadline) {
+        while (!ScimDispatcher.draining() && queue.remainingCapacity() > 0 && System.nanoTime() < deadline) {
             Thread.sleep(Math.max(1, Math.min(50, (deadline - System.nanoTime()) / 1_000_000L)));
         }
     }

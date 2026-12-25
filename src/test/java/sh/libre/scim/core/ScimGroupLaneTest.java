@@ -121,6 +121,23 @@ class ScimGroupLaneTest {
     }
 
     @Test
+    void aFullQueueEndsTheWaitAtOnce() {
+        var batches = Collections.synchronizedList(new ArrayList<List<Item>>());
+        var lane = ScimGroupLane.forTest(1, 3, batches::add);
+        long start = System.nanoTime();
+        // A 60 s wait: the first change is in the worker, three more fill the queue.
+        for (int i = 0; i < 4; i++) {
+            lane.submit(item("g1", "u" + i, true, 60));
+        }
+        awaitTrue(5, () -> lane.pending() == 0);
+        long millis = (System.nanoTime() - start) / 1_000_000;
+
+        assertThat(millis).as("the full queue ends the 60 s wait").isLessThan(5_000);
+        assertThat(batches).hasSize(1);
+        assertThat(batches.get(0)).extracting(Item::userId).containsExactly("u0", "u1", "u2", "u3");
+    }
+
+    @Test
     void aFailedGroupDoesNotStopTheOtherGroups() {
         var sent = Collections.synchronizedList(new ArrayList<String>());
         var lane = ScimGroupLane.forTest(1, 10, batch -> {

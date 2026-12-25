@@ -478,7 +478,9 @@ users to one group, the plugin sends 4,500 group requests. With
   `dispatch-queue-capacity` changes. A full queue blocks the caller after
   its commit. It drops nothing.
 - A worker takes the first change to a group, waits up to
-  `groups-coalesce-seconds`, and then takes all queued changes.
+  `groups-coalesce-seconds`, and then takes all queued changes. A full
+  queue ends the wait at once, so a burst of changes is not held back by
+  the wait. One worker can then send a batch as soon as its queue fills.
 - The worker sends the state that the database has at send time. A
   member gets an add, and a user who is not a member gets a remove. A
   user who joined and left in the wait gets nothing.
