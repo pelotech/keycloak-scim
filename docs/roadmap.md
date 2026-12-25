@@ -177,8 +177,9 @@ deferred until a concrete identity provider needs it.
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
-  README). Every other change still sends one HTTP request. Bulk could
-  also cover the replaces of a full sync.
+  README). The user replaces of a SCIM sync can use `/Bulk` too (opt-in,
+  `users-bulk-replace`). Every other change still sends one HTTP
+  request.
 
 ## Performance / observability
 

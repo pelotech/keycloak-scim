@@ -14,6 +14,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -84,6 +86,9 @@ public class ScimClient {
     // Static so the static helpers below can log too.
     protected static final Logger LOGGER = Logger.getLogger(ScimClient.class);
     final protected RetryRegistry registry;
+    /** The user replaces that wait for one /Bulk request; null when users-bulk-replace is off. */
+    private List<PendingReplace> userReplaces;
+    private int userReplaceBatchSize;
     final protected KeycloakSession session;
     final protected ComponentModel model;
     final protected String scimApplicationBaseUrl;
@@ -1541,8 +1546,6 @@ public class ScimClient {
                 LOGGER.debugf("Skipping refresh for deactivated mapping %s", adapter.getId());
                 return RefreshOutcome.CONTINUE;
             }
-            boolean pushed;
-            String branch;
             String hash = bodyHashOf(adapter);
             if (mapping == null) {
                 if (!mode.creates()) {
@@ -1551,64 +1554,224 @@ public class ScimClient {
                     return RefreshOutcome.CONTINUE;
                 }
                 LOGGER.info("Creating it");
-                branch = "create";
-                pushed = createApplied(adapter);
-                if (pushed && hash != null) {
-                    storeHashOfNewMapping(adapter, hash);
-                }
-            } else {
-                if (mode.skipsUnchanged() && hash != null && hash.equals(mapping.getBodyHash())) {
-                    LOGGER.debugf("Skipping unchanged resource %s", adapter.getId());
-                    return RefreshOutcome.CONTINUE;
-                }
-                LOGGER.info("Replacing it");
-                branch = "replace";
-                // A 404 re-create gives the adapter a new remote id and
-                // replaces this row with a new one. Read the old id first.
-                String externalIdBefore = mapping.getExternalId();
-                // The hash write only succeeds if the hash is still this value.
-                String hashBefore = mapping.getBodyHash();
-                // Hand over the row read above. A second read of it would take
-                // page capacity and return the same row.
-                pushed = replaceApplied(adapter, mapping);
-                if (pushed && hash != null && Objects.equals(externalIdBefore, adapter.getExternalId())) {
-                    // After a re-create, the page transaction is removing the
-                    // old row, so this write skips it. The new row starts with
-                    // no hash, and the next role refresh sends the user once more.
-                    writeBodyHash(mapping, externalIdBefore, hashBefore, hash);
-                }
+                return pushCounted(adapter.getId(), "create", () -> {
+                    boolean pushed = createApplied(adapter);
+                    if (pushed && hash != null) {
+                        storeHashOfNewMapping(adapter, hash);
+                    }
+                    return pushed;
+                }, syncRes, policy);
             }
-            if (!pushed) {
-                // The push did not happen and raised nothing. Count it as a
-                // failure, or the run reports work the endpoint never saw.
-                // Name the branch, because its own error line carries no
-                // resource id.
-                LOGGER.warnf("SCIM sync: the %s of resource %s pushed nothing and reported no error",
-                    branch, adapter.getId());
-                syncRes.increaseFailed();
-                // There is no exception to classify, so ask the policy about a
-                // failure of this kind.
-                if (policy.shouldStopRunOnSilentFailure()) {
-                    LOGGER.errorf("SCIM sync aborted after resource %s pushed nothing", adapter.getId());
-                    return RefreshOutcome.STOP;
-                }
+            if (mode.skipsUnchanged() && hash != null && hash.equals(mapping.getBodyHash())) {
+                LOGGER.debugf("Skipping unchanged resource %s", adapter.getId());
                 return RefreshOutcome.CONTINUE;
             }
-            syncRes.increaseUpdated();
-            return RefreshOutcome.CONTINUE;
-        } catch (ScimPropagationException e) {
-            LOGGER.warnf(e, "SCIM sync: resource %s failed (%s)",
-                adapter.getId(), e.getClass().getSimpleName());
-            syncRes.increaseFailed();
-            // Test the policy first. Under sync-on-failure=stop a throttled push
-            // must also stop the run.
-            if (policy.shouldStopRun(e)) {
-                LOGGER.errorf("SCIM sync aborted after %s on resource %s",
-                    e.getClass().getSimpleName(), adapter.getId());
-                return RefreshOutcome.STOP;
+            if (userReplaces != null && adapter instanceof UserAdapter user) {
+                userReplaces.add(new PendingReplace(user, mapping, hash));
+                return userReplaces.size() < userReplaceBatchSize
+                    ? RefreshOutcome.DEFERRED : flushUserReplaces(syncRes, policy);
             }
-            return e.isThrottled() ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
+            LOGGER.info("Replacing it");
+            return pushCounted(adapter.getId(), "replace", () -> replaceAndStoreHash(adapter, mapping, hash),
+                syncRes, policy);
+        } catch (ScimPropagationException e) {
+            return countFailure(adapter.getId(), e, syncRes, policy);
         }
+    }
+
+    /**
+     * Replaces a resource with the mapping row the caller read, and stores
+     * the body hash after a send that reached the endpoint.
+     *
+     * @return true when the replace reached the endpoint
+     */
+    private boolean replaceAndStoreHash(Adapter<?, ?> adapter, ScimResource mapping, String hash) {
+        // A 404 re-create gives the adapter a new remote id and
+        // replaces this row with a new one. Read the old id first.
+        String externalIdBefore = mapping.getExternalId();
+        // The hash write only succeeds if the hash is still this value.
+        String hashBefore = mapping.getBodyHash();
+        // Hand over the row read above. A second read of it would take
+        // page capacity and return the same row.
+        boolean pushed = replaceApplied(adapter, mapping);
+        if (pushed && hash != null && Objects.equals(externalIdBefore, adapter.getExternalId())) {
+            // After a re-create, the page transaction is removing the
+            // old row, so this write skips it. The new row starts with
+            // no hash, and the next role refresh sends the user once more.
+            writeBodyHash(mapping, externalIdBefore, hashBefore, hash);
+        }
+        return pushed;
+    }
+
+    /**
+     * Runs one push and counts its result. Only a push that reached the
+     * endpoint counts as updated.
+     *
+     * @param branch the name of the push for the log: create or replace
+     */
+    private static RefreshOutcome pushCounted(String id, String branch, BooleanSupplier push,
+            SynchronizationResult syncRes, SyncErrorPolicy policy) {
+        try {
+            if (push.getAsBoolean()) {
+                syncRes.increaseUpdated();
+                return RefreshOutcome.CONTINUE;
+            }
+        } catch (ScimPropagationException e) {
+            return countFailure(id, e, syncRes, policy);
+        }
+        // The push did not happen and raised nothing. Count it as a
+        // failure, or the run reports work the endpoint never saw.
+        // Name the branch, because its own error line carries no
+        // resource id.
+        LOGGER.warnf("SCIM sync: the %s of resource %s pushed nothing and reported no error", branch, id);
+        syncRes.increaseFailed();
+        // There is no exception to classify, so ask the policy about a
+        // failure of this kind.
+        if (policy.shouldStopRunOnSilentFailure()) {
+            LOGGER.errorf("SCIM sync aborted after resource %s pushed nothing", id);
+            return RefreshOutcome.STOP;
+        }
+        return RefreshOutcome.CONTINUE;
+    }
+
+    /** Counts one failed push and asks the policy what the run does next. */
+    private static RefreshOutcome countFailure(String id, ScimPropagationException e,
+            SynchronizationResult syncRes, SyncErrorPolicy policy) {
+        LOGGER.warnf(e, "SCIM sync: resource %s failed (%s)", id, e.getClass().getSimpleName());
+        syncRes.increaseFailed();
+        // Test the policy first. Under sync-on-failure=stop a throttled push
+        // must also stop the run.
+        if (policy.shouldStopRun(e)) {
+            LOGGER.errorf("SCIM sync aborted after %s on resource %s", e.getClass().getSimpleName(), id);
+            return RefreshOutcome.STOP;
+        }
+        return e.isThrottled() ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
+    }
+
+    /** One user replace that waits in the batch: the applied adapter, its mapping row and its body hash. */
+    record PendingReplace(UserAdapter adapter, ScimResource mapping, String hash) {}
+
+    /**
+     * Turns on {@code users-bulk-replace} for this client: {@link #refreshOne}
+     * keeps the user replaces and sends them in /Bulk requests of at most
+     * {@code batchSize} operations. The caller must call
+     * {@link #flushUserReplaces} before its transaction ends.
+     */
+    void batchUserReplaces(int batchSize) {
+        userReplaceBatchSize = batchSize;
+        userReplaces = new ArrayList<>(batchSize);
+    }
+
+    /**
+     * Sends the user replaces that wait in the batch in one /Bulk request,
+     * and counts the result of each one. A failed operation does not drop the
+     * others. Only an operation that succeeded stores its body hash.
+     *
+     * @return STOP if any user says stop, THROTTLED if all were throttled,
+     *     else CONTINUE. DEFERRED when the batch is empty, so an empty
+     *     batch does not break a throttle streak.
+     */
+    RefreshOutcome flushUserReplaces(SynchronizationResult syncRes, SyncErrorPolicy policy) {
+        if (userReplaces == null || userReplaces.isEmpty()) {
+            return RefreshOutcome.DEFERRED;
+        }
+        var batch = List.copyOf(userReplaces);
+        userReplaces.clear();
+        boolean usePatch = usesPatch(model, "User");
+        var operations = new ArrayList<BulkRequestOperation>(batch.size());
+        for (var p : batch) {
+            p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path
+            operations.add(BulkRequestOperation.builder()
+                .method(usePatch ? HttpMethod.PATCH : HttpMethod.PUT)
+                .bulkId(p.adapter().getId())
+                .path("/Users/" + p.adapter().getExternalId())
+                .data((usePatch ? p.adapter().toPatch() : p.adapter().toSCIM(false)).toString())
+                .build());
+        }
+        var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
+        var retry = registry.retry("bulkReplace");
+        WireResult<BulkResponse> response;
+        try (var span = TRACING.startSpan("scim.bulkReplace", "User", scimApplicationBaseUrl)) {
+            try {
+                response = timed("User", "bulk_replace", () -> retry.executeSupplier(
+                    () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
+                span.setHttpStatus(response.status());
+            } catch (RuntimeException e) {
+                span.recordError(e);
+                var failure = classifyCrudFailure("bulk replace", e);
+                return combine(batch, false, p -> countFailure(p.adapter().getId(), failure, syncRes, policy));
+            }
+        }
+        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
+            int status = rejected.status();
+            if (status == 429 || (status >= 500 && status != 501)) {
+                var failure = new InvalidResponseFromScimEndpointException(status, "bulk replace: " + rejected.body());
+                return combine(batch, false, p -> countFailure(p.adapter().getId(), failure, syncRes, policy));
+            }
+            // The server has no /Bulk, or the request is too large for it.
+            LOGGER.warnf("SCIM /Bulk replace failed with HTTP %d; sending its %d users one at a time",
+                status, batch.size());
+            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
+        }
+        var bulk = response.resource();
+        if (bulk == null) {
+            LOGGER.warnf("SCIM /Bulk replace returned HTTP %d with no body; sending its %d users one at a time",
+                response.status(), batch.size());
+            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
+        }
+        return combine(batch, false, p -> {
+            String id = p.adapter().getId();
+            var op = bulk.getByBulkId(id).or(() -> bulk.getBulkResponseOperations().stream()
+                .filter(o -> o.getLocation().filter(l -> l.endsWith("/" + p.mapping().getExternalId())).isPresent())
+                .findFirst());
+            Integer status = op.map(o -> o.getStatus()).orElse(null);
+            if (status != null && recreatesAfterFailedReplace(status)) {
+                // The single path sends the PUT, gets the 404 and re-creates the user.
+                return replaceOne(p, syncRes, policy);
+            }
+            return pushCounted(id, "replace", () -> {
+                if (status == null) {
+                    throw new InvalidResponseFromScimEndpointException(response.status(),
+                        "bulk replace " + id + ": no operation in the response");
+                }
+                if (status < 200 || status >= 300) {
+                    throw new InvalidResponseFromScimEndpointException(status,
+                        "bulk replace " + id + ": " + op.get().getResponse().map(Object::toString).orElse(""));
+                }
+                if (p.hash() != null) {
+                    writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.mapping().getBodyHash(), p.hash());
+                }
+                return true;
+            }, syncRes, policy);
+        });
+    }
+
+    private RefreshOutcome replaceOne(PendingReplace p, SynchronizationResult syncRes, SyncErrorPolicy policy) {
+        return pushCounted(p.adapter().getId(), "replace",
+            () -> replaceAndStoreHash(p.adapter(), p.mapping(), p.hash()), syncRes, policy);
+    }
+
+    /**
+     * Handles each user of the batch: STOP if any says stop, THROTTLED if all
+     * were throttled, else CONTINUE.
+     *
+     * @param sends true when {@code handle} sends a request. Then a stop ends
+     *     the loop, and the users after it are not sent and not counted. The
+     *     result of a /Bulk request that was sent is always handled in full.
+     */
+    private static RefreshOutcome combine(List<PendingReplace> batch, boolean sends,
+            Function<PendingReplace, RefreshOutcome> handle) {
+        boolean stop = false;
+        boolean allThrottled = true;
+        for (var p : batch) {
+            if (stop && sends) {
+                break;
+            }
+            var outcome = handle.apply(p);
+            stop |= outcome == RefreshOutcome.STOP;
+            allThrottled &= outcome == RefreshOutcome.THROTTLED;
+        }
+        return stop ? RefreshOutcome.STOP : allThrottled ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
     }
 
     /**

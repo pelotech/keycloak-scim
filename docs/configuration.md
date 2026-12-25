@@ -204,7 +204,8 @@ there is a concrete need:
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
-| `users-bulk-batch-size` | whole number | `20` | The most user creates in one `/Bulk` request. Set it at or below the server's `maxOperations`. It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates and replaces). Set it at or below the server's `maxOperations`. It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -298,7 +299,8 @@ each user.
   larger than the `bulk-drain-size` of the node that handles the save.
   Set `bulk-drain-size` the same on all nodes. See
   [Node settings](#node-settings).
-- Only the LDAP create path uses `/Bulk`. Replace, delete, and
+- Only the LDAP create path uses `/Bulk` for creates. For the replaces
+  of a SCIM sync, see [Bulk replaces](#bulk-replaces). Delete and
   membership operations still go one at a time.
 - The save rejects `users-bulk-create` on with `admin-on-failure` other
   than `keep-change`. Bulk creates are sent after the commit, so they
@@ -308,6 +310,33 @@ Bulk mode helps most against a slow SCIM server or one with high
 latency. Against a fast local server it can be a little slower than one
 request at a time (see `docs/performance.md`). This is why the default
 is off.
+
+#### Bulk replaces
+
+With `users-bulk-replace` on, a SCIM sync of the users (full, changed
+users, or role refresh) puts its user **replaces** into SCIM `/Bulk`
+requests of at most `users-bulk-batch-size` operations, instead of one
+`PUT /Users/{id}` for each user. With `users-update-method=patch`, the
+operations are `PATCH`.
+
+- The sync thread sends the requests inside the sync page. So the sync
+  result, `sync-on-failure`, the sync lease and the page time limit
+  work as without the setting. A batch does not cross a page.
+- A failed operation does not stop the others. Only the users that the
+  server accepted store their body hash. The next changed sync sends
+  the failed users again.
+- A `404` for one operation sends that user again on its own. As
+  without the setting, the plugin creates the user again.
+- When the server rejects the whole request with a `4xx` other than
+  `429`, or a `501`, the plugin sends the users of that batch one at a
+  time. So a server without `/Bulk` still gets every change, at the
+  cost of one rejected request per batch. A `5xx` or a `429` fails each
+  user of the batch.
+- Creates do not change. They still go one at a time, or through the
+  bulk lane with `users-bulk-create`.
+- Group sends do not use `/Bulk`.
+- The sync uses a 10-second read timeout. Set `users-bulk-batch-size`
+  so that the server can answer one batch in that time.
 
 ### Groups
 
@@ -1287,7 +1316,7 @@ Tag values:
 
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
   `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
-  PATCH, see `groups-coalesce-seconds`), `bulk_create`.
+  PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`.
 - `resource`: `User` or `Group`.
 - `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
   (5xx), `transport_error` (no response, for example a timeout).
@@ -1417,7 +1446,8 @@ Test aids and test settings. Leave them unset in production.
   read.
 - **`/Bulk` scope.** SCIM `/Bulk` batching is available only for the
   federation-sync user **create** path (opt-in through the
-  `users-bulk-create` component setting, see above). Replace, delete, and
+  `users-bulk-create` component setting, see above) and for the user
+  replaces of a SCIM sync (`users-bulk-replace`). Delete and
   group-membership operations still send one HTTP request each.
   Extending `/Bulk` to them is a deferred follow-up, pending the
   performance data in `docs/performance.md`.

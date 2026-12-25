@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import jakarta.persistence.EntityManager;
 
@@ -186,6 +187,9 @@ final class RefreshPageStep implements PageStep<String> {
             // a separate piece of work. A sync is one long job, so its
             // configuration must stay the same from the first page to the last.
             var client = ScimClient.forSyncPage(model, session);
+            if (!groups && ScimSettings.of(model).usersBulkReplace()) {
+                client.batchUserReplaces(ScimSettings.of(model).usersBulkBatchSize());
+            }
             var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
             var page = new Page(after, size, groups
                 ? queryGroupRows(em, realmId, after, size)
@@ -200,6 +204,10 @@ final class RefreshPageStep implements PageStep<String> {
                 leaseLost,
                 () -> overBudget(start, clock.instant(), pageBudget),
                 progressReporter);
+            rowProgress = sendRestOfBatch(rowProgress,
+                () -> refreshLoaded("(replace batch)", client, counters,
+                    c -> c.flushUserReplaces(counters, policy)),
+                throttleStreak, size, transaction::getRollbackOnly);
             return new PageOutcome<>(rowProgress.cursor(), rowProgress.progressed(),
                 rowProgress.exhausted(), counters, rowProgress.stopReason());
         });
@@ -361,6 +369,36 @@ final class RefreshPageStep implements PageStep<String> {
     }
 
     /**
+     * Sends the users that still wait in the replace batch at the end of a
+     * page, and turns the result into a stop reason. A stop that ends the run
+     * (lost lease, failed transaction, policy, throttle streak) sends nothing:
+     * the run is already incomplete. The budget only ends the page, so the
+     * rest still goes out before the page commits.
+     *
+     * @param flush sends the rest of the batch; returns DEFERRED when it is empty
+     */
+    static PageProgress sendRestOfBatch(PageProgress progress, Supplier<RefreshOutcome> flush,
+            ThrottleStreak streak, int pageSize, BooleanSupplier transactionFailed) {
+        if (progress.stopReason() != StopReason.NONE && progress.stopReason() != StopReason.PAGE_BUDGET) {
+            return progress;
+        }
+        RefreshOutcome outcome = flush.get();
+        StopReason reason;
+        if (outcome == RefreshOutcome.STOP) {
+            reason = StopReason.POLICY;
+        } else if (streak.record(outcome, pageSize)) {
+            reason = StopReason.THROTTLE_STREAK;
+        } else if (transactionFailed.getAsBoolean()) {
+            reason = StopReason.TRANSACTION_FAILED;
+        } else {
+            return progress;
+        }
+        LOGGER.errorf("SCIM sync stopped after the last replace batch of the page (%s), at cursor %s",
+            reason, progress.cursor());
+        return new PageProgress(progress.cursor(), progress.progressed(), false, reason);
+    }
+
+    /**
      * Whether the page has spent its budget. The clock is wall-clock, so a step
      * of the system clock can cut a page short or extend it. A monotonic source
      * would be stricter. The loop still ends after one page of rows, so a clock
@@ -388,7 +426,10 @@ final class RefreshPageStep implements PageStep<String> {
          */
         boolean record(RefreshOutcome outcome, int pageSize) {
             // Any push, any skip and any other failure break the streak.
-            count = outcome == RefreshOutcome.THROTTLED ? count + 1 : 0;
+            // A deferred user sent nothing yet, so it leaves the count alone.
+            if (outcome != RefreshOutcome.DEFERRED) {
+                count = outcome == RefreshOutcome.THROTTLED ? count + 1 : 0;
+            }
             return count >= pageSize;
         }
 
