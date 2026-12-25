@@ -14,8 +14,9 @@ import org.keycloak.representations.idm.RealmRepresentation;
 /**
  * The shutdown drain of the SCIM queues. Each start runs its own Keycloak on
  * a Postgres database, queues creates against a slow SCIM server, and stops
- * the container with SIGTERM. It prints how many creates the drain sent.
- * Keycloak closes the provider factories in no fixed order, so the test
+ * the container with SIGTERM. The drain must send every queued create.
+ * Keycloak orders the close of the provider factories by dependsOn(), but
+ * the order of unrelated factories changes on each start, so the test
  * repeats over several starts.
  */
 class ScimShutdownDrainIT extends IntegrationTestBase {
@@ -70,8 +71,8 @@ class ScimShutdownDrainIT extends IntegrationTestBase {
             var node = new KeycloakContainer(KEYCLOAK_IMAGE)
                 .withNetwork(network)
                 // One worker and a slow server, so the creates wait in the queue.
+                // The drain uses its default limit of 10 seconds.
                 .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_DISPATCH_THREADS", "1")
-                .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_SHUTDOWN_DRAIN_SECONDS", "30")
                 .withEnv("KC_DB", "postgres")
                 .withEnv("KC_DB_URL", "jdbc:postgresql://drain-db:5432/keycloak")
                 .withEnv("KC_DB_USERNAME", "keycloak")
@@ -104,8 +105,9 @@ class ScimShutdownDrainIT extends IntegrationTestBase {
                 lines.add("start " + start + ": " + beforeStop + " sent before the stop, "
                     + (sent - beforeStop) + " during the stop, stop took "
                     + stopSeconds + " s; " + drainLine);
-                assertTrue(drainLine.contains("SCIM shutdown drain"), "the drain reports its result");
-                assertTrue(stopSeconds < 40, "the drain ends within its limit: " + stopSeconds + " s");
+                assertTrue(drainLine.contains("queued tasks sent") && !drainLine.contains("dropped"),
+                    "the drain sends all queued tasks: " + drainLine);
+                assertTrue(stopSeconds < 20, "the drain ends within its limit: " + stopSeconds + " s");
                 } finally {
                     removeLdapUsers(seeded);
                 }
@@ -113,9 +115,6 @@ class ScimShutdownDrainIT extends IntegrationTestBase {
                 node.stop();
             }
         }
-        // Measured on 26.0.8 and 26.8.3: Keycloak stops its caches before it
-        // closes the plugin factories, so the queued tasks fail. See the
-        // release 2.0 design, part 5. This is why the drain is off by default.
         lines.forEach(l -> System.out.println("DRAIN " + KEYCLOAK_IMAGE + " " + l));
     }
 }

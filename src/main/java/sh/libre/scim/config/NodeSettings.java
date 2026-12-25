@@ -26,8 +26,8 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     public static final String ROLE_REFRESH_DELAY_SECONDS = "role-refresh-delay-seconds";
     public static final String BULK_DRAIN_SIZE = "bulk-drain-size";
     public static final String SHUTDOWN_DRAIN_SECONDS = "shutdown-drain-seconds";
-    // Off: on 26.0.8 Keycloak stops its caches before it closes the plugin, so a drain sends almost nothing.
-    static final int DEFAULT_SHUTDOWN_DRAIN_SECONDS = 0;
+    // Keycloak closes the reconcile factory, and with it the drain, before the providers a SCIM task needs.
+    static final int DEFAULT_SHUTDOWN_DRAIN_SECONDS = 10;
     /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */
     public static final String OLD_BULK_BATCH_SIZE = "scim.dispatch.bulkBatchSize";
     // The same as the default users-bulk-batch-size: a burst then spreads over all lane threads.
@@ -70,8 +70,7 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
             .helpText("Operations the bulk lane takes from its queue at once. Not more than "
                 + DISPATCH_QUEUE_CAPACITY + ".").add()
             .property().name(SHUTDOWN_DRAIN_SECONDS).type("int").defaultValue(DEFAULT_SHUTDOWN_DRAIN_SECONDS)
-            .helpText("Seconds a stopping node waits for its SCIM queues to empty. Default 0: off. "
-                + "Keycloak can stop its caches first, and then the queued tasks fail.").add()
+            .helpText("Seconds a stopping node waits for its SCIM queues to empty. 0 turns the drain off.").add()
             .build();
     }
 

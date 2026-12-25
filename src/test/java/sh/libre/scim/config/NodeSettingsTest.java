@@ -107,8 +107,8 @@ class NodeSettingsTest {
     }
 
     @Test
-    void theShutdownDrainIsOffByDefault() {
-        assertThat(read(Map.of(), Map.of()).shutdownDrainSeconds()).isZero();
+    void theShutdownDrainWaitsTenSecondsByDefault() {
+        assertThat(read(Map.of(), Map.of()).shutdownDrainSeconds()).isEqualTo(10);
         assertThat(read(Map.of("shutdown-drain-seconds", "0"), Map.of()).shutdownDrainSeconds()).isZero();
         assertThat(read(Map.of("shutdown-drain-seconds", "25"), Map.of()).shutdownDrainSeconds()).isEqualTo(25);
         assertThatThrownBy(() -> read(Map.of("shutdown-drain-seconds", "-1"), Map.of()))
