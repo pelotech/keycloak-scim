@@ -19,13 +19,15 @@ import java.util.Map;
 import java.util.stream.Stream;
 
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.TypedQuery;
+import jakarta.persistence.Query;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.KeycloakTransactionManager;
 import org.keycloak.models.RealmModel;
@@ -36,7 +38,6 @@ import org.keycloak.models.cache.UserCache;
 import sh.libre.scim.core.PendingChanges.Membership;
 import sh.libre.scim.core.PendingChanges.Send;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
-import sh.libre.scim.jpa.ScimResource;
 
 class PendingChangesTest {
 
@@ -199,54 +200,85 @@ class PendingChangesTest {
         return model;
     }
 
-    @Test
-    void aGroupMembershipChangeClearsTheGroupHashOncePerSession() {
-        var r = realmWithCoalescing();
-        var rows = List.of(new ScimResource(), new ScimResource());
-        rows.forEach(row -> row.setBodyHash("a".repeat(64)));
-        var query = allComponentsQuery(rows);
-
-        PendingChanges.groupMembersChanged(session, r, "g1");
-        PendingChanges.groupMembersChanged(session, r, "g1");
-
-        verify(query, times(1)).getResultList();
-        verify(query).setParameter("type", "Group");
-        verify(query).setParameter("id", "g1");
-        assertThat(rows).allSatisfy(row -> assertThat(row.getBodyHash()).startsWith("cleared-"));
+    /** The hook that clears the group hashes after the commit, or null. */
+    private PendingChanges.GroupHashClear enlistedClear() {
+        var captor = ArgumentCaptor.forClass(KeycloakTransaction.class);
+        verify(session.getTransactionManager()).enlistAfterCompletion(captor.capture());
+        return (PendingChanges.GroupHashClear) captor.getValue();
     }
 
     @Test
-    void eachChangedGroupIsClearedOnce() {
+    void aGroupMembershipChangeWritesNothingInTheTransaction() {
         var r = realmWithCoalescing();
-        var query = allComponentsQuery(List.of());
 
-        PendingChanges.groupMembersChanged(session, r, "g1");
         PendingChanges.groupMembersChanged(session, r, "g2");
         PendingChanges.groupMembersChanged(session, r, "g1");
+        PendingChanges.groupMembersChanged(session, r, "g2");
 
-        verify(query, times(2)).getResultList();
+        verify(session, never()).getProvider(JpaConnectionProvider.class);
+        // One hook per session, with each group once, in sorted order.
+        assertThat(enlistedClear().groupIds).containsExactly("g1", "g2");
     }
 
     @Test
-    void aRealmThatSendsNoGroupsClearsNothing() {
-        var query = allComponentsQuery(List.of());
-
+    void aRealmThatSendsNoGroupsRegistersNothing() {
         PendingChanges.groupMembersChanged(session, realm, "g1");
 
-        verify(query, never()).getResultList();
+        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
     }
 
-    @SuppressWarnings("unchecked")
-    private TypedQuery<ScimResource> allComponentsQuery(List<ScimResource> rows) {
-        var jpa = mock(JpaConnectionProvider.class);
+    @Test
+    void theClearUpdatesEachGroupInOrderWithAFreshValue() {
         var em = mock(EntityManager.class);
-        TypedQuery<ScimResource> query = mock(TypedQuery.class);
+        var query = mock(Query.class);
+        var jpa = mock(JpaConnectionProvider.class);
         when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpa);
         when(jpa.getEntityManager()).thenReturn(em);
-        when(em.createNamedQuery("findInAllComponentsById", ScimResource.class)).thenReturn(query);
+        when(em.createNamedQuery("clearBodyHashInAllComponents")).thenReturn(query);
         when(query.setParameter(anyString(), any())).thenReturn(query);
-        when(query.getResultList()).thenReturn(rows);
-        return query;
+        var hashes = new java.util.ArrayList<String>();
+        when(query.setParameter(eq("hash"), any())).thenAnswer(i -> {
+            hashes.add(i.getArgument(1));
+            return query;
+        });
+
+        PendingChanges.clearGroupHashes(session, "realm-1", new java.util.TreeSet<>(List.of("g2", "g1")));
+
+        var order = inOrder(query);
+        order.verify(query).setParameter("id", "g1");
+        order.verify(query).executeUpdate();
+        order.verify(query).setParameter("id", "g2");
+        order.verify(query).executeUpdate();
+        verify(query, times(2)).setParameter("type", "Group");
+        verify(query, times(2)).setParameter("realmId", "realm-1");
+        assertThat(hashes).hasSize(2).allSatisfy(h -> assertThat(h).startsWith("cleared-")).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void aRollbackClearsNothing() {
+        var factory = mock(KeycloakSessionFactory.class);
+        when(session.getKeycloakSessionFactory()).thenReturn(factory);
+        PendingChanges.groupMembersChanged(session, realmWithCoalescing(), "g1");
+        var clear = enlistedClear();
+
+        clear.rollback();
+
+        verify(factory, never()).create();
+        assertThat(clear.isActive()).isFalse();
+    }
+
+    @Test
+    void aFailedClearOnlyLogs() {
+        var factory = mock(KeycloakSessionFactory.class);
+        when(factory.create()).thenThrow(new IllegalStateException("database down"));
+        when(session.getKeycloakSessionFactory()).thenReturn(factory);
+        PendingChanges.groupMembersChanged(session, realmWithCoalescing(), "g1");
+        var clear = enlistedClear();
+
+        clear.commit();
+
+        verify(factory).create();
+        assertThat(clear.isActive()).isFalse();
     }
 
     @Test

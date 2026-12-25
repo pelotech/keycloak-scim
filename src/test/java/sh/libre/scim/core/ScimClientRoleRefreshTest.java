@@ -260,20 +260,6 @@ class ScimClientRoleRefreshTest {
     }
 
     @Test
-    void clearGroupBodyHashClearsTheGroupRow() {
-        var client = new ScimClient(model, session);
-        var row = new ScimResource();
-        row.setBodyHash("a".repeat(64));
-        when(findById.getResultList()).thenReturn(List.of(row));
-
-        client.clearGroupBodyHash("g1");
-
-        assertThat(row.getBodyHash()).isNotNull().doesNotMatch("[0-9a-f]{64}");
-        verify(findById).setParameter("type", "Group");
-        verify(findById).setParameter("id", "g1");
-    }
-
-    @Test
     void aLoginSkipsAnUnchangedUser() {
         var client = client();
         mapping(currentHash());

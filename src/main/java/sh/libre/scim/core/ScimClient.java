@@ -809,16 +809,6 @@ public class ScimClient {
     }
 
     /**
-     * Clears the body hash of a group whose membership send this client made
-     * outside an event, so the next changed sync sends the group's members.
-     */
-    public void clearGroupBodyHash(String groupId) {
-        var adapter = getAdapter(GroupAdapter::new);
-        adapter.setId(groupId);
-        clearBodyHash(adapter);
-    }
-
-    /**
      * Replaces the resource that {@code adapter} already holds.
      *
      * <p>The caller must have applied the local model to the adapter. Applying

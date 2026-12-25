@@ -22,6 +22,7 @@ import org.hibernate.annotations.DynamicUpdate;
                 @NamedQuery(name = "findByExternalId", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id"),
                 @NamedQuery(name = "findByComponentAndType", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type"),
                 @NamedQuery(name = "deleteDeactivatedByExternalId", query = "delete from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id and deactivatedAt is not null"),
+                @NamedQuery(name = "clearBodyHashInAllComponents", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and type = :type and id = :id"),
                 @NamedQuery(name = "updateBodyHashIfNull", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash is null"),
                 @NamedQuery(name = "updateBodyHashIfEquals", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash = :expected")})
 public class ScimResource {
