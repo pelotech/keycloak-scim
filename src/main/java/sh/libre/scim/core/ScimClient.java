@@ -6,8 +6,13 @@ import jakarta.persistence.NoResultException;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -1214,6 +1219,178 @@ public class ScimClient {
                 // lag), so report not-applied so the caller retries on a later import.
                 return !isAdd;
             }
+        }
+    }
+
+    /** Whether this component collects membership changes in the group lane. */
+    public boolean coalescesGroups() {
+        return ScimSettings.of(model).groupsCoalesceSeconds() > 0;
+    }
+
+    /**
+     * The membership changes that one batch sends: the state at send time.
+     * A member gets an add, and a non-member gets a remove. Keycloak fires a
+     * join only for a user who is not a direct member. So when the first
+     * change of a user is a join, the user was not a member before the batch.
+     * If the user is still not a member, the server needs nothing.
+     *
+     * <p>A leave can fire for a user who was not a direct member, so a first
+     * leave says nothing about the state before. That user always gets the
+     * state.
+     *
+     * @param membersNow the users of the batch that are members now
+     * @return the users to add (key true) and to remove (key false), in the order of their first change
+     */
+    static Map<Boolean, List<String>> membershipDelta(List<ScimGroupLane.Item> items, Set<String> membersNow) {
+        var firstIsAdd = new LinkedHashMap<String, Boolean>();
+        items.forEach(item -> firstIsAdd.putIfAbsent(item.userId(), item.isAdd()));
+        var delta = Map.<Boolean, List<String>>of(true, new ArrayList<>(), false, new ArrayList<>());
+        firstIsAdd.forEach((userId, firstAdd) -> {
+            if (membersNow.contains(userId)) {
+                delta.get(true).add(userId);
+            } else if (!firstAdd) {
+                delta.get(false).add(userId);
+            }
+        });
+        return delta;
+    }
+
+    /** The users of {@code userIds} that are direct members of the group in the database. */
+    private Set<String> membersNow(String groupId, Collection<String> userIds) {
+        return new HashSet<>(getEM().createQuery(
+                "select m.user.id from UserGroupMembershipEntity m where m.groupId = :groupId and m.user.id in :ids",
+                String.class)
+            .setParameter("groupId", groupId)
+            .setParameter("ids", userIds)
+            .getResultList());
+    }
+
+    /**
+     * Sends one batch of membership changes to one group: the state that the
+     * database has now. {@code put} sends one PUT. {@code patch} sends PATCH
+     * requests of at most {@code groups-patch-batch-size} members.
+     *
+     * <p>A group whose members Keycloak reads from LDAP has members that the
+     * database does not show. Its changes go out one at a time, in order, as
+     * without the lane.
+     *
+     * @throws ScimPropagationException on a 429, a 5xx, or a transport failure after the retries
+     */
+    void sendMembershipBatch(AdapterFactory<GroupModel, Group, GroupAdapter> factory, String groupId,
+            List<ScimGroupLane.Item> items) {
+        var realm = session.getContext().getRealm();
+        var group = session.groups().getGroupById(realm, groupId);
+        if (group == null) {
+            LOGGER.debugf("SCIM group lane: group %s is gone; its membership changes are dropped", groupId);
+            return;
+        }
+        if (GroupAdapter.membersInLdap(realm, group)) {
+            for (var item : items) {
+                patchGroupMembership(factory, groupId, item.userId(), item.isAdd());
+            }
+            return;
+        }
+        var adapter = getAdapter(factory);
+        adapter.applyForProvisioning(group);
+        if (Boolean.TRUE.equals(adapter.skip)) {
+            return;
+        }
+        var delta = membershipDelta(items,
+            membersNow(groupId, items.stream().map(ScimGroupLane.Item::userId).distinct().toList()));
+        if (delta.get(true).isEmpty() && delta.get(false).isEmpty()) {
+            return;
+        }
+        if (!isGroupMembershipDeltaEnabled()) {
+            // The same rule as patchGroupMembership: a PUT of a federated group can re-import its members.
+            if (!StorageId.isLocalStorage(groupId)) {
+                LOGGER.warnf("Skipping membership change for federated group %s: "
+                        + "groups-update-method=put cannot propagate it without a re-import "
+                        + "loop; requires groups-update-method=patch", groupId);
+                return;
+            }
+            var putAdapter = getAdapter(factory);
+            replaceBody(putAdapter, () -> putAdapter.apply(group));
+            return;
+        }
+        var groupMapping = adapter.query("findById", groupId).getResultList();
+        if (groupMapping.isEmpty()) {
+            LOGGER.infof("SCIM group lane: group %s has no mapping; the next sync sends it", groupId);
+            return;
+        }
+        adapter.apply(groupMapping.get(0));
+        var ops = new ArrayList<Map.Entry<String, Boolean>>();
+        delta.forEach((isAdd, userIds) -> userIds.forEach(userId -> {
+            var userMapping = adapter.query("findById", userId, "User").getResultList();
+            if (userMapping.isEmpty()) {
+                LOGGER.infof("SCIM group lane: user %s has no mapping; the next sync sends its membership", userId);
+            } else {
+                ops.add(Map.entry(userMapping.get(0).getExternalId(), isAdd));
+            }
+        }));
+        int size = ScimSettings.of(model).groupsPatchBatchSize();
+        for (int from = 0; from < ops.size(); from += size) {
+            if (!sendMembershipChunk(adapter, ops.subList(from, Math.min(ops.size(), from + size)))) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Sends one PATCH for some members. RFC 7644 makes a PATCH atomic, so one
+     * unknown member can fail it with 400 or 409. Then each member goes in a
+     * request of its own, and a member that still fails is logged and skipped.
+     *
+     * @param ops remote user IDs, true to add and false to remove
+     * @return false when the group is gone on the server, so the batch stops
+     */
+    private boolean sendMembershipChunk(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
+        var response = sendMembershipPatch(adapter, ops);
+        int status = response.status();
+        if (response.isOk()) {
+            return true;
+        }
+        if (status == 404) {
+            LOGGER.warnf("SCIM group lane: group %s is gone on the server; its membership changes are dropped",
+                adapter.getId());
+            return false;
+        }
+        if (status != 400 && status != 409) {
+            throw new InvalidResponseFromScimEndpointException(status,
+                "PATCH members of group " + adapter.getId() + ": " + response.detail());
+        }
+        if (ops.size() == 1) {
+            LOGGER.warnf("SCIM group lane: the server rejected the %s of one member of group %s (%d): %s",
+                ops.get(0).getValue() ? "add" : "remove", adapter.getId(), status, response.detail());
+            return true;
+        }
+        LOGGER.infof("SCIM group lane: the server rejected a PATCH of %d members of group %s (%d); "
+            + "sending them one at a time", ops.size(), adapter.getId(), status);
+        for (var op : ops) {
+            if (!sendMembershipChunk(adapter, List.of(op))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The response after the retries. */
+    private WireResult<Group> sendMembershipPatch(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
+        var adds = ops.stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList();
+        var removes = ops.stream().filter(op -> !op.getValue()).map(Map.Entry::getKey).toList();
+        String endpoint = adapter.getSCIMEndpoint();
+        String groupExternalId = adapter.getExternalId();
+        try (var span = TRACING.startSpan("scim.group.member.batch", "Group", scimApplicationBaseUrl)) {
+            WireResult<Group> response;
+            try {
+                response = sendRetried("Group", "group_member_batch", registry.retry("patchMembership"),
+                    () -> ScimWire.patch(endpoint, groupExternalId, GroupAdapter.membershipPatch(adds, removes)),
+                    Group.class);
+            } catch (RuntimeException e) {
+                span.recordError(e);
+                throw classifyCrudFailure("patch members of group " + adapter.getId(), e);
+            }
+            span.setHttpStatus(response.status());
+            return response;
         }
     }
 

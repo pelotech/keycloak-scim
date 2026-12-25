@@ -184,14 +184,24 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
             }
-            dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                    client -> client.patchGroupMembership(GroupAdapter::new, groupId, userId, isAdd));
+            boolean[] coalesce = {false};
+            dispatcher.run(ScimDispatcher.SCOPE_GROUP, client -> {
+                if (client.coalescesGroups()) {
+                    // The group lane sends it after the commit, with other changes to the group.
+                    coalesce[0] = true;
+                } else {
+                    client.patchGroupMembership(GroupAdapter::new, groupId, userId, isAdd);
+                }
+            });
             if (!isAdd && updateUser) {
                 var user = getUser(userId);
                 dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replaceWithoutRecovery(user));
             }
             // The membership events that Keycloak fired for this change must not send it again.
             PendingChanges.membershipSent(session, session.getContext().getRealm(), groupId, userId);
+            if (coalesce[0]) {
+                PendingChanges.coalesce(session, session.getContext().getRealm(), groupId, userId, isAdd);
+            }
             if (updateUser) {
                 userSent(userId);
             }

@@ -234,10 +234,24 @@ public class ScimStorageProviderFactory
                 .defaultValue("patch")
                 .add()
                 .property()
+                .name(ScimSettings.GROUPS_COALESCE_SECONDS)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Groups: collect membership changes (seconds)")
+                .helpText("Default 0: send each membership change at once, inside the request. A value from 1 to 60: collect the changes to one group for up to this time, and then send them together after the commit. One request then carries many changes. Each node collects only its own changes. Needs \"Failures: when a send fails during an admin change\" set to keep-change.")
+                .defaultValue("0")
+                .add()
+                .property()
+                .name(ScimSettings.GROUPS_PATCH_BATCH_SIZE)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Groups: members in one collected PATCH")
+                .helpText("The most members in one PATCH that sends collected membership changes. Used only when \"Groups: collect membership changes (seconds)\" is above 0 and the update method is patch. Default 100.")
+                .defaultValue("100")
+                .add()
+                .property()
                 .name(ScimSettings.ADMIN_ON_FAILURE)
                 .type(ProviderConfigProperty.LIST_TYPE)
                 .label("Failures: when a send fails during an admin change")
-                .helpText("For changes in the admin console, the account console, and the admin REST API. Default keep-change: log the failure and keep the Keycloak change. undo-change: undo the Keycloak change on any failure. undo-if-temporary: undo only if the server cannot be reached, or returns a 5xx or 429. LDAP sync and SCIM sync never undo. Cannot be used with \"Users: create in bulk from LDAP\".")
+                .helpText("For changes in the admin console, the account console, and the admin REST API. Default keep-change: log the failure and keep the Keycloak change. undo-change: undo the Keycloak change on any failure. undo-if-temporary: undo only if the server cannot be reached, or returns a 5xx or 429. LDAP sync and SCIM sync never undo. Only keep-change works with \"Users: create in bulk from LDAP\" and with \"Groups: collect membership changes (seconds)\".")
                 .options("keep-change", "undo-change", "undo-if-temporary")
                 .defaultValue("keep-change")
                 .add()
@@ -383,6 +397,14 @@ public class ScimStorageProviderFactory
         requirePositiveIntIfSet(model, ScimSettings.SYNC_EXPORT_PAGE_SIZE);
         requirePositiveIntIfSet(model, ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS);
         requirePositiveIntIfSet(model, ScimSettings.SYNC_IMPORT_PAGE_SIZE);
+        requirePositiveIntIfSet(model, ScimSettings.GROUPS_PATCH_BATCH_SIZE);
+        String coalesce = model.get(ScimSettings.GROUPS_COALESCE_SECONDS);
+        if (coalesce != null && !(coalesce.matches("\\d{1,2}")
+                && Integer.parseInt(coalesce) <= ScimSettings.MAX_GROUPS_COALESCE_SECONDS)) {
+            throw new ComponentValidationException(ScimSettings.GROUPS_COALESCE_SECONDS
+                + " must be a whole number from 0 to " + ScimSettings.MAX_GROUPS_COALESCE_SECONDS
+                + " (got '" + forMessage(coalesce) + "')");
+        }
 
         // A typo must not hard-delete users. Accept only the exact option values.
         String removal = model.get(ScimSettings.USERS_REMOVAL);
@@ -439,6 +461,12 @@ public class ScimStorageProviderFactory
             throw new ComponentValidationException(
                 ScimSettings.ADMIN_ON_FAILURE + "=" + onFailure + " cannot be used with "
                 + ScimSettings.USERS_BULK_CREATE + ": bulk creates are sent after the commit and cannot be undone");
+        }
+        if (!"keep-change".equals(onFailure) && s.groupsCoalesceSeconds() > 0) {
+            throw new ComponentValidationException(
+                ScimSettings.ADMIN_ON_FAILURE + "=" + onFailure + " cannot be used with "
+                + ScimSettings.GROUPS_COALESCE_SECONDS + ": collected membership changes are sent after the commit "
+                + "and cannot be undone");
         }
 
         String authMethod = model.get(ScimSettings.AUTH_METHOD);

@@ -359,14 +359,27 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
      * group produces a one-member request.
      */
     public PatchOpRequest toMembershipPatch(String userExternalId, boolean isAdd) {
-        if (isAdd) {
-            var members = JsonNodeFactory.instance.arrayNode()
-                .add(Member.builder().value(userExternalId).build());
-            return new PatchOpRequest(List.of(ScimPatchOps.op(PatchOp.ADD, "members", members)));
+        return isAdd
+            ? membershipPatch(List.of(userExternalId), List.of())
+            : membershipPatch(List.of(), List.of(userExternalId));
+    }
+
+    /**
+     * Builds one PATCH for many membership changes: one {@code add} that lists
+     * all added members, and one filtered {@code remove} for each removed
+     * member.
+     */
+    static PatchOpRequest membershipPatch(List<String> addExternalIds, List<String> removeExternalIds) {
+        var ops = new ArrayList<PatchRequestOperation>();
+        if (!addExternalIds.isEmpty()) {
+            var members = JsonNodeFactory.instance.arrayNode();
+            addExternalIds.forEach(value -> members.add(Member.builder().value(value).build()));
+            ops.add(ScimPatchOps.op(PatchOp.ADD, "members", members));
         }
-        // RFC 7644 §3.5.2.2: filter path targets exactly this member.
-        return new PatchOpRequest(List.of(
-            ScimPatchOps.op(PatchOp.REMOVE, "members[value eq \"" + userExternalId + "\"]", null)));
+        // RFC 7644 section 3.5.2.2: the filter path targets exactly this member.
+        removeExternalIds.forEach(value ->
+            ops.add(ScimPatchOps.op(PatchOp.REMOVE, "members[value eq \"" + value + "\"]", null)));
+        return new PatchOpRequest(ops);
     }
 
 }

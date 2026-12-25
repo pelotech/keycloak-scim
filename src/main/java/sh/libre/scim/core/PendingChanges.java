@@ -1,5 +1,6 @@
 package sh.libre.scim.core;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -31,6 +32,10 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * then skips it. The LDAP mapper marks the users it handles, because it
  * already sends their memberships.
  *
+ * <p>A component with {@code groups-coalesce-seconds} above 0 gets its
+ * membership changes through the group lane, after the commit. The admin
+ * path records its membership changes here for such a component.
+ *
  * <p>Not thread-safe: a Keycloak session belongs to one thread.
  */
 public final class PendingChanges implements KeycloakTransaction {
@@ -57,6 +62,10 @@ public final class PendingChanges implements KeycloakTransaction {
     private final String realmId;
     /** Read when the first change is recorded, so the commit needs no database access. */
     private final List<String> componentIds;
+    /** The components of {@link #componentIds} that collect membership changes, with their wait. */
+    private final Map<String, Integer> coalescing = new LinkedHashMap<>();
+    /** Membership changes that the admin path left to the group lane. Only the coalescing components get them. */
+    private final List<Membership> forLane = new ArrayList<>();
     private final Map<String, Membership> memberships = new LinkedHashMap<>();
     private final Map<String, Send> users = new LinkedHashMap<>();
     private boolean done;
@@ -65,6 +74,14 @@ public final class PendingChanges implements KeycloakTransaction {
         this.session = session;
         this.realmId = realm.getId();
         this.componentIds = componentIds(realm);
+        realm.getComponentsStream()
+            .filter(m -> componentIds.contains(m.getId()))
+            .forEach(m -> {
+                var s = ScimSettings.of(m);
+                if (s.groupsEnabled() && s.groupsCoalesceSeconds() > 0) {
+                    coalescing.put(m.getId(), s.groupsCoalesceSeconds());
+                }
+            });
     }
 
     /** The enabled SCIM components of the realm that propagate users or groups. */
@@ -155,6 +172,15 @@ public final class PendingChanges implements KeycloakTransaction {
         return a.compareTo(b) >= 0 ? a : b;
     }
 
+    /**
+     * Records an admin membership change for the components that collect
+     * membership changes. The other components sent it inside the request.
+     */
+    public static void coalesce(KeycloakSession session, RealmModel realm, String groupId, String userId,
+            boolean isAdd) {
+        of(session, realm).forLane.add(new Membership(groupId, userId, isAdd));
+    }
+
     /** The admin path sent this membership change. */
     public static void membershipSent(KeycloakSession session, RealmModel realm, String groupId, String userId) {
         var pending = existing(session, realm);
@@ -214,19 +240,49 @@ public final class PendingChanges implements KeycloakTransaction {
         return result;
     }
 
+    /** The group lane changes for the coalescing components, in the order of the changes. */
+    List<ScimGroupLane.Item> laneItems() {
+        var ldap = handledByLdap();
+        var changes = new ArrayList<>(forLane);
+        changes.addAll(memberships());
+        var items = new ArrayList<ScimGroupLane.Item>();
+        coalescing.forEach((componentId, seconds) -> changes.stream()
+            .filter(m -> !ldap.contains(m.userId()))
+            .forEach(m -> items.add(new ScimGroupLane.Item(realmId, componentId, m.groupId(), m.userId(),
+                m.isAdd(), seconds))));
+        return items;
+    }
+
     @Override
     public void commit() {
         done = true;
         var memberships = memberships();
         var users = users();
-        if (memberships.isEmpty() && users.isEmpty()) {
+        var items = laneItems();
+        if (memberships.isEmpty() && users.isEmpty() && items.isEmpty()) {
             return;
         }
-        if (componentIds.isEmpty()) {
-            return;
+        var factory = session.getKeycloakSessionFactory();
+        var direct = componentIds.stream().filter(id -> !coalescing.containsKey(id)).toList();
+        if (!direct.isEmpty() && !(memberships.isEmpty() && users.isEmpty())) {
+            ScimDispatcher.submitToComponents(factory, realmId, direct,
+                (client, workerSession) -> send(client, workerSession, users, memberships));
         }
-        ScimDispatcher.submitToComponents(session.getKeycloakSessionFactory(), realmId, componentIds,
-            (client, workerSession) -> send(client, workerSession, users, memberships));
+        if (!coalescing.isEmpty() && !users.isEmpty()) {
+            ScimDispatcher.submitToComponents(factory, realmId, List.copyOf(coalescing.keySet()),
+                (client, workerSession) -> send(client, workerSession, users, List.of()));
+        }
+        if (!items.isEmpty()) {
+            var lane = ScimGroupLane.get(session);
+            for (var item : items) {
+                try {
+                    lane.submit(item);
+                } catch (RuntimeException e) {
+                    LOGGER.errorf(e, "SCIM: membership %s of user %s in group %s was not queued",
+                        item.isAdd() ? "add" : "remove", item.userId(), item.groupId());
+                }
+            }
+        }
     }
 
     /**
