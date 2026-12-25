@@ -18,6 +18,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 import sh.libre.scim.core.GroupAdapter;
+import sh.libre.scim.core.PendingChanges;
 import sh.libre.scim.core.ScimClient;
 import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
@@ -36,6 +37,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -181,11 +183,14 @@ class ScimLdapStorageMapperTest {
         when(fed.getAttributes(any(), eq("u1"))).thenReturn(storedGroups("A", "B"));
         when(client.patchGroupMembership(any(), eq("B"), eq("u1"), eq(false))).thenReturn(true);
 
-        consumer.accept(client, ws);
+        try (var pending = mockStatic(PendingChanges.class)) {
+            consumer.accept(client, ws);
 
+            var wRealm = ws.getContext().getRealm();
+            pending.verify(() -> PendingChanges.groupMembersChanged(ws, wRealm, "B"));
+            pending.verify(() -> PendingChanges.groupMembersChanged(ws, wRealm, "A"), never());
+        }
         verify(client).patchGroupMembership(any(), eq("B"), eq("u1"), eq(false));
-        verify(client).clearGroupBodyHash("B");
-        verify(client, never()).clearGroupBodyHash("A");
         // A is already propagated (in stored) -> NOT re-added (delta).
         verify(client, never()).ensureGroupMembership(any(), any(), any());
         verify(fed).setAttribute(any(), eq("u1"), eq("scim-propagated-groups-comp-1"),
@@ -296,11 +301,14 @@ class ScimLdapStorageMapperTest {
         when(fed.getAttributes(any(), eq("u1"))).thenReturn(storedGroups("A"));
         when(client.ensureGroupMembership(any(), eq("B"), eq("u1"))).thenReturn(true);
 
-        consumer.accept(client, ws);
+        try (var pending = mockStatic(PendingChanges.class)) {
+            consumer.accept(client, ws);
 
+            var wRealm = ws.getContext().getRealm();
+            pending.verify(() -> PendingChanges.groupMembersChanged(ws, wRealm, "B"));
+            pending.verify(() -> PendingChanges.groupMembersChanged(ws, wRealm, "A"), never());
+        }
         verify(client).ensureGroupMembership(any(), eq("B"), eq("u1"));        // added
-        verify(client).clearGroupBodyHash("B");
-        verify(client, never()).clearGroupBodyHash("A");
         verify(client, never()).ensureGroupMembership(any(), eq("A"), eq("u1")); // already propagated
         verify(fed).setAttribute(any(), eq("u1"), eq("scim-propagated-groups-comp-1"),
                 argThat(l -> l.size() == 2 && l.contains("A") && l.contains("B")));

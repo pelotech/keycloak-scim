@@ -610,12 +610,15 @@ work:
   bodies change, for example after a change to `users-extension-attributes`
   or a plugin upgrade, it costs the same as a full sync.
 - A group's hash covers its name and the remote IDs of its members. Each
-  membership change clears the group's hash, in the transaction of the
-  change. So after any membership change, the next changed users sync
+  membership change clears the group's hash, in a short transaction
+  after the change commits. So after any membership change, the next changed users sync
   sends that group once more, also when the changes cancel out. That send
   repairs the group if a send was lost or arrived out of order. The clear
   writes each mapping row of the group once per transaction, whatever the
-  number of members that the transaction changes.
+  number of members that the transaction changes. It does not lock the
+  rows during the change, so concurrent changes to one group do not wait
+  for each other. If the node stops between the commit and the clear, the
+  next full sync sends the group.
 - A changed users sync that runs while a membership send is still in
   flight can store the hash before the send arrives. If that send carries
   an old state, the server keeps it until the next membership change of

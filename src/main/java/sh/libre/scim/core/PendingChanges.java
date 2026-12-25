@@ -1,22 +1,25 @@
 package sh.libre.scim.core;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.utils.KeycloakModelUtils;
 
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
-import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -137,32 +140,92 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     /**
-     * The members of a group changed in this transaction. Clears the group's
-     * body hash for every SCIM component of the realm, in this transaction,
-     * so the next changed sync sends the group. Without this, changes that
+     * The members of a group changed in this transaction. After the commit,
+     * clears the group's body hash for every SCIM component of the realm, so
+     * the next changed sync sends the group. Without this, changes that
      * cancel out leave the hash equal to the last sync, and a membership send
      * that was lost or arrived out of order is never repaired. Keycloak fires
      * the membership events for every change: admin, internal, and LDAP import.
-     * Runs once per group and session, so a change to many members of one
-     * group writes each mapping row once.
+     *
+     * <p>The clear does not write in this transaction. A write here would lock
+     * the group's mapping rows until the commit, so concurrent changes to one
+     * group would wait for each other, and changes to two groups could
+     * deadlock. One hook per session and realm clears all recorded groups in
+     * one short transaction after the commit. A rollback clears nothing.
      */
     public static void groupMembersChanged(KeycloakSession session, RealmModel realm, String groupId) {
-        if (realm == null || groupId == null || !mark(session, CLEARED_ATTRIBUTE + realm.getId(), groupId)) {
+        if (realm == null || groupId == null) {
             return;
         }
-        boolean groupsSent = realm.getComponentsStream()
-            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
-            .anyMatch(m -> ScimSettings.of(m).enabled() && ScimSettings.of(m).groupsEnabled());
-        if (!groupsSent) {
-            return;
+        String key = CLEARED_ATTRIBUTE + realm.getId();
+        var clear = session.getAttribute(key, GroupHashClear.class);
+        if (clear == null) {
+            boolean groupsSent = realm.getComponentsStream()
+                .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+                .anyMatch(m -> ScimSettings.of(m).enabled() && ScimSettings.of(m).groupsEnabled());
+            clear = new GroupHashClear(session.getKeycloakSessionFactory(), realm.getId(), groupsSent);
+            session.setAttribute(key, clear);
+            if (groupsSent) {
+                session.getTransactionManager().enlistAfterCompletion(clear);
+            }
         }
-        session.getProvider(JpaConnectionProvider.class).getEntityManager()
-            .createNamedQuery("findInAllComponentsById", ScimResource.class)
-            .setParameter("realmId", realm.getId())
-            .setParameter("type", "Group")
-            .setParameter("id", groupId)
-            .getResultList()
-            .forEach(row -> row.setBodyHash(ScimBodyHash.cleared()));
+        if (clear.groupsSent) {
+            clear.groupIds.add(groupId);
+        }
+    }
+
+    /**
+     * Sets a fresh cleared hash on every mapping row of the groups, in the
+     * order of the group ids. Two clears that lock rows in the same order
+     * cannot deadlock. One fresh value per group: the compare-and-set of a
+     * sync checks one row, so the value only has to differ from the old one.
+     */
+    static void clearGroupHashes(KeycloakSession session, String realmId, Collection<String> groupIds) {
+        var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
+        for (String groupId : groupIds) {
+            em.createNamedQuery("clearBodyHashInAllComponents")
+                .setParameter("hash", ScimBodyHash.cleared())
+                .setParameter("realmId", realmId)
+                .setParameter("type", "Group")
+                .setParameter("id", groupId)
+                .executeUpdate();
+        }
+    }
+
+    /**
+     * Clears the hashes of the groups whose members changed, after the commit,
+     * on the request thread. A node crash between the commit and the clear
+     * loses the clear; the next full sync repairs the group.
+     */
+    static final class GroupHashClear implements KeycloakTransaction {
+        private final KeycloakSessionFactory factory;
+        private final String realmId;
+        final boolean groupsSent;
+        /** Sorted, so that all clears lock rows in the same order. */
+        final Set<String> groupIds = new TreeSet<>();
+        private boolean done;
+
+        GroupHashClear(KeycloakSessionFactory factory, String realmId, boolean groupsSent) {
+            this.factory = factory;
+            this.realmId = realmId;
+            this.groupsSent = groupsSent;
+        }
+
+        @Override
+        public void commit() {
+            done = true;
+            try {
+                KeycloakModelUtils.runJobInTransaction(factory, s -> clearGroupHashes(s, realmId, groupIds));
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "SCIM: hash clear for groups %s failed; the next full sync sends them", groupIds);
+            }
+        }
+
+        @Override public void rollback() { done = true; }
+        @Override public void begin() {}
+        @Override public void setRollbackOnly() {}
+        @Override public boolean getRollbackOnly() { return false; }
+        @Override public boolean isActive() { return !done; }
     }
 
     /**
