@@ -1,5 +1,57 @@
 # Changelog
 
+## [2.0.0](https://github.com/pelotech/keycloak-scim/compare/v1.11.0...v2.0.0) (2026-12-25)
+
+
+### ⚠ BREAKING CHANGES
+
+* require Keycloak 26.5 or later ([#122](https://github.com/pelotech/keycloak-scim/issues/122))
+* the changed users sync now sends groups, and the first changed sync after the upgrade sends every group once.
+* the reconcile route, its query parameter, and its response body changed. The /scim-reconcile metrics routes are gone.
+* rename and explain the SCIM component settings ([#105](https://github.com/pelotech/keycloak-scim/issues/105))
+
+### Features
+
+* accept vault references in the SCIM secret settings ([#107](https://github.com/pelotech/keycloak-scim/issues/107)) ([6de2af9](https://github.com/pelotech/keycloak-scim/commit/6de2af9902eb496ea7b1fda6a6d9f839079a6f38))
+* adopt the existing server group when a create gets 409 ([#132](https://github.com/pelotech/keycloak-scim/issues/132)) ([3f48fce](https://github.com/pelotech/keycloak-scim/commit/3f48fce5347ea68e0ced77395db0331860c190f7))
+* adopt the existing server user when a create gets 409 ([#127](https://github.com/pelotech/keycloak-scim/issues/127)) ([f26dba9](https://github.com/pelotech/keycloak-scim/commit/f26dba9375fa51c647d7fcded64e75cb872aa7c4))
+* coalesce group membership changes ([#116](https://github.com/pelotech/keycloak-scim/issues/116)) ([a7b31d7](https://github.com/pelotech/keycloak-scim/commit/a7b31d786224071b309641ee091b8eb916adbe63))
+* drain the SCIM queues on shutdown ([#115](https://github.com/pelotech/keycloak-scim/issues/115)) ([91713c7](https://github.com/pelotech/keycloak-scim/commit/91713c7c45f84ea8e594a4d4bdaad7c004d99a56))
+* drain the SCIM queues on shutdown by default ([#121](https://github.com/pelotech/keycloak-scim/issues/121)) ([9c3006a](https://github.com/pelotech/keycloak-scim/commit/9c3006a6d1cd7e0028b19cda16e895b90141929a))
+* find the OAuth token endpoint by discovery and support client_secret_post ([#111](https://github.com/pelotech/keycloak-scim/issues/111)) ([d5ebde6](https://github.com/pelotech/keycloak-scim/commit/d5ebde6955783a9e74b919d88b42c5bf3be65666))
+* move reconcile to the admin API and export metrics to /metrics ([#114](https://github.com/pelotech/keycloak-scim/issues/114)) ([548c9ef](https://github.com/pelotech/keycloak-scim/commit/548c9efad4db55a66a8dc26f0599efa1e8721fc7))
+* read the SCIM node settings as SPI options ([#108](https://github.com/pelotech/keycloak-scim/issues/108)) ([f2ba625](https://github.com/pelotech/keycloak-scim/commit/f2ba625aa115ead8ece065601fc4d2d495716869))
+* rename and explain the SCIM component settings ([#105](https://github.com/pelotech/keycloak-scim/issues/105)) ([d41065a](https://github.com/pelotech/keycloak-scim/commit/d41065a0657b9402a1d47266e5cc88a147ab8e23))
+* require Keycloak 26.5 or later ([#122](https://github.com/pelotech/keycloak-scim/issues/122)) ([2c602ae](https://github.com/pelotech/keycloak-scim/commit/2c602aef408a6f7a4d50b577554e992261410e2c))
+* send full-sync user replaces through SCIM /Bulk ([#123](https://github.com/pelotech/keycloak-scim/issues/123)) ([f8f87ea](https://github.com/pelotech/keycloak-scim/commit/f8f87ea6f4e75597814802febc8bd2a3a69310c2))
+* send group members in the changed and full syncs ([#113](https://github.com/pelotech/keycloak-scim/issues/113)) ([8bb6b09](https://github.com/pelotech/keycloak-scim/commit/8bb6b093e5a2dcddbe6799b5e4909eea3dbbb51b))
+
+
+### Bug fixes
+
+* clear the group hash after the membership change commits ([#130](https://github.com/pelotech/keycloak-scim/issues/130)) ([3ad94b4](https://github.com/pelotech/keycloak-scim/commit/3ad94b4e48690e7220814483a98747aa234ec23d))
+* do not retry a request that gets HTTP 501 ([#126](https://github.com/pelotech/keycloak-scim/issues/126)) ([998243a](https://github.com/pelotech/keycloak-scim/commit/998243a30e0e205e2c09347bc37fbcfba1a0bfc7))
+* end the coalesce wait when the group lane queue is full ([#134](https://github.com/pelotech/keycloak-scim/issues/134)) ([7736755](https://github.com/pelotech/keycloak-scim/commit/773675580728f2c062d060008471075d3c716397))
+* keep LDAP open while the shutdown drain runs ([#128](https://github.com/pelotech/keycloak-scim/issues/128)) ([1d3c710](https://github.com/pelotech/keycloak-scim/commit/1d3c710b720ff23feba02853468adf1746a1ceb2))
+* limit the size of the OAuth token response ([#120](https://github.com/pelotech/keycloak-scim/issues/120)) ([b7796eb](https://github.com/pelotech/keycloak-scim/commit/b7796eb07055a5a529291c5d312acb542db20610))
+* resend a group after membership changes that cancel out ([#124](https://github.com/pelotech/keycloak-scim/issues/124)) ([dc9da28](https://github.com/pelotech/keycloak-scim/commit/dc9da285069ac76cce50c2e59f55164a18164ec3))
+* send user creates one at a time when the server refuses /Bulk ([#125](https://github.com/pelotech/keycloak-scim/issues/125)) ([543b4cc](https://github.com/pelotech/keycloak-scim/commit/543b4cc16bb8c08a8df81ee7f1852f88b1bf1de1))
+* try the userName lookup when the server rejects the externalId filter ([#131](https://github.com/pelotech/keycloak-scim/issues/131)) ([835a687](https://github.com/pelotech/keycloak-scim/commit/835a687ea3142c72e0ee4d0de717874c3832de4c))
+
+
+### Tests
+
+* fix two integration tests and refresh the shard weights ([#118](https://github.com/pelotech/keycloak-scim/issues/118)) ([dd574ea](https://github.com/pelotech/keycloak-scim/commit/dd574ea93cf8eea68b299cd1a3358c344ff0eab0))
+* rehearse a large group migration ([#133](https://github.com/pelotech/keycloak-scim/issues/133)) ([cf112c8](https://github.com/pelotech/keycloak-scim/commit/cf112c84f1d21193ca5e2f753dad4064b1c4727c))
+* start Keycloak faster in the integration tests ([#117](https://github.com/pelotech/keycloak-scim/issues/117)) ([b3bf754](https://github.com/pelotech/keycloak-scim/commit/b3bf75417c1a3f040ad87031bca11c79003982db))
+
+
+### Documentation
+
+* add an upgrade guide for 2.0 ([#129](https://github.com/pelotech/keycloak-scim/issues/129)) ([47ce2cf](https://github.com/pelotech/keycloak-scim/commit/47ce2cf858e1c82a5ac64e0faa5780416af30627))
+* list the 2.0 save checks for coalescing and OAuth discovery ([#119](https://github.com/pelotech/keycloak-scim/issues/119)) ([77ac872](https://github.com/pelotech/keycloak-scim/commit/77ac872bf2ef2d3b9c66822ec60bbb51ac4273a4))
+* show a vault reference example in the secret help texts ([#109](https://github.com/pelotech/keycloak-scim/issues/109)) ([075c7ae](https://github.com/pelotech/keycloak-scim/commit/075c7ae80ff40391fc9c6a563601eb735422477d))
+
 ## [1.11.0](https://github.com/pelotech/keycloak-scim/compare/v1.10.0...v1.11.0) (2026-12-22)
 
 
