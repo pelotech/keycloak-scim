@@ -10,7 +10,7 @@ this.
 
 | Requirement | Detail |
 | --- | --- |
-| Keycloak version | 26.0.8 or later |
+| Keycloak version | 26.5 or later |
 | Keycloak tracing enabled | `--tracing-enabled=true` (or `KC_TRACING_ENABLED=true`) |
 | OTel collector | Any OTLP-compatible backend (Jaeger, Tempo, Honeycomb, …) |
 

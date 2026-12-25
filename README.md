@@ -47,9 +47,9 @@ What's added relative to upstream:
   memberships and roles that Keycloak changes itself, workflow steps, and
   user deletes from every path reach the SCIM server, not only admin
   changes. A changed users sync sends only the users whose SCIM body
-  changed, so it can run every few minutes. Some events need Keycloak
-  26.4 or 26.6. See
-  [`docs/upgrading-from-1.9.md`](docs/upgrading-from-1.9.md#events-by-keycloak-version).
+  changed, so it can run every few minutes. Workflow step events need
+  Keycloak 26.6. See
+  [`docs/configuration.md`](docs/configuration.md#scim-event-listener).
 - **OpenTelemetry tracing.** Every outbound SCIM operation emits a
   `CLIENT` span, nested under the active Keycloak request span. This
   works automatically when Keycloak tracing is enabled. See
@@ -79,10 +79,16 @@ What's added relative to upstream:
 
 | Component | Supported |
 | --- | --- |
-| Keycloak | 26.x (26.0.8 or later). Plugin version 1.8.0 and earlier support 25.x. Some internal events need 26.4 or 26.6; see [events by version](docs/upgrading-from-1.9.md#events-by-keycloak-version). |
+| Keycloak | 26.5 or later. Plugin 1.11.x supports 26.0.8 or later, and plugin 1.8.0 and earlier support 25.x. Workflow step events need 26.6. |
 | Java (build + runtime) | 21 |
 | Kubernetes (for ImageVolume mounting) | 1.33+ (image volumes beta, on by default) |
 | Architectures (OCI image) | linux/amd64, linux/arm64 |
+
+The plugin supports the latest Keycloak minor version and the three minor
+versions before it (today 26.5 to 26.8). A minor plugin release can raise
+the oldest supported version, with a release note. CI tests the oldest
+supported version and the latest version. See
+[Supported Keycloak versions](docs/configuration.md#supported-keycloak-versions).
 
 ## Quick start
 

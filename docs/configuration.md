@@ -21,6 +21,14 @@ The plugin adds five things to a Keycloak realm:
 The plugin also reads JVM-level **system properties** to tune build and
 runtime behaviour.
 
+## Supported Keycloak versions
+
+The plugin supports the latest Keycloak minor version and the three minor
+versions before it. Today that is 26.5 to 26.8. A minor plugin release can
+raise the oldest supported version. Its release notes say so. CI tests the
+oldest supported version and the latest version. Plugin 2.0 needs Keycloak
+26.5 or later. On an older Keycloak, stay on plugin 1.11.x.
+
 ## SCIM provider component
 
 Add this component through the Admin Console: *User Federation → Add →
@@ -489,8 +497,7 @@ work:
 
 - The syncs are the safety net for changes that no event sends: a role
   change that a node did not send before it stopped, a change by a
-  workflow step or another provider, or any change on Keycloak 26.0 to
-  26.3, where internal events do not name the user. See
+  workflow step or another provider on Keycloak 26.5. See
   [SCIM roles](#scim-roles).
 - The changed users sync compares each mapped user's SCIM body with a hash
   of the last body sent. With no change, it sends nothing. When most
@@ -737,11 +744,11 @@ For the time a role refresh takes, see
 These changes make no admin event:
 
 - LDAP mappers
-- identity provider mappers (group memberships are sent on Keycloak 26.4
-  and later, and a brokered login sends a changed user, see
+- identity provider mappers (group memberships are sent, and a brokered
+  login sends a changed user, see
   [scim event listener](#scim-event-listener))
-- workflow steps and other providers (a direct role change is sent on
-  Keycloak 26.4 and later, and a workflow step on 26.6 and later, see
+- workflow steps and other providers (a direct role change is sent, and a
+  workflow step on Keycloak 26.6 and later, see
   [scim event listener](#scim-event-listener))
 - a client deleted through dynamic client registration
 - realm imports and partial imports
@@ -1097,8 +1104,7 @@ role, role mapping, and client events. Direct user role changes trigger
 an immediate update. Changes affecting many users can request a
 [role refresh](#scim-roles).
 
-**Group memberships from any source.** On Keycloak 26.4 and later, the
-listener also catches Keycloak's internal group membership events. These
+**Group memberships from any source.** The listener also catches Keycloak's internal group membership events. These
 fire for every membership change, not only for the admin API. Examples:
 an identity provider mapper in `FORCE` mode, a workflow `join-group` or
 `leave-group` step, or another provider. The listener records each
@@ -1113,20 +1119,18 @@ the user. The realm must use the `scim` listener.
   commit. See [Collected membership changes](#collected-membership-changes).
 - LDAP imports are not sent a second time either. The `scim-ldap-sync`
   mapper sends their memberships.
-- On Keycloak 26.0 to 26.3, these events do not name the user, so the
-  plugin does not use them. Only admin API membership changes are sent.
 - A failure after the commit is logged as a warning and not retried.
   With `groups-update-method=put`, the next group update or sync with
   `sync-export=true` sends the full member list and corrects it. This is
   true for both values of `groups-update-method`.
 
-**Role changes and workflow steps.** Newer Keycloak versions fire more
-internal events. The plugin finds them at startup and uses them when they
-exist:
+**Role changes and workflow steps.** Keycloak fires internal events for
+these changes. The workflow step event exists from Keycloak 26.6. The
+plugin finds it at startup and uses it when it exists:
 
 | Change | Keycloak version | When the plugin sends |
 | --- | --- | --- |
-| A direct role grant or revoke on a user, from any source | 26.4 and later | After the transaction commits |
+| A direct role grant or revoke on a user, from any source | All supported versions | After the transaction commits |
 | A workflow step on a user | 26.6 and later | At once, because the step has already committed |
 
 - The plugin sends the user only if its SCIM body changed. A role that no
@@ -1380,7 +1384,7 @@ Test aids and test settings. Leave them unset in production.
 | --- | --- | --- | --- |
 | `scim.sync.lease.simulateCrash` | `false` | `ScimSync` | Test aid. When `true`, a sync run takes its lease and then behaves as a crashed holder: no heartbeat, no release. Later syncs of that component are refused for 120 seconds, and a run longer than that can overlap the next one. The plugin logs a warning on every sync while it is set. Leave it unset in production. |
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
-| `keycloak.image` | `quay.io/keycloak/keycloak:26.0.8` | integration and performance tests | Overrides the Keycloak base image. The `integrationTestImage` task builds the test image from it once per run: it adds the plugin JAR and runs the Keycloak build step, so each test container starts with `start --optimized`. The CI matrix uses this to verify both the minimum and the latest tested 26.x release. Not relevant to production. |
+| `keycloak.image` | `quay.io/keycloak/keycloak:26.5.7` | integration and performance tests | Overrides the Keycloak base image. The `integrationTestImage` task builds the test image from it once per run: it adds the plugin JAR and runs the Keycloak build step, so each test container starts with `start --optimized`. The CI matrix uses this to verify both the oldest supported and the latest tested release. Not relevant to production. |
 | `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the old `-Dscim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
 | `-PitSharedKeycloak` (Gradle) | `true` | `integrationTest` | When `true`, each test fork keeps one Keycloak across test classes, and each class deletes its realms at the end. When `false`, each class runs in a new JVM with its own Keycloak: full isolation, but about 30% slower. The directory server and the SCIM sink start once per class in both modes. Not relevant to production. |
 | `-PitForks` (Gradle) | one per two CPU cores, 1 to 6 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
