@@ -83,7 +83,7 @@ class KeycloakPluginLoadsIT extends IntegrationTestBase {
         if (token != null) {
             request.header("Authorization", "Bearer " + token);
         }
-        return java.net.http.HttpClient.newHttpClient()
+        return java.net.http.HttpClient.newBuilder().version(java.net.http.HttpClient.Version.HTTP_1_1).build()
             .send(request.build(), java.net.http.HttpResponse.BodyHandlers.ofString());
     }
 }

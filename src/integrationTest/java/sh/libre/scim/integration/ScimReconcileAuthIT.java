@@ -120,7 +120,7 @@ class ScimReconcileAuthIT extends IntegrationTestBase {
     void oldRoutes_are410WithTheNewPath() throws Exception {
         var r = newRealmWithScimAndLdap();
         String base = keycloak().getAuthServerUrl() + "/realms/" + r.name() + "/scim-reconcile/";
-        var http = HttpClient.newHttpClient();
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
         var post = http.send(HttpRequest.newBuilder(URI.create(base + scimComponent(r.realm()).getId()))
             .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
