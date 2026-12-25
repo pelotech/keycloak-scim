@@ -248,8 +248,7 @@ a WARN names the reason. Each `409` costs at most two lookups. Each
 lookup uses the create retries, so a server that fails with `5xx` gets
 more than two `GET` requests. The
 `keycloak_scim_requests_seconds` timer records them with
-`operation=find`. Groups are not adopted. With `off`, a `409` is a
-failure.
+`operation=find`. With `off`, a `409` is a failure.
 
 If the replace fails, the create counts as failed. A sync and the
 `/Bulk` lane keep the mapping. An admin change keeps it too with
@@ -264,6 +263,22 @@ commit fails on the duplicate key. In a sync page or a `/Bulk` batch,
 that failure rolls back the other mappings of the same transaction. The
 next sync repairs them: their creates get `409`, and the plugin adopts
 the server users.
+
+A group create that gets `409` follows the same rules, with the setting
+`groups-adopt-on-conflict`. The plugin sets a group's `externalId` to the
+Keycloak group id, so the first lookup is
+`GET /Groups?filter=externalId eq "<Keycloak group id>"&count=2`. With
+`external-id-or-display-name`, the second lookup is by `displayName`, and
+compares without case. Two Keycloak groups can have the same name under
+different parents, and many servers do not keep group names unique. So
+use it only when group names are unique and no other system writes
+groups to this server. After the adopt, the plugin sends the group with
+its full member list, as a sync does: one `PATCH` that replaces the
+members, or a `PUT` with `groups-update-method=put`. This covers admin
+events and the sync group stage. The LDAP membership path also adopts,
+but it only saves the mapping: it does not read the group's members,
+because that can import LDAP users again. Members that only the server
+has stay there until a sync sends the group.
 
 #### When a user is removed
 
@@ -435,6 +450,7 @@ reads the document again.
 | `groups-name-regex` | string | — | Optional Java regular expression. It must match the whole group name. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-under` | string | — | Optional group name, or a full path that starts with `/`, for example `/customers`. The plugin sends only groups below this group, not the group itself. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. |
+| `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
 | `groups-patch-batch-size` | string | `100` | The most members in one PATCH that sends collected membership changes. Used only with `groups-coalesce-seconds` above 0 and `groups-update-method=patch`. A whole number greater than zero. |
 
@@ -1418,8 +1434,8 @@ Tag values:
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
   `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
   PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`,
-  `read` (the read of `/ServiceProviderConfig`), `find` (a user lookup
-  after a create `409`).
+  `read` (the read of `/ServiceProviderConfig`), `find` (a user or group
+  lookup after a create `409`).
 - `resource`: `User`, `Group`, or `ServiceProviderConfig`.
 - `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
   (5xx), `transport_error` (no response, for example a timeout). On

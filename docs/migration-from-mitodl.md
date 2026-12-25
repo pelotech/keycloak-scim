@@ -57,7 +57,7 @@ choose to use them.
 
 ## Settings that differ from upstream
 
-Three defaults differ from upstream. A component that keeps the default
+Four defaults differ from upstream. A component that keeps the default
 behaves differently after the switch:
 
 | Setting | Default here | To keep upstream behavior |
@@ -65,6 +65,7 @@ behaves differently after the switch:
 | `groups-update-method` | `patch` | Set `put`. |
 | `users-removal` | `deactivate` | Set `delete`. |
 | `users-adopt-on-conflict` | `external-id` | Set `off`. A user create that gets `409` then fails, as upstream. |
+| `groups-adopt-on-conflict` | `external-id` | Set `off`. A group create that gets `409` then fails, as upstream. |
 
 Every other new setting is off by default, or matches upstream. For the
 full list of settings and their defaults, see

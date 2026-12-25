@@ -536,6 +536,12 @@ public class ScimClient {
         }
         WireResult<Group> response = postResource(adapter);
         if (!response.isOk()) {
+            String serverId = response.status() == 409 ? findAdoptable(adapter) : null;
+            if (serverId != null) {
+                // No replace: this adapter has no members, and reading them can re-import LDAP users.
+                adoptMapping(adapter, serverId);
+                return;
+            }
             LOGGER.warnf("Failed to provision group %s: HTTP %d %s",
                     adapter.getId(), response.status(), response.detail());
             return;
@@ -582,8 +588,8 @@ public class ScimClient {
      * Also purges any DEACTIVATED_AT tombstone with this resource's external
      * id; see {@link #purgeDeactivatedTombstones}.
      *
-     * <p>A user create that got 409 can adopt the existing server user instead;
-     * see {@link #adoptOnConflict}.
+     * <p>A user or group create that got 409 can adopt the existing server
+     * resource instead; see {@link #adoptOnConflict}.
      *
      * @return true if the mapping was applied and saved.
      * @throws InvalidResponseFromScimEndpointException if the POST was rejected
@@ -592,7 +598,7 @@ public class ScimClient {
     // package-private for tests
     <S extends ResourceNode> boolean handleCreateResponse(Adapter<?, S> adapter, WireResult<S> response) {
         if (!response.isOk()) {
-            if (response.status() == 409 && adapter instanceof UserAdapter user && adoptOnConflict(user)) {
+            if (response.status() == 409 && adoptOnConflict(adapter)) {
                 return true;
             }
             throw new InvalidResponseFromScimEndpointException(
@@ -617,96 +623,142 @@ public class ScimClient {
     }
 
     /**
-     * Links a user whose create got 409 to the server user that already
-     * exists. Looks the user up by externalId, which the plugin sets to the
-     * Keycloak user id, and then by userName when the setting allows it. Adopts
-     * only one match that no other user owns. Then saves the mapping and sends
-     * a replace, so the server user matches Keycloak. The body hash stays empty,
-     * as after a create. At most two lookups, each with the create retries; no loop.
+     * Links a user or group whose create got 409 to the server resource that
+     * already exists (see {@link #findAdoptable}). Saves the mapping and sends
+     * a replace, so the server resource matches Keycloak. A group replace
+     * sends the full member list, as a sync does. The body hash stays empty,
+     * as after a create.
      *
      * @return true when the mapping is saved and the replace sent; false after
      *     a WARN that names the reason
      * @throws ScimPropagationException if a lookup has a transport failure or
      *     the replace fails. The mapping is saved in the caller's transaction.
      */
-    private boolean adoptOnConflict(UserAdapter adapter) {
-        var mode = ScimSettings.of(model).usersAdoptOnConflict();
-        if (mode == ScimSettings.AdoptOnConflict.OFF) {
+    private boolean adoptOnConflict(Adapter<?, ?> adapter) {
+        String serverId = findAdoptable(adapter);
+        if (serverId == null) {
             return false;
         }
-        var found = findUsers(adapter, "externalId", adapter.getId());
-        // A server that rejects the externalId filter can still accept a userName filter.
-        if ((found == null || found.isEmpty()) && mode == ScimSettings.AdoptOnConflict.EXTERNAL_ID_OR_USERNAME) {
-            found = findUsers(adapter, "userName", adapter.toSCIM(false).getUserName().orElse(null));
+        adoptMapping(adapter, serverId);
+        if (adapter instanceof GroupAdapter group) {
+            group.patchMembers = true;
+        }
+        replaceApplied(adapter, adapter.toMapping());
+        return true;
+    }
+
+    private void adoptMapping(Adapter<?, ?> adapter, String serverId) {
+        adapter.setExternalId(serverId);
+        adapter.saveMapping();
+        LOGGER.infof("SCIM create of %s %s got 409; adopted the server resource %s",
+            adapter.getType(), adapter.getId(), serverId);
+    }
+
+    /**
+     * Finds the server resource that a create got 409 for. Looks it up by
+     * externalId, which the plugin sets to the Keycloak id, and then by
+     * userName or displayName when the setting allows it. Accepts only one
+     * match that no other resource of this component owns. At most two
+     * lookups, each with the create retries; no loop.
+     *
+     * @return the server id to adopt; null after a WARN that names the reason
+     * @throws ScimPropagationException if a lookup has a transport failure
+     */
+    private String findAdoptable(Adapter<?, ?> adapter) {
+        var settings = ScimSettings.of(model);
+        String secondAttribute = null;
+        String secondValue = null;
+        if (adapter instanceof UserAdapter user) {
+            var mode = settings.usersAdoptOnConflict();
+            if (mode == ScimSettings.AdoptOnConflict.OFF) {
+                return null;
+            }
+            if (mode == ScimSettings.AdoptOnConflict.EXTERNAL_ID_OR_USERNAME) {
+                secondAttribute = "userName";
+                secondValue = user.toSCIM(false).getUserName().orElse(null);
+            }
+        } else if (adapter instanceof GroupAdapter group) {
+            var mode = settings.groupsAdoptOnConflict();
+            if (mode == ScimSettings.GroupAdoptOnConflict.OFF) {
+                return null;
+            }
+            if (mode == ScimSettings.GroupAdoptOnConflict.EXTERNAL_ID_OR_DISPLAY_NAME) {
+                secondAttribute = "displayName";
+                secondValue = group.getDisplayName();
+            }
+        } else {
+            return null;
+        }
+        List<? extends ResourceNode> found = findResources(adapter, "externalId", adapter.getId());
+        // A server that rejects the externalId filter can still accept the second filter.
+        if ((found == null || found.isEmpty()) && secondAttribute != null) {
+            found = findResources(adapter, secondAttribute, secondValue);
         }
         if (found == null) {
             return notAdopted(adapter, "the lookup failed");
         }
         if (found.size() != 1) {
-            return notAdopted(adapter, found.isEmpty() ? "no server user matches" : "more than one server user matches");
+            return notAdopted(adapter, found.isEmpty() ? "no server resource matches" : "more than one server resource matches");
         }
-        var serverUser = found.getFirst();
-        String serverId = serverUser.getId().orElse(null);
+        var serverResource = found.getFirst();
+        String serverId = serverResource.getId().orElse(null);
         if (serverId == null || serverId.isBlank()) {
-            return notAdopted(adapter, "the server user has no id");
+            return notAdopted(adapter, "the server resource has no id");
         }
-        String owner = serverUser.getExternalId().orElse("");
+        String owner = serverResource.getExternalId().orElse("");
         if (!owner.isEmpty() && !owner.equals(adapter.getId())) {
-            return notAdopted(adapter, "the server user " + serverId + " has the externalId of another user");
+            return notAdopted(adapter, "the server resource " + serverId + " has the externalId of another " + adapter.getType());
         }
         if (!adapter.query("findByExternalId", serverId).getResultList().isEmpty()) {
-            return notAdopted(adapter, "another user of this component maps to the server user " + serverId);
+            return notAdopted(adapter, "another " + adapter.getType() + " of this component maps to the server resource " + serverId);
         }
-        adapter.setExternalId(serverId);
-        adapter.saveMapping();
-        LOGGER.infof("SCIM create of user %s got 409; adopted the server user %s", adapter.getId(), serverId);
-        replaceApplied(adapter, adapter.toMapping());
-        return true;
+        return serverId;
     }
 
-    private boolean notAdopted(UserAdapter adapter, String reason) {
-        LOGGER.warnf("SCIM create of user %s got 409 on component %s; not adopting: %s",
-            adapter.getId(), model.getId(), reason);
-        return false;
+    private String notAdopted(Adapter<?, ?> adapter, String reason) {
+        LOGGER.warnf("SCIM create of %s %s got 409 on component %s; not adopting: %s",
+            adapter.getType(), adapter.getId(), model.getId(), reason);
+        return null;
     }
 
     /**
-     * Finds the server users whose {@code attribute} equals {@code value}. Asks
-     * for at most two: enough to see that a match is not unique. A server that
-     * ignores the filter can list a user that does not match, so one listed
-     * user must have the value. userName compares without case (RFC 7643).
+     * Finds the server resources whose {@code attribute} equals {@code value}.
+     * Asks for at most two: enough to see that a match is not unique. A server
+     * that ignores the filter can list a resource that does not match, so one
+     * listed resource must have the value. Only externalId compares with case;
+     * RFC 7643 sets caseExact false for userName and a group's displayName.
      *
-     * @return the listed users; empty when none matches; null when the server
-     *     rejects the lookup
+     * @return the listed resources; empty when none matches; null when the
+     *     server rejects the lookup
      */
-    private List<User> findUsers(UserAdapter adapter, String attribute, String value) {
+    private <S extends ResourceNode> List<S> findResources(Adapter<?, S> adapter, String attribute, String value) {
         if (value == null || value.isEmpty()) {
             return List.of();
         }
         var request = ScimWire.find(adapter.getSCIMEndpoint(), attribute, value, 2);
         var retry = registry.retry("create");
-        WireResult<ListResponse<User>> response;
+        WireResult<ListResponse<S>> response;
         try {
-            response = timed("User", "find", () -> retry.executeSupplier(
-                () -> ScimWire.parseList(request, transport().send(request, timeouts), User.class)));
+            response = timed(adapter.getType(), "find", () -> retry.executeSupplier(
+                () -> ScimWire.parseList(request, transport().send(request, timeouts), adapter.getResourceClass())));
         } catch (RuntimeException e) {
             throw classifyCrudFailure("find " + adapter.getId(), e);
         }
         if (!response.isOk() || response.resource() == null) {
-            LOGGER.warnf("SCIM lookup of user %s by %s failed: HTTP %d %s",
-                adapter.getId(), attribute, response.status(), response.detail());
+            LOGGER.warnf("SCIM lookup of %s %s by %s failed: HTTP %d %s",
+                adapter.getType(), adapter.getId(), attribute, response.status(), response.detail());
             return null;
         }
-        var users = response.resource().getListedResources();
-        if (users.size() == 1) {
-            var listed = "userName".equals(attribute)
-                ? users.getFirst().getUserName().filter(value::equalsIgnoreCase)
-                : users.getFirst().getExternalId().filter(value::equals);
-            if (listed.isEmpty()) {
+        var listed = response.resource().getListedResources();
+        if (listed.size() == 1) {
+            var node = listed.getFirst().get(attribute);
+            String actual = node == null ? null : node.textValue();
+            boolean matches = "externalId".equals(attribute) ? value.equals(actual) : value.equalsIgnoreCase(actual);
+            if (!matches) {
                 return List.of();
             }
         }
-        return users;
+        return listed;
     }
 
     /**

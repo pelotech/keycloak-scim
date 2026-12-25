@@ -179,12 +179,14 @@ deferred until a concrete identity provider needs it.
   README). The user replaces of a SCIM sync can use `/Bulk` too (opt-in,
   `users-bulk-replace`). Every other change still sends one HTTP
   request.
-- **Adopt an existing server user on a create `409`.** _Done._ A user
-  create that gets `409` looks up the server user by `externalId` (and
-  by `userName` with `users-adopt-on-conflict=external-id-or-username`).
-  It adopts one match that no other user owns, saves the mapping and
-  sends a replace. This covers the single path and a `409` operation in
-  a `/Bulk` create. Groups are not adopted.
+- **Adopt an existing server user or group on a create `409`.** _Done._
+  A user create that gets `409` looks up the server user by `externalId`
+  (and by `userName` with
+  `users-adopt-on-conflict=external-id-or-username`). It adopts one
+  match that no other user owns, saves the mapping and sends a replace.
+  This covers the single path and a `409` operation in a `/Bulk` create.
+  A group create does the same with `groups-adopt-on-conflict` (second
+  lookup by `displayName`), and sends the group with all its members.
 
 ## Performance / observability
 
