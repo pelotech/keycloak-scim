@@ -327,8 +327,8 @@ calls into one SCIM `/Bulk` request.
 component, set `users-bulk-create = true` (*Admin Console → your SCIM
 provider → config*, or the component API). Tune the batch size with
 `users-bulk-batch-size` on the same component. The
-default is `20`. Set it to at most your SCIM server's advertised
-`maxOperations`. With `users-bulk-replace = true`, a SCIM sync also
+default is `20`. The plugin caps it at the `maxOperations` that the SCIM
+server gives in `/ServiceProviderConfig`. With `users-bulk-replace = true`, a SCIM sync also
 sends its user replaces in `/Bulk` requests of the same size. Delete
 and group-membership calls still go one at a time. Bulk creates need a
 SCIM server that supports `/Bulk`. Bulk replaces fall back to one

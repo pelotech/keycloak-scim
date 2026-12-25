@@ -205,7 +205,7 @@ there is a concrete need:
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
 | `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
-| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates and replaces). Set it at or below the server's `maxOperations`. It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates and replaces). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -288,10 +288,12 @@ operations into SCIM `/Bulk` requests, instead of one `POST /Users` for
 each user.
 
 - The SCIM server must support `/Bulk`.
-- Set `users-bulk-batch-size` at or below the server's
-  `maxOperations`. An oversize request gets a `413` or `400` for the
-  whole request, and its creates are lost for that round. The plugin
-  does not find this limit on its own.
+- The plugin caps `users-bulk-batch-size` at the server's
+  `maxOperations`. See
+  [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
+  A server with no `maxOperations` in its document can still refuse a
+  large request with a `413` or `400` for the whole request. Then its
+  creates are lost for that round.
 - The bulk lane takes up to `bulk-drain-size` operations from its queue
   at once, for all components. It groups them by component, and sends
   each group in requests of at most that component's
@@ -327,16 +329,44 @@ operations are `PATCH`.
   the failed users again.
 - A `404` for one operation sends that user again on its own. As
   without the setting, the plugin creates the user again.
+- A server that says it has no `/Bulk` gets one request per user, and
+  no `/Bulk` request. The batch size is capped at the server's
+  `maxOperations`. See
+  [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
 - When the server rejects the whole request with a `4xx` other than
   `429`, or a `501`, the plugin sends the users of that batch one at a
-  time. So a server without `/Bulk` still gets every change, at the
-  cost of one rejected request per batch. A `5xx` or a `429` fails each
-  user of the batch.
+  time. So a server without `/Bulk` still gets every change. After a
+  `404`, `405` or `501`, the next batches skip `/Bulk` for one hour. A
+  `413` (request too large) only falls back for that batch, so every
+  batch costs one refused request and then one request per user. This
+  is slow. Lower `users-bulk-batch-size` if you see it. A `5xx` or a
+  `429` fails each user of the batch.
 - Creates do not change. They still go one at a time, or through the
   bulk lane with `users-bulk-create`.
 - Group sends do not use `/Bulk`.
 - The sync uses a 10-second read timeout. Set `users-bulk-batch-size`
   so that the server can answer one batch in that time.
+
+#### How the plugin learns about /Bulk
+
+Before the first `/Bulk` request of a component, the plugin reads
+`GET {endpoint}/ServiceProviderConfig` (RFC 7643, section 5). It sends
+the same auth headers and uses the same timeouts as other requests. It
+keeps the result on each node for one hour. A change of `endpoint`
+reads the document again.
+
+- `bulk.supported` is `false`: user replaces go one at a time, and the
+  plugin sends no `/Bulk` request.
+- `bulk.maxOperations` is above 0: the batch size is the smaller of
+  `users-bulk-batch-size` and `maxOperations`. This applies to creates
+  and replaces.
+- The read fails, or the document has no `bulk` part: the plugin tries
+  `/Bulk` and falls back as described above. It logs the failure once,
+  and reads the document again after one hour.
+- A `/Bulk` request that gets `404`, `405` or `501` marks the component
+  as "no `/Bulk`" for one hour, also when the document said yes.
+- The plugin does not use `bulk.maxPayloadSize`. A request larger than
+  that limit gets a `413`.
 
 ### Groups
 
@@ -1309,6 +1339,7 @@ cost almost nothing and show nowhere.
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
 | `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks and bulk lane creates. |
 | `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
+| `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create` or `bulk_replace`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
 | `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |
 | `executor_*{name="scim-dispatch"}` | Micrometer executor meters | `name` | The dispatch pool: active threads, queued tasks, completed tasks. They show after the first async task. |
 
@@ -1316,10 +1347,13 @@ Tag values:
 
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
   `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
-  PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`.
-- `resource`: `User` or `Group`.
+  PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`,
+  `read` (the read of `/ServiceProviderConfig`).
+- `resource`: `User`, `Group`, or `ServiceProviderConfig`.
 - `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
-  (5xx), `transport_error` (no response, for example a timeout).
+  (5xx), `transport_error` (no response, for example a timeout). On
+  `keycloak_scim_bulk_operations_total`, `missing` means that the
+  response had no operation for that user.
 - `realm`: the realm name.
 - `component`: the SCIM provider component ID.
 
@@ -1338,6 +1372,9 @@ sum by (component) (rate(keycloak_scim_requests_seconds_count{outcome!="success"
 # Mean time of a user create
 rate(keycloak_scim_requests_seconds_sum{operation="create"}[5m])
   / rate(keycloak_scim_requests_seconds_count{operation="create"}[5m])
+
+# Failed operations inside /Bulk requests, per component
+sum by (component) (rate(keycloak_scim_bulk_operations_total{outcome!="success"}[5m]))
 ```
 
 ## User attributes the plugin uses
