@@ -296,7 +296,8 @@ Federation against the FreeIPA or OpenLDAP container, with
    SCIM server received a POST.
 2. Modify a mapped user in LDAP. Run `triggerChangedUsersSync`. Check for
    a PUT or PATCH according to `users-update-method`.
-3. In a test realm, let an initial create fail with HTTP 409. Enable
+3. In a test realm, set `users-adopt-on-conflict=off` and let an
+   initial create fail with HTTP 409. Enable
    `users-create-on-update` and run changed-users and full LDAP syncs.
    Verify that neither retries the unmapped user's POST. Configure the
    test receiver to accept creates, then run a SCIM provider refresh and

@@ -1,12 +1,15 @@
 package sh.libre.scim.wire;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import de.captaingoldfish.scim.sdk.common.request.BulkRequest;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode;
 import de.captaingoldfish.scim.sdk.common.response.ErrorResponse;
 import de.captaingoldfish.scim.sdk.common.response.ListResponse;
 import de.captaingoldfish.scim.sdk.common.utils.JsonHelper;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.OptionalLong;
 import java.util.function.Function;
 
@@ -45,6 +48,18 @@ public final class ScimWire {
     /** One page of a list. {@code startIndex} starts at 1, as in RFC 7644. */
     public static WireRequest list(String endpoint, long startIndex, int count) {
         return new WireRequest(WireOp.LIST, "/" + endpoint + "?startIndex=" + startIndex + "&count=" + count, null);
+    }
+
+    /**
+     * A search for the resources whose {@code attribute} equals {@code value}
+     * (RFC 7644, section 3.4.2.2). The value is a JSON string, so quotes and
+     * backslashes are escaped. At most {@code count} resources come back.
+     */
+    public static WireRequest find(String endpoint, String attribute, String value, int count) {
+        String filter = attribute + " eq " + new TextNode(value);
+        // URLEncoder writes a space as "+"; a query string needs "%20" to be safe on every server.
+        String encoded = URLEncoder.encode(filter, StandardCharsets.UTF_8).replace("+", "%20");
+        return new WireRequest(WireOp.LIST, "/" + endpoint + "?filter=" + encoded + "&count=" + count, null);
     }
 
     /** The server's /ServiceProviderConfig document (RFC 7644, section 4). */

@@ -187,7 +187,7 @@ class ScimClientBulkCreateTest {
         var client = client(r -> new WireResponse(404, "{}"));
         var single = client.transport;
         client.transport = (request, timeouts) -> request.op() == WireOp.CREATE && request.body().contains("name-u1")
-            ? new WireResponse(409, "{}") : single.send(request, timeouts);
+            ? new WireResponse(400, "{}") : single.send(request, timeouts);
 
         var result = client.bulkCreateUsers(ops("u1", "u2"));
 

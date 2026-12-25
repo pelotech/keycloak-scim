@@ -192,7 +192,7 @@ to the left. The default is `keep-change`.
 | --- | --- | --- | --- |
 | Successful recovery | No SCIM rollback | Same | Same |
 | Missing mapping when recovery is off or disallowed | No SCIM rollback | Same | Rollback |
-| HTTP 409 uniqueness conflict | No SCIM rollback | Same | Rollback |
+| HTTP 409 uniqueness conflict that the plugin does not adopt | No SCIM rollback | Same | Rollback |
 | Permanent mapping failure or invalid successful create response | No SCIM rollback | Same | Rollback |
 | Transient database failure during recovery | No SCIM rollback | Rollback | Same |
 | HTTP 429 or 5xx from the destination | No SCIM rollback | Rollback | Same |
@@ -221,9 +221,11 @@ for endpoint responses and multi-destination risks.
 
 A repeated POST can create a duplicate. Recovery uses the existing
 authentication and create retry limits. It cannot guarantee exactly-once
-creation. HTTP 409 remains a failure. The plugin does not retry that
-conflict, adopt an account by username or email, or save a mapping from a
-rejected response.
+creation. On HTTP 409, the plugin can adopt the existing server user; see
+[When a create gets 409](configuration.md#when-a-create-gets-409). A 409
+that it does not adopt remains a failure. The plugin does not retry that
+conflict, adopt an account by email, or save a mapping from a rejected
+response.
 
 If a response is lost, a mapping save fails, or Keycloak rolls back after
 a successful POST, the remote account can survive without a local mapping.

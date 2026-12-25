@@ -202,6 +202,7 @@ there is a concrete need:
 | `users-update-method` | list | `put` | How the plugin updates a user that exists on the server. Options: `put`, `patch`. `put` sends the whole user. `patch` sends a PATCH that replaces `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension attributes. An attribute with no value is left out. A PATCH does not send `roles`, so a component that sends [SCIM roles](#scim-roles) must use `put`. |
 | `users-create-on-update` | boolean | `false` | When on, an eligible interactive update of a user with no mapping sends `POST /Users`. This includes a disabled user, with `active: false`. When off, a missing mapping is an error (`InconsistentScimMappingException`). The server can already have this user, so check how it treats a repeated create first. See [recovery scenarios](missing-user-mappings.md#which-operations-can-provision-a-user). |
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
+| `users-adopt-on-conflict` | list | `external-id` | What the plugin does when a user create gets HTTP `409`, because the server already has the user. Options: `external-id`, `external-id-or-username`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
 | `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
@@ -217,6 +218,39 @@ Even with `users-create-on-update` off, review the
 [upgrade impact](missing-user-mappings.md#upgrade-impact-even-with-recovery-off)
 for create response IDs, duplicate mappings, membership order, and
 admin rollback.
+
+#### When a create gets 409
+
+A `409` on a user create means that the server already has the user. For
+example, a retried `/Bulk` request sends a create that the server applied
+before it failed. With `users-adopt-on-conflict` set to `external-id`
+(the default), the plugin then sends
+`GET /Users?filter=externalId eq "<Keycloak user id>"&count=2`. The
+plugin sets `externalId` to the Keycloak user id, so a match is a user
+that this Keycloak user made. With `external-id-or-username`, and no
+match by `externalId`, the plugin also sends a lookup by `userName`. Use
+it only when no other system writes users to this server: a match by
+`userName` can link the wrong account.
+
+The plugin adopts the server user only when all these are true:
+
+- The lookup lists exactly one user, and that user has the value the
+  plugin asked for. `userName` compares without case.
+- The server user has an `id`.
+- Its `externalId` is empty or is this Keycloak user id.
+- No other mapping of this component points to that server user.
+
+Then the plugin saves the mapping and sends a replace (`PUT`, or `PATCH`
+with `users-update-method=patch`), so the server user matches Keycloak.
+The adopt counts as a create. Otherwise the create fails as before, and
+a WARN names the reason. Each `409` costs at most two lookups. The
+`keycloak_scim_requests_seconds` timer records them with
+`operation=find`. Groups are not adopted. With `off`, a `409` is a
+failure.
+
+If the replace fails, the create counts as failed. A sync and the
+`/Bulk` lane keep the mapping. A failed event rolls it back, and the next
+create of that user adopts again.
 
 #### When a user is removed
 
@@ -304,10 +338,8 @@ each user.
   user creates it too.
 - The plugin retries the whole request after a `5xx` or a transport
   error. A server that applied some creates before it failed sees them
-  again, and can answer `409` for them. A `409` counts as a failure, and
-  the plugin does not link the user to the existing server user. A sync
-  with `sync-import-mode=match-only` links it by username or email. See
-  the [roadmap](roadmap.md).
+  again, and can answer `409` for them. The plugin then adopts the
+  existing server user. See [When a create gets 409](#when-a-create-gets-409).
 - The bulk lane takes up to `bulk-drain-size` operations from its queue
   at once, for all components. It groups them by component, and sends
   each group in requests of at most that component's
@@ -1370,7 +1402,8 @@ Tag values:
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
   `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
   PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`,
-  `read` (the read of `/ServiceProviderConfig`).
+  `read` (the read of `/ServiceProviderConfig`), `find` (a user lookup
+  after a create `409`).
 - `resource`: `User`, `Group`, or `ServiceProviderConfig`.
 - `outcome`: `success` (2xx), `client_error` (4xx), `server_error`
   (5xx), `transport_error` (no response, for example a timeout). On
