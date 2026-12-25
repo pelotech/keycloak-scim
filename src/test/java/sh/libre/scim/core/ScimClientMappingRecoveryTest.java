@@ -31,6 +31,8 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.UserProvider;
 import org.keycloak.services.DefaultKeycloakTransactionManager;
+import org.keycloak.tracing.NoopTracingProvider;
+import org.keycloak.tracing.TracingProvider;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.TransientScimMappingException;
@@ -81,6 +83,8 @@ class ScimClientMappingRecoveryTest {
         cfg.putSingle("user-provision-on-update", "true");
         component.setConfig(cfg);
         session = mock(KeycloakSession.class);
+        // Keycloak 26.5 transactions trace each commit and rollback.
+        when(session.getProvider(TracingProvider.class)).thenReturn(new NoopTracingProvider());
         var context = mock(KeycloakContext.class);
         var realm = mock(RealmModel.class);
         when(session.getContext()).thenReturn(context);

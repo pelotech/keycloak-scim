@@ -10,6 +10,8 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.ModelException;
 import org.keycloak.services.DefaultKeycloakTransactionManager;
+import org.keycloak.tracing.NoopTracingProvider;
+import org.keycloak.tracing.TracingProvider;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -27,6 +29,8 @@ class ScimDispatcherTransactionTest {
     @BeforeEach
     void setUp() {
         session = mock(KeycloakSession.class);
+        // Keycloak 26.5 transactions trace each commit and rollback.
+        when(session.getProvider(TracingProvider.class)).thenReturn(new NoopTracingProvider());
         var attributes = new HashMap<String, Object>();
         when(session.getAttribute(anyString())).thenAnswer(i -> attributes.get(i.getArgument(0)));
         doAnswer(i -> { attributes.put(i.getArgument(0), i.getArgument(1)); return null; })

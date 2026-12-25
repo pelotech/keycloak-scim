@@ -7,8 +7,10 @@ guava = "31.1-jre"
 jakarta-persistence = "3.2.0"
 jakarta-ws-rs = "4.0.0"
 junit = "5.14.5"
-keycloak = "26.0.8"
-# The 26.0.8 version. The plugin then uses only the APIs that every supported Keycloak has.
+keycloak = "26.5.7"
+# The 26.5.7 version (the oldest supported Keycloak). The plugin then uses only the APIs that every supported Keycloak has.
+# The admin client (tests only) has its own version line, which works with every 26.x server.
+keycloak-admin-client = "26.0.8"
 micrometer = "1.13.5"
 mockito = "5.25.0"
 nimbus-jose-jwt = "9.48"
@@ -30,7 +32,7 @@ guava = { module = "com.google.guava:guava", version.ref = "guava" }
 jakarta-persistence = { module = "jakarta.persistence:jakarta.persistence-api", version.ref = "jakarta-persistence" }
 jakarta-ws-rs = { module = "jakarta.ws.rs:jakarta.ws.rs-api", version.ref = "jakarta-ws-rs" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-keycloak-admin-client = { module = "org.keycloak:keycloak-admin-client", version.ref = "keycloak" }
+keycloak-admin-client = { module = "org.keycloak:keycloak-admin-client", version.ref = "keycloak-admin-client" }
 keycloak-core = { module = "org.keycloak:keycloak-core", version.ref = "keycloak" }
 keycloak-ldap-federation = { module = "org.keycloak:keycloak-ldap-federation", version.ref = "keycloak" }
 keycloak-model-jpa = { module = "org.keycloak:keycloak-model-jpa", version.ref = "keycloak" }
