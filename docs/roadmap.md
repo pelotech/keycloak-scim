@@ -141,15 +141,14 @@ deferred until a concrete identity provider needs it.
 
 ## Resilience
 
-- **Drain the SCIM queue on shutdown.** Done in 2.0, off by default.
-  The node option `shutdown-drain-seconds` turns it on. Each plugin
-  factory's `close()` starts it; the first one does the work. Measured:
-  Keycloak can stop its realm cache before it closes the plugin, so the
-  queued tasks fail. On 26.0.8 that happened in every start. On 26.8.3
-  it changed from one start to the next. The changed users sync repairs
-  the lost work, memberships included (2.0). Next step: on 26.8.3 and
-  later, declare the cache provider in `ProviderFactory.dependsOn()` so
-  that Keycloak closes the plugin first. See the
+- **Drain the SCIM queue on shutdown.** _Done_ in 2.0, on by default
+  (`shutdown-drain-seconds`, default 10). Each plugin factory's
+  `close()` starts it; the first one does the work. The reconcile
+  factory declares the JPA, Infinispan, and HTTP client providers in
+  `ProviderFactory.dependsOn()`, so Keycloak closes the plugin before
+  them. On 26.5.7 and 26.8.3, every queued task was sent in each start.
+  The changed users sync repairs what a stop still loses, memberships
+  included. See the
   [release 2.0 design](superpowers/specs/2026-12-24-release-2.0-design.md),
   part 5.
 - **SCIM-endpoint 5xx/429 retry.** _Done._ The SCIM SDK returns a 5xx

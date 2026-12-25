@@ -69,8 +69,8 @@ class ScimDispatcherDrainTest {
     }
 
     @Test
-    void theDefaultLeavesTheDrainOff() {
-        NodeSettings.install(NodeSettings.read(k -> null, k -> null));
+    void zeroTurnsTheDrainOff() {
+        NodeSettings.install(NodeSettings.read(k -> "shutdown-drain-seconds".equals(k) ? "0" : null, k -> null));
         try {
             ScimDispatcher.drainOnShutdown();
 

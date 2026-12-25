@@ -1,10 +1,16 @@
 package sh.libre.scim.reconcile;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import sh.libre.scim.core.ScimDispatcher;
 
 import org.keycloak.Config;
+import org.keycloak.connections.httpclient.HttpClientProvider;
+import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
+import org.keycloak.provider.Provider;
 import org.keycloak.services.resource.RealmResourceProvider;
 import org.keycloak.services.resource.RealmResourceProviderFactory;
 
@@ -30,6 +36,24 @@ public class ScimReconcileResourceProviderFactory implements RealmResourceProvid
     @Override
     public void postInit(KeycloakSessionFactory factory) {
         // no-op
+    }
+
+    /**
+     * The providers a queued SCIM task needs. Keycloak closes this factory,
+     * and with it the drain, before them. See the shutdown drain in
+     * {@link ScimDispatcher#drainOnShutdown()}.
+     */
+    @Override
+    public Set<Class<? extends Provider>> dependsOn() {
+        var types = new HashSet<Class<? extends Provider>>(Set.of(JpaConnectionProvider.class, HttpClientProvider.class));
+        try {
+            // Not on the compile classpath. Its close stops all caches, also the realm cache.
+            types.add(Class.forName("org.keycloak.connections.infinispan.InfinispanConnectionProvider")
+                .asSubclass(Provider.class));
+        } catch (ClassNotFoundException e) {
+            // No Infinispan, so no cache to keep open.
+        }
+        return types;
     }
 
     @Override

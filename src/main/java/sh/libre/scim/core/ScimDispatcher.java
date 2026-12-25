@@ -167,10 +167,10 @@ public class ScimDispatcher implements AutoCloseable {
 
     /**
      * Drains the SCIM queues once, when the node stops. Every factory of the
-     * plugin calls this from its close(). Keycloak closes the factories in no
-     * fixed order, so the first one to close does the work, and the JPA
-     * factory has then more chance to be still open. The later calls return
-     * at once.
+     * plugin calls this from its close(), and the first one to close does
+     * the work. The later calls return at once. Keycloak closes the
+     * reconcile factory before the providers in its dependsOn(), so the
+     * drain runs while they are open.
      *
      * <p>It stops the intake first: a new task runs on the caller's thread.
      * Then it waits up to {@code shutdown-drain-seconds} for the queues to
