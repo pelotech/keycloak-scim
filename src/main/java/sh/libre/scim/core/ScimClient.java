@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -695,24 +694,29 @@ public class ScimClient {
     }
 
     /**
-     * Clears a user's body hash after an event sent that user. The event's
-     * body may differ from the one the hash describes. The hash becomes a
-     * fresh value that never equals a real hash, so the next role refresh
-     * sends the user. The value is not null, because a refresh that read null
-     * could then write over the clear. The write goes to the managed row, so
-     * a later flush in this transaction cannot restore the old value. Runs in
-     * the caller's transaction.
+     * Clears a body hash after an event sent the resource. The event's body
+     * may differ from the one the hash describes. The hash becomes a fresh
+     * value that never equals a real hash, so the next role refresh or
+     * changed sync sends the resource. The value is not null, because a
+     * refresh that read null could then write over the clear. The write goes
+     * to the managed row, so a later flush in this transaction cannot restore
+     * the old value. Runs in the caller's transaction.
      */
     // package-private so a test can stub it
     void clearBodyHash(Adapter<?, ?> adapter) {
-        if (!"User".equals(adapter.getType())) {
-            return;
-        }
-        // ScimBodyHash gives 64 lowercase hex characters. The marker has a '-',
-        // so it never equals one.
         for (var row : adapter.query("findById", adapter.getId()).getResultList()) {
-            row.setBodyHash("cleared-" + UUID.randomUUID());
+            row.setBodyHash(ScimBodyHash.cleared());
         }
+    }
+
+    /**
+     * Clears the body hash of a group whose membership send this client made
+     * outside an event, so the next changed sync sends the group's members.
+     */
+    public void clearGroupBodyHash(String groupId) {
+        var adapter = getAdapter(GroupAdapter::new);
+        adapter.setId(groupId);
+        clearBodyHash(adapter);
     }
 
     /**

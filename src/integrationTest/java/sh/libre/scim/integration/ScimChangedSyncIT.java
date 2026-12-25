@@ -1,5 +1,7 @@
 package sh.libre.scim.integration;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.any;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath;
@@ -107,6 +109,51 @@ class ScimChangedSyncIT extends IntegrationTestBase {
 
         changedSync(r);
         assertEquals(afterCreate + 1, groupRequests(), "the sync after the repair sends nothing");
+    }
+
+    /**
+     * An add is sent, and the send of the remove that follows fails. The
+     * changes cancel out, so Keycloak's members equal the last sync, but the
+     * server keeps the member. Each membership change clears the group hash,
+     * so the next changed sync still sends the group.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"patch", "put"})
+    void aChangedSyncRepairsALostRemoveAfterChangesThatCancelOut(String method) {
+        String aExternalId = stubScimUserCreateOkFor("cl-a");
+        String bExternalId = stubScimUserCreateOkFor("cl-b");
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        stubScimGroupUpdateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-update-method", method);
+        });
+        String aId = createAdminUser(r.realm(), "cl-a", "cl-a@test.local");
+        String bId = createAdminUser(r.realm(), "cl-b", "cl-b@test.local");
+        String groupId = createGroup(r.realm(), "cl-team");
+        r.realm().users().get(aId).joinGroup(groupId);
+        changedSync(r);
+        enableScimEventListener(r.realm());
+
+        r.realm().users().get(bId).joinGroup(groupId);
+        awaitScimIdle();
+        var failing = wireMock.stubFor(any(urlPathMatching("/Groups/.*"))
+            .willReturn(aResponse().withStatus(500)));
+        try {
+            r.realm().users().get(bId).leaveGroup(groupId);
+            awaitScimIdle();
+        } finally {
+            wireMock.removeStub(failing);
+        }
+        int aSends = memberListSends(method, aExternalId);
+        int bSends = memberListSends(method, bExternalId);
+
+        changedSync(r);
+
+        assertEquals(aSends + 1, memberListSends(method, aExternalId), "the changed sync sends the group's members");
+        assertEquals(bSends, memberListSends(method, bExternalId), "the members it sends do not include b");
     }
 
     @Test

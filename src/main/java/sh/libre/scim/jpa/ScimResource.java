@@ -18,6 +18,7 @@ import org.hibernate.annotations.DynamicUpdate;
 @Table(name = "SCIM_RESOURCE")
 @NamedQueries({
                 @NamedQuery(name = "findById", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and id = :id"),
+                @NamedQuery(name = "findInAllComponentsById", query = "from ScimResource where realmId = :realmId and type = :type and id = :id"),
                 @NamedQuery(name = "findByExternalId", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id"),
                 @NamedQuery(name = "findByComponentAndType", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type"),
                 @NamedQuery(name = "deleteDeactivatedByExternalId", query = "delete from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id and deactivatedAt is not null"),

@@ -63,8 +63,11 @@ final class ScimInternalEvents {
         } else if (event instanceof UserModel.UserRemovedEvent removed) {
             onUserRemoved(removed.getKeycloakSession(), removed.getRealm(), removed.getUser());
         } else if (event instanceof GroupModel.GroupMemberJoinEvent join) {
+            PendingChanges.groupMembersChanged(join.getKeycloakSession(), join.getRealm(), join.getGroup().getId());
             onMembership(join.getKeycloakSession(), join.getRealm(), join.getGroup(), join.getUser(), true);
         } else if (event instanceof GroupModel.GroupMemberLeaveEvent leave) {
+            PendingChanges.groupMembersChanged(leave.getKeycloakSession(), leave.getRealm(),
+                leave.getGroup().getId());
             onMembership(leave.getKeycloakSession(), leave.getRealm(), leave.getGroup(), leave.getUser(), false);
         } else if (event instanceof RoleModel.RoleGrantedEvent granted) {
             onRoleChange(granted.getKeycloakSession(), granted.getRealm(), granted.getUser());

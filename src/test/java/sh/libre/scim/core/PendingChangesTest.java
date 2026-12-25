@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -17,7 +18,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.TypedQuery;
 import org.junit.jupiter.api.Test;
+import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakContext;
@@ -32,6 +36,7 @@ import org.keycloak.models.cache.UserCache;
 import sh.libre.scim.core.PendingChanges.Membership;
 import sh.libre.scim.core.PendingChanges.Send;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.jpa.ScimResource;
 
 class PendingChangesTest {
 
@@ -192,6 +197,56 @@ class PendingChangesTest {
         model.setConfig(config);
         model.setId(id);
         return model;
+    }
+
+    @Test
+    void aGroupMembershipChangeClearsTheGroupHashOncePerSession() {
+        var r = realmWithCoalescing();
+        var rows = List.of(new ScimResource(), new ScimResource());
+        rows.forEach(row -> row.setBodyHash("a".repeat(64)));
+        var query = allComponentsQuery(rows);
+
+        PendingChanges.groupMembersChanged(session, r, "g1");
+        PendingChanges.groupMembersChanged(session, r, "g1");
+
+        verify(query, times(1)).getResultList();
+        verify(query).setParameter("type", "Group");
+        verify(query).setParameter("id", "g1");
+        assertThat(rows).allSatisfy(row -> assertThat(row.getBodyHash()).startsWith("cleared-"));
+    }
+
+    @Test
+    void eachChangedGroupIsClearedOnce() {
+        var r = realmWithCoalescing();
+        var query = allComponentsQuery(List.of());
+
+        PendingChanges.groupMembersChanged(session, r, "g1");
+        PendingChanges.groupMembersChanged(session, r, "g2");
+        PendingChanges.groupMembersChanged(session, r, "g1");
+
+        verify(query, times(2)).getResultList();
+    }
+
+    @Test
+    void aRealmThatSendsNoGroupsClearsNothing() {
+        var query = allComponentsQuery(List.of());
+
+        PendingChanges.groupMembersChanged(session, realm, "g1");
+
+        verify(query, never()).getResultList();
+    }
+
+    @SuppressWarnings("unchecked")
+    private TypedQuery<ScimResource> allComponentsQuery(List<ScimResource> rows) {
+        var jpa = mock(JpaConnectionProvider.class);
+        var em = mock(EntityManager.class);
+        TypedQuery<ScimResource> query = mock(TypedQuery.class);
+        when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpa);
+        when(jpa.getEntityManager()).thenReturn(em);
+        when(em.createNamedQuery("findInAllComponentsById", ScimResource.class)).thenReturn(query);
+        when(query.setParameter(anyString(), any())).thenReturn(query);
+        when(query.getResultList()).thenReturn(rows);
+        return query;
     }
 
     @Test

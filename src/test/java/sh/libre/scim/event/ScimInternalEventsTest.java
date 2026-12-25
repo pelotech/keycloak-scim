@@ -2,6 +2,7 @@ package sh.libre.scim.event;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.mock;
@@ -68,6 +69,25 @@ class ScimInternalEventsTest {
         ScimInternalEvents.onMembership(session, realm("scim"), group, null, true);
 
         verify(session, never()).setAttribute(anyString(), any());
+    }
+
+    /** Join and leave events clear the group hash, also without the scim listener. */
+    @Test
+    void joinAndLeaveEventsClearTheGroupHash() {
+        var realm = realm();
+        var join = mock(GroupModel.GroupMemberJoinEvent.class);
+        when(join.getKeycloakSession()).thenReturn(session);
+        when(join.getRealm()).thenReturn(realm);
+        when(join.getGroup()).thenReturn(group);
+        var leave = mock(GroupModel.GroupMemberLeaveEvent.class);
+        when(leave.getKeycloakSession()).thenReturn(session);
+        when(leave.getRealm()).thenReturn(realm);
+        when(leave.getGroup()).thenReturn(group);
+
+        ScimInternalEvents.onEvent(join);
+        ScimInternalEvents.onEvent(leave);
+
+        verify(session, times(2)).setAttribute(contains(".cleared.realm-1"), any());
     }
 
     /** A session that keeps its attributes and returns {@code listener} as the scim listener. */

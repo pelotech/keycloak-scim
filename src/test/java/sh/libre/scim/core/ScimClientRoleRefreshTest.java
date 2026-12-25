@@ -260,18 +260,17 @@ class ScimClientRoleRefreshTest {
     }
 
     @Test
-    void clearBodyHashDoesNothingForANonUser() {
+    void clearGroupBodyHashClearsTheGroupRow() {
         var client = new ScimClient(model, session);
         var row = new ScimResource();
         row.setBodyHash("a".repeat(64));
         when(findById.getResultList()).thenReturn(List.of(row));
-        var adapter = mock(Adapter.class);
-        when(adapter.getType()).thenReturn("Group");
 
-        client.clearBodyHash(adapter);
+        client.clearGroupBodyHash("g1");
 
-        assertThat(row.getBodyHash()).isEqualTo("a".repeat(64));
-        verify(adapter, never()).query(anyString(), anyString());
+        assertThat(row.getBodyHash()).isNotNull().doesNotMatch("[0-9a-f]{64}");
+        verify(findById).setParameter("type", "Group");
+        verify(findById).setParameter("id", "g1");
     }
 
     @Test

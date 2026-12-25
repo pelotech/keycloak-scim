@@ -184,6 +184,8 @@ class ScimLdapStorageMapperTest {
         consumer.accept(client, ws);
 
         verify(client).patchGroupMembership(any(), eq("B"), eq("u1"), eq(false));
+        verify(client).clearGroupBodyHash("B");
+        verify(client, never()).clearGroupBodyHash("A");
         // A is already propagated (in stored) -> NOT re-added (delta).
         verify(client, never()).ensureGroupMembership(any(), any(), any());
         verify(fed).setAttribute(any(), eq("u1"), eq("scim-propagated-groups-comp-1"),
@@ -297,6 +299,8 @@ class ScimLdapStorageMapperTest {
         consumer.accept(client, ws);
 
         verify(client).ensureGroupMembership(any(), eq("B"), eq("u1"));        // added
+        verify(client).clearGroupBodyHash("B");
+        verify(client, never()).clearGroupBodyHash("A");
         verify(client, never()).ensureGroupMembership(any(), eq("A"), eq("u1")); // already propagated
         verify(fed).setAttribute(any(), eq("u1"), eq("scim-propagated-groups-comp-1"),
                 argThat(l -> l.size() == 2 && l.contains("A") && l.contains("B")));

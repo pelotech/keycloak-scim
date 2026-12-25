@@ -14,6 +14,7 @@ ScimDeactivateReconcileIT 12
 ScimDeleteModeDeactivateIT 9
 ScimEffectiveRolesIT 75
 ScimExtensionAttributesIT 2
+ScimGroupCoalesceClusterIT 65
 ScimGroupPropagationIT 16
 ScimGroupReconcileIT 5
 ScimLdapGroupMembershipIT 5
