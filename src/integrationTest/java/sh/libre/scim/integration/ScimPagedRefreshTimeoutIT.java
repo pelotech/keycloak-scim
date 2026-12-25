@@ -10,7 +10,6 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import java.util.List;
 import java.util.UUID;
 
 import dasniko.testcontainers.keycloak.KeycloakContainer;
@@ -54,9 +53,7 @@ class ScimPagedRefreshTimeoutIT extends IntegrationTestBase {
 
     @BeforeAll
     static void startShortTimeoutKeycloak() {
-        shortTimeoutKeycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
-            .withProviderLibsFrom(List.of(PLUGIN_JAR))
-            .withNetwork(network)
+        shortTimeoutKeycloak = newKeycloak()
             .withEnv("JAVA_OPTS_APPEND",
                 "-Dquarkus.transaction-manager.default-transaction-timeout="
                     + TRANSACTION_TIMEOUT_SECONDS + "s");

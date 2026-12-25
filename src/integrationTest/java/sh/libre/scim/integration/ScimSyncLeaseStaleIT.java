@@ -4,7 +4,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.List;
 import java.util.UUID;
 
 import dasniko.testcontainers.keycloak.KeycloakContainer;
@@ -39,9 +38,7 @@ class ScimSyncLeaseStaleIT extends IntegrationTestBase {
 
     @BeforeAll
     static void startSimulateCrashKeycloak() {
-        simulateCrashKeycloak = new KeycloakContainer(KEYCLOAK_IMAGE)
-            .withProviderLibsFrom(List.of(PLUGIN_JAR))
-            .withNetwork(network)
+        simulateCrashKeycloak = newKeycloak()
             .withEnv("JAVA_OPTS_APPEND", "-Dscim.sync.lease.simulateCrash=true"
                 + " -Dscim.sync.lease.simulateCrashAgeSeconds=" + CRASH_AGE_SECONDS);
         simulateCrashKeycloak.start();

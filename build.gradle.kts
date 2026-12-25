@@ -1,4 +1,6 @@
+import java.security.MessageDigest
 import java.time.Duration
+import java.util.HexFormat
 
 plugins {
     java
@@ -104,13 +106,35 @@ tasks.withType<Test>().configureEach {
     }
 }
 
+// The integration and perf tests run Keycloak from one image, built here once
+// per run: -Dkeycloak.image with the plugin JAR and the Keycloak build step
+// done. The tag is a hash of the inputs, so a changed JAR gives a new image.
+val itBaseImage = System.getProperty("keycloak.image") ?: "quay.io/keycloak/keycloak:26.0.8"
+val itDockerfile = file("src/integrationTest/docker/Dockerfile")
+val itImageTag = providers.provider {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update(tasks.named<Jar>("shadowJar").get().archiveFile.get().asFile.readBytes())
+    digest.update(itDockerfile.readBytes())
+    digest.update(itBaseImage.toByteArray())
+    "keycloak-scim-it:" + HexFormat.of().formatHex(digest.digest()).take(16)
+}
+val integrationTestImage = tasks.register<Exec>("integrationTestImage") {
+    description = "Builds the Keycloak image for the integration tests."
+    group = "verification"
+    dependsOn("prepareDockerContext")
+    doFirst {
+        commandLine("docker", "build", "-q", "-t", itImageTag.get(), "--build-arg", "KEYCLOAK_IMAGE=$itBaseImage",
+            "-f", itDockerfile.path, layout.buildDirectory.dir("docker").get().asFile.path)
+    }
+}
+
 tasks.register<Test>("integrationTest") {
     description = "Runs integration tests."
     group = "verification"
     testClassesDirs = integrationTest.output.classesDirs
     classpath = integrationTest.runtimeClasspath
     shouldRunAfter(tasks.test)
-    dependsOn(tasks.named("shadowJar"))
+    dependsOn(tasks.named("shadowJar"), integrationTestImage)
     val shadowJarTask = tasks.named<Jar>("shadowJar")
     // docker-java ships with a default API version (1.32) that modern Docker
     // Engines reject. Pin to a version that all currently-supported engines accept.
@@ -118,8 +142,9 @@ tasks.register<Test>("integrationTest") {
     // Each fork has its own containers, network, and WireMock port, so
     // classes can run side by side. A class starts the directory server and
     // the SCIM sink it uses, and stops them after. One fork per two cores,
-    // at most four: two on a 4-vCPU CI runner, where each fork also holds a
-    // Keycloak heap.
+    // at most six: two on a 4-vCPU CI runner, where each fork also holds a
+    // Keycloak heap. On a 14-core laptop, six forks ran the suite about 15%
+    // faster than four.
     //
     // Two settings tune this:
     //   -PitForks=N              forks at a time (default: as above). Use 1
@@ -130,12 +155,13 @@ tasks.register<Test>("integrationTest") {
     //                            fork across classes; each class deletes its
     //                            realms at the end.
     maxParallelForks = providers.gradleProperty("itForks").map(String::toInt)
-        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4))
+        .getOrElse((Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 6))
     val sharedKeycloak = providers.gradleProperty("itSharedKeycloak").map(String::toBoolean).getOrElse(true)
     forkEvery = if (sharedKeycloak) 0 else 1
     systemProperty("it.sharedKeycloak", sharedKeycloak.toString())
-    // Forward the Keycloak image override (used by the CI matrix) and
-    // any other -D properties whose names we deliberately accept.
+    // Forward the Keycloak image override (used by the CI matrix), so a new
+    // image runs the tests again, and any other -D properties whose names we
+    // deliberately accept.
     // A short it.roles.refreshDelaySeconds lets role refreshes leak between
     // test classes on the shared container. Use it only for debugging.
     listOf("keycloak.image", "it.roles.refreshDelaySeconds").forEach { prop ->
@@ -165,6 +191,7 @@ tasks.register<Test>("integrationTest") {
     }
     doFirst {
         systemProperty("keycloak.plugin.jar", shadowJarTask.get().archiveFile.get().asFile.absolutePath)
+        systemProperty("it.keycloak.image", itImageTag.get())
     }
 }
 
@@ -177,7 +204,7 @@ tasks.register<Test>("performanceTest") {
     group = "verification"
     testClassesDirs = perfTest.output.classesDirs
     classpath = perfTest.runtimeClasspath
-    dependsOn(tasks.named("shadowJar"))
+    dependsOn(tasks.named("shadowJar"), integrationTestImage)
     val shadowJarTask = tasks.named<Jar>("shadowJar")
     systemProperty("api.version", "1.43")
     // Each perf test class spins up its own stack; sequential per-class JVMs
@@ -206,6 +233,7 @@ tasks.register<Test>("performanceTest") {
     outputs.upToDateWhen { false }
     doFirst {
         systemProperty("keycloak.plugin.jar", shadowJarTask.get().archiveFile.get().asFile.absolutePath)
+        systemProperty("it.keycloak.image", itImageTag.get())
         systemProperty("perf.report.dir", layout.buildDirectory.dir("reports/perf").get().asFile.absolutePath)
     }
 }

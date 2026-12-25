@@ -53,7 +53,8 @@ You need Java 21. The integration tests also need Docker.
 ```
 
 The integration tests start real Keycloak, directory, and SCIM server
-containers. They run several test forks at the same time. If Docker has
+containers. First they build one Keycloak test image, with the plugin JAR
+in it, from `src/integrationTest/docker/Dockerfile`. They run several test forks at the same time. If Docker has
 little CPU or memory, for example Docker Desktop on a laptop or on Windows,
 run one fork:
 
