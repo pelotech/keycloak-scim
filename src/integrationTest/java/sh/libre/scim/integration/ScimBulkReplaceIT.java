@@ -1,6 +1,10 @@
 package sh.libre.scim.integration;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -127,9 +131,33 @@ class ScimBulkReplaceIT extends IntegrationTestBase {
         var result = sync(r, "triggerFullSync");
 
         assertEquals(mapped, userPuts(), "each user goes out as one PUT");
+        assertEquals(1, bulkBodies().size(), "the 404 marks no /Bulk, so the next batches skip it");
         assertEquals(mapped, result.getUpdated());
         assertEquals(0, result.getFailed());
     }
 
+    @Test
+    void aServerThatSaysNoBulkGetsNoBulkRequest() {
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimBulkOk();
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas":["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "bulk":{"supported":false,"maxOperations":0,"maxPayloadSize":0}}""")));
+        var r = realm();
+        int mapped = createMapped(r, names("ns", 7)).size();
 
+        var result = sync(r, "triggerFullSync");
+        sync(r, "triggerFullSync");
+
+        assertEquals(0, bulkBodies().size(), "no /Bulk request");
+        assertEquals(2 * mapped, userPuts(), "each user goes out as one PUT in each sync");
+        assertEquals(1, wireMock.countRequestsMatching(
+            getRequestedFor(urlPathEqualTo("/ServiceProviderConfig")).build()).getCount(),
+            "the document is read once");
+        assertEquals(mapped, result.getUpdated());
+    }
 }
