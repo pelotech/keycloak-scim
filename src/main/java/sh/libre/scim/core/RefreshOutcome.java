@@ -18,5 +18,10 @@ enum RefreshOutcome {
      * {@code sync-on-failure} decided the run should stop. A page turns this into
      * {@link StopReason#POLICY}.
      */
-    STOP
+    STOP,
+    /**
+     * Nothing was sent: the user waits in a {@code users-bulk-replace} batch,
+     * or the batch was empty. The throttle streak ignores it.
+     */
+    DEFERRED
 }

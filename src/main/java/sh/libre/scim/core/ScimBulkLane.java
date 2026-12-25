@@ -167,14 +167,15 @@ final class ScimBulkLane implements AutoCloseable {
 
     /**
      * Sends one component's group in chunks of that component's
-     * users-bulk-batch-size, each chunk in its own transaction. A failed chunk
-     * does not undo the mappings of the chunks before it, and does not stop
-     * the chunks after it.
+     * users-bulk-batch-size, capped at the server's maxOperations, each chunk
+     * in its own transaction. A failed chunk does not undo the mappings of the
+     * chunks before it, and does not stop the chunks after it.
      */
     private static void sendGroup(KeycloakSessionFactory factory, List<BulkUserOp> group) {
         int[] batchSize = {0};
         withComponent(factory, group, (session, component) ->
-            batchSize[0] = ScimSettings.of(component).usersBulkBatchSize());
+            batchSize[0] = new ScimClient(component, session).bulkCapability()
+                .batchSize(ScimSettings.of(component).usersBulkBatchSize()));
         for (var chunk : chunks(group, batchSize[0])) {
             try {
                 withComponent(factory, chunk, (session, component) ->

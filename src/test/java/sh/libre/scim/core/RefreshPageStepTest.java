@@ -444,4 +444,65 @@ class RefreshPageStepTest {
     private static Function<RefreshPageStep.UserRow, RefreshOutcome> pushOn(String username) {
         return row -> username.equals(row.username()) ? RefreshOutcome.CONTINUE : RefreshOutcome.THROTTLED;
     }
+
+    @Test
+    void aDeferredRowLeavesTheThrottleStreakAlone() {
+        var streak = new RefreshPageStep.ThrottleStreak();
+        streak.record(RefreshOutcome.THROTTLED, 3);
+        streak.record(RefreshOutcome.DEFERRED, 3);
+        streak.record(RefreshOutcome.THROTTLED, 3);
+        assertThat(streak.record(RefreshOutcome.THROTTLED, 3)).isTrue();
+    }
+
+    @Test
+    void theRestOfTheBatchGoesOutAtTheEndOfAPage() {
+        var sent = new AtomicInteger();
+        var progress = new RefreshPageStep.PageProgress("c", true, true, StopReason.NONE);
+        var after = RefreshPageStep.sendRestOfBatch(progress,
+            () -> { sent.incrementAndGet(); return RefreshOutcome.CONTINUE; },
+            new RefreshPageStep.ThrottleStreak(), 10, HEALTHY);
+        assertThat(sent).hasValue(1);
+        assertThat(after).isEqualTo(progress);
+    }
+
+    @Test
+    void theRestOfTheBatchGoesOutWhenThePageBudgetRanOut() {
+        var sent = new AtomicInteger();
+        var progress = new RefreshPageStep.PageProgress("c", true, false, StopReason.PAGE_BUDGET);
+        RefreshPageStep.sendRestOfBatch(progress,
+            () -> { sent.incrementAndGet(); return RefreshOutcome.CONTINUE; },
+            new RefreshPageStep.ThrottleStreak(), 10, HEALTHY);
+        assertThat(sent).hasValue(1);
+    }
+
+    @Test
+    void aStopThatEndsTheRunSendsNoRestOfTheBatch() {
+        for (var reason : List.of(StopReason.LEASE_LOST, StopReason.POLICY, StopReason.THROTTLE_STREAK,
+                StopReason.TRANSACTION_FAILED)) {
+            var progress = new RefreshPageStep.PageProgress("c", true, false, reason);
+            var after = RefreshPageStep.sendRestOfBatch(progress,
+                () -> { throw new AssertionError("sent after " + reason); },
+                new RefreshPageStep.ThrottleStreak(), 10, HEALTHY);
+            assertThat(after).isEqualTo(progress);
+        }
+    }
+
+    @Test
+    void aPolicyStopInTheLastBatchStopsTheRun() {
+        var progress = new RefreshPageStep.PageProgress("c", true, true, StopReason.NONE);
+        var after = RefreshPageStep.sendRestOfBatch(progress, () -> RefreshOutcome.STOP,
+            new RefreshPageStep.ThrottleStreak(), 10, HEALTHY);
+        assertThat(after.stopReason()).isEqualTo(StopReason.POLICY);
+        assertThat(after.exhausted()).isFalse();
+        assertThat(after.cursor()).isEqualTo("c");
+    }
+
+    @Test
+    void aThrottledLastBatchCanFillTheStreak() {
+        var streak = new RefreshPageStep.ThrottleStreak();
+        streak.record(RefreshOutcome.THROTTLED, 2);
+        var progress = new RefreshPageStep.PageProgress("c", true, true, StopReason.NONE);
+        var after = RefreshPageStep.sendRestOfBatch(progress, () -> RefreshOutcome.THROTTLED, streak, 2, HEALTHY);
+        assertThat(after.stopReason()).isEqualTo(StopReason.THROTTLE_STREAK);
+    }
 }
