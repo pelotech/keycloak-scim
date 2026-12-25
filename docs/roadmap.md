@@ -138,6 +138,11 @@ deferred until a concrete identity provider needs it.
   walk plus `getUserById` takes about 10 seconds. This matters only
   at extreme reconciliation volumes. A typical case, deleting a few
   hundred stale users, does not come close to that.
+- **Bulk deletes.** _Open, planned for 2.1._ The reconciler removes
+  stale users with one `DELETE` (or one deactivate) per user. With
+  `/Bulk` replaces in place, this is the slowest part of a large
+  cleanup. Batch the removals in `/Bulk` requests, with the same
+  capability check and fall-back as the replaces.
 
 ## Resilience
 
@@ -190,6 +195,18 @@ deferred until a concrete identity provider needs it.
 
 ## Performance / observability
 
+- **The changed sync sends a whole group in one PATCH.** _Open, planned
+  for 2.1._ A group whose hash changed goes out as one `replace members`
+  with every member. The large group migration rehearsal sent 4,500
+  members in one request. `groups-patch-batch-size` applies only to
+  collected changes. A server that limits the operations or the body
+  size of one request can reject it. Split the send, or use the batch
+  size there too. See [Large group migration](performance.md#large-group-migration-20).
+- **The role refresh is not in the pending work.** _Open, planned for
+  2.1._ `keycloak_scim_async_pending` does not count a running role
+  refresh. A changed sync that starts during a refresh is refused
+  ("holds the lease") and the admin API reports no error. Count the
+  refresh, or report the refusal to the caller.
 - **Redundant per-sync membership re-assertions (federated re-import
   loop).** _Done/Fixed._ `GroupAdapter.apply(GroupModel)` used to list
   a federated group's members during membership provisioning, through
