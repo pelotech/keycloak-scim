@@ -25,6 +25,14 @@ final class ScimBodyHash {
 
     private ScimBodyHash() {}
 
+    /**
+     * A value for a cleared hash. It never equals a hash from {@link #of}:
+     * that gives 64 lowercase hex characters, and this value has a '-'.
+     */
+    static String cleared() {
+        return "cleared-" + java.util.UUID.randomUUID();
+    }
+
     /** SHA-256 of the canonical form of {@code body}, as 64 lowercase hex characters. */
     static String of(JsonNode body) {
         JsonNode canonical = canonical(body);

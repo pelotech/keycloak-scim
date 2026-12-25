@@ -75,6 +75,8 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
         // GROUP_MEMBERSHIP event, so this hook is the only signal.
         //   - removals: groups we last propagated but the user has left -> REMOVE PATCH
         //   - additions: groups the user is in that we have NOT propagated -> ADD PATCH
+        // Each group with a delta send gets its body hash cleared, so the next
+        // changed sync sends its members, as for an event.
         // Both are computed as a delta against the per-component propagated-group set
         // in federated storage, so a steady-state re-import (the common case — every
         // full sync re-fires this hook for unchanged users) sends zero SCIM PATCHes.
@@ -125,6 +127,7 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
                             gid, userId, e.getClass().getSimpleName());
                     kept.add(gid);
                 }
+                client.clearGroupBodyHash(gid);
             });
 
             // Additions — only groups not already propagated (delta), so steady-state
@@ -143,6 +146,7 @@ public class ScimLdapStorageMapper implements LDAPStorageMapper {
                             + "failed (%s); will retry next import",
                             gid, userId, e.getClass().getSimpleName());
                 }
+                client.clearGroupBodyHash(gid);
             });
 
             // Record what SCIM now reflects: already-propagated current groups, plus

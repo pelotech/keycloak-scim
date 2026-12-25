@@ -421,8 +421,9 @@ users to one group, the plugin sends 4,500 group requests. With
   a time, as without the lane.
 - Each node collects only its own changes. The nodes do not coordinate.
   If two nodes change one membership at the same moment, the server can
-  keep the wrong state for a short time. The group's body hash then does
-  not match, so the next changed users sync sends the group again.
+  keep the wrong state for a short time. Each membership change clears
+  the group's body hash, so the next changed users sync sends the group
+  again.
 
 With 100 joins in one second, `groups-coalesce-seconds=1` sent 1 PATCH
 instead of 100 (`ScimGroupMembershipBurstPerfTest`).
@@ -562,10 +563,17 @@ work:
   of the last body sent. With no change, it sends nothing. When most
   bodies change, for example after a change to `users-extension-attributes`
   or a plugin upgrade, it costs the same as a full sync.
-- A group's hash covers its name and the remote IDs of its members. A
-  membership event does not update the hash. So after an event, the next
-  changed users sync sends that group once more. That send repairs the
-  group if the event's send was lost.
+- A group's hash covers its name and the remote IDs of its members. Each
+  membership change clears the group's hash, in the transaction of the
+  change. So after any membership change, the next changed users sync
+  sends that group once more, also when the changes cancel out. That send
+  repairs the group if a send was lost or arrived out of order. The clear
+  writes each mapping row of the group once per transaction, whatever the
+  number of members that the transaction changes.
+- A changed users sync that runs while a membership send is still in
+  flight can store the hash before the send arrives. If that send carries
+  an old state, the server keeps it until the next membership change of
+  the group or the next full sync.
 - A group send carries the whole member list. With `groups-update-method=put`,
   it is one PUT. With `patch`, it is one PATCH that replaces `displayName`,
   `externalId`, and `members`. A group with 10,000 members gives a body of

@@ -1246,8 +1246,13 @@ public abstract class IntegrationTestBase {
      * with its labels, as Prometheus writes it.
      */
     protected static java.util.Map<String, Double> scimMetrics() throws Exception {
+        return scimMetrics(keycloak());
+    }
+
+    /** Like {@link #scimMetrics()}, for any Keycloak container. */
+    protected static java.util.Map<String, Double> scimMetrics(KeycloakContainer node) throws Exception {
         var response = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build().send(
-            HttpRequest.newBuilder(URI.create(keycloak().getMgmtServerUrl() + "/metrics")).GET().build(),
+            HttpRequest.newBuilder(URI.create(node.getMgmtServerUrl() + "/metrics")).GET().build(),
             HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IllegalStateException("unexpected /metrics response " + response.statusCode());
@@ -1270,9 +1275,14 @@ public abstract class IntegrationTestBase {
      * {@code keycloak_scim_async_pending} in a row are required, 100 ms apart.
      */
     protected static void awaitScimIdle() {
+        awaitScimIdle(keycloak());
+    }
+
+    /** Like {@link #awaitScimIdle()}, for any Keycloak container. */
+    protected static void awaitScimIdle(KeycloakContainer node) {
         int[] zeros = {0};
         await().atMost(30, SECONDS).pollInterval(100, java.util.concurrent.TimeUnit.MILLISECONDS).until(() -> {
-            Double pending = scimMetrics().get("keycloak_scim_async_pending");
+            Double pending = scimMetrics(node).get("keycloak_scim_async_pending");
             if (pending == null) {
                 throw new IllegalStateException("/metrics has no keycloak_scim_async_pending");
             }

@@ -9,12 +9,14 @@ import java.util.Set;
 
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
+import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakTransaction;
 import org.keycloak.models.RealmModel;
 
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -44,6 +46,7 @@ public final class PendingChanges implements KeycloakTransaction {
     private static final String ATTRIBUTE = PendingChanges.class.getName() + ".";
     private static final String LDAP_ATTRIBUTE = ATTRIBUTE + "ldap.";
     private static final String SENT_ATTRIBUTE = ATTRIBUTE + "sent.";
+    private static final String CLEARED_ATTRIBUTE = ATTRIBUTE + "cleared.";
 
     /** How to send a user. A stronger mode wins when one user is recorded twice. */
     enum Send {
@@ -134,6 +137,35 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     /**
+     * The members of a group changed in this transaction. Clears the group's
+     * body hash for every SCIM component of the realm, in this transaction,
+     * so the next changed sync sends the group. Without this, changes that
+     * cancel out leave the hash equal to the last sync, and a membership send
+     * that was lost or arrived out of order is never repaired. Keycloak fires
+     * the membership events for every change: admin, internal, and LDAP import.
+     * Runs once per group and session, so a change to many members of one
+     * group writes each mapping row once.
+     */
+    public static void groupMembersChanged(KeycloakSession session, RealmModel realm, String groupId) {
+        if (realm == null || groupId == null || !mark(session, CLEARED_ATTRIBUTE + realm.getId(), groupId)) {
+            return;
+        }
+        boolean groupsSent = realm.getComponentsStream()
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+            .anyMatch(m -> ScimSettings.of(m).enabled() && ScimSettings.of(m).groupsEnabled());
+        if (!groupsSent) {
+            return;
+        }
+        session.getProvider(JpaConnectionProvider.class).getEntityManager()
+            .createNamedQuery("findInAllComponentsById", ScimResource.class)
+            .setParameter("realmId", realm.getId())
+            .setParameter("type", "Group")
+            .setParameter("id", groupId)
+            .getResultList()
+            .forEach(row -> row.setBodyHash(ScimBodyHash.cleared()));
+    }
+
+    /**
      * Records a login through an identity provider. The identity provider's
      * data can change the user's attributes without an event. A user that
      * this session already sent is not recorded.
@@ -211,14 +243,15 @@ public final class PendingChanges implements KeycloakTransaction {
         return marked(session, LDAP_ATTRIBUTE + realmId);
     }
 
+    /** @return true when {@code id} was not marked before */
     @SuppressWarnings("unchecked")
-    private static void mark(KeycloakSession session, String key, String userId) {
+    private static boolean mark(KeycloakSession session, String key, String id) {
         var ids = (Set<String>) session.getAttribute(key);
         if (ids == null) {
             ids = new HashSet<>();
             session.setAttribute(key, ids);
         }
-        ids.add(userId);
+        return ids.add(id);
     }
 
     @SuppressWarnings("unchecked")
