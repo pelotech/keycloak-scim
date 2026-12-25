@@ -103,7 +103,7 @@ final class ScimInternalEvents {
      * Sends a user after a workflow step. The step's transaction has already
      * committed, so the send goes to the worker pool at once.
      *
-     * @param resourceType the step's resource type, an enum
+     * @param resourceType the step's resource type, an enum (an Object, because the event is read by reflection)
      */
     static void onWorkflowStep(KeycloakSession session, RealmModel realm, Object resourceType, String userId,
             String stepId) {
