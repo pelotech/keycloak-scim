@@ -52,7 +52,7 @@ the value the create sent, so `users-username-source` applies.
 - The lookup uses the `create` retry, the auth headers, the timeouts and
   the bounded response read. It records the request timer with
   `operation=find`.
-- At most two GETs for each `409`. No loop.
+- At most two lookups for each `409`, each with the create retries. No loop.
 
 ### When the plugin adopts
 
@@ -83,9 +83,14 @@ next changed sync sends the user again.
 
 If the replace fails, the error goes up and the caller counts a failure.
 A sync page and the `/Bulk` lane keep their transaction, so the mapping
-stays and the next update or changed sync sends the user. An event that
-fails rolls back its transaction, and the mapping with it. The next create
-of that user gets `409` again and adopts again. Adoption is safe to repeat.
+stays and the next update or changed sync sends the user. An admin change
+keeps it too with `admin-on-failure=keep-change` (the default). With
+`undo-change` or `undo-if-temporary`, the event's transaction rolls back,
+and the mapping with it. The next create of that user gets `409` again and
+adopts again. Adoption is safe to repeat.
+
+In `external-id-or-username` mode, a server that rejects the `externalId`
+lookup (for example `400 invalidFilter`) still gets the `userName` lookup.
 
 An adopt counts as a create: in `BulkResult.created`, in the sync `added`
 count, and as the return value of the create call. The caller asked for a

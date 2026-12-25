@@ -228,7 +228,8 @@ before it failed. With `users-adopt-on-conflict` set to `external-id`
 `GET /Users?filter=externalId eq "<Keycloak user id>"&count=2`. The
 plugin sets `externalId` to the Keycloak user id, so a match is a user
 that this Keycloak user made. With `external-id-or-username`, and no
-match by `externalId`, the plugin also sends a lookup by `userName`. Use
+match by `externalId`, or when the server rejects the `externalId`
+lookup, the plugin also sends a lookup by `userName`. Use
 it only when no other system writes users to this server: a match by
 `userName` can link the wrong account.
 
@@ -243,14 +244,26 @@ The plugin adopts the server user only when all these are true:
 Then the plugin saves the mapping and sends a replace (`PUT`, or `PATCH`
 with `users-update-method=patch`), so the server user matches Keycloak.
 The adopt counts as a create. Otherwise the create fails as before, and
-a WARN names the reason. Each `409` costs at most two lookups. The
+a WARN names the reason. Each `409` costs at most two lookups. Each
+lookup uses the create retries, so a server that fails with `5xx` gets
+more than two `GET` requests. The
 `keycloak_scim_requests_seconds` timer records them with
 `operation=find`. Groups are not adopted. With `off`, a `409` is a
 failure.
 
 If the replace fails, the create counts as failed. A sync and the
-`/Bulk` lane keep the mapping. A failed event rolls it back, and the next
+`/Bulk` lane keep the mapping. An admin change keeps it too with
+`admin-on-failure=keep-change` (the default). The body hash stays empty,
+so the next changed users sync sends the user. With `undo-change` or
+`undo-if-temporary`, the change and the mapping roll back, and the next
 create of that user adopts again.
+
+Two nodes can create the same user at the same time. One gets `201`, the
+other gets `409` and adopts. Both then save the same mapping, and one
+commit fails on the duplicate key. In a sync page or a `/Bulk` batch,
+that failure rolls back the other mappings of the same transaction. The
+next sync repairs them: their creates get `409`, and the plugin adopts
+the server users.
 
 #### When a user is removed
 

@@ -237,6 +237,21 @@ class ScimClientAdoptTest {
     }
 
     @Test
+    void aRejectedExternalIdLookupFallsBackToUserNameWhenAllowed() {
+        model.getConfig().putSingle("users-adopt-on-conflict", "external-id-or-username");
+        server.put("userName eq \"name-u1\"", List.of(serverUser("srv-3", "name-u1", null)));
+        var client = client();
+        var normal = client.transport;
+        client.transport = (request, timeouts) -> request.op() == WireOp.LIST && filterOf(request).startsWith("externalId")
+            ? new WireResponse(400, "{\"scimType\":\"invalidFilter\"}") : normal.send(request, timeouts);
+        var adapter = new UserAdapter(session, "comp-1");
+        adapter.apply(user("u1"));
+
+        assertThat(client.createApplied(adapter)).isTrue();
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-3");
+    }
+
+    @Test
     void aBulkOperationWith409IsAdopted() {
         model.getConfig().putSingle("users-bulk-create", "true");
         server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));

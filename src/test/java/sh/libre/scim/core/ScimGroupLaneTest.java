@@ -91,8 +91,10 @@ class ScimGroupLaneTest {
     @Test
     void aFullQueueBlocksTheCallerAndDropsNothing() throws Exception {
         var release = new CountDownLatch(1);
+        var inSend = new CountDownLatch(1);
         var sent = Collections.synchronizedList(new ArrayList<Item>());
         var lane = ScimGroupLane.forTest(1, 1, batch -> {
+            inSend.countDown();
             try {
                 release.await(5, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
@@ -102,7 +104,9 @@ class ScimGroupLaneTest {
         });
         // The worker takes the first change and blocks in the send. The second fills the queue.
         lane.submit(item("g1", "u1", true, 0));
-        awaitTrue(2, () -> lane.pending() == 1);
+        // Wait until the worker is in the send. Before that, it can take the
+        // second change into the same batch, and the queue never fills.
+        assertThat(inSend.await(2, TimeUnit.SECONDS)).isTrue();
         lane.submit(item("g1", "u2", true, 0));
 
         var third = new Thread(() -> lane.submit(item("g1", "u3", true, 0)));
