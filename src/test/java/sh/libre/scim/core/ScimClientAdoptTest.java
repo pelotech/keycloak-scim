@@ -1,0 +1,257 @@
+package sh.libre.scim.core;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.Query;
+import jakarta.persistence.TypedQuery;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.keycloak.common.util.MultivaluedHashMap;
+import org.keycloak.component.ComponentModel;
+import org.keycloak.connections.jpa.JpaConnectionProvider;
+import org.keycloak.models.KeycloakContext;
+import org.keycloak.models.KeycloakSession;
+import org.keycloak.models.RealmModel;
+import org.keycloak.models.UserModel;
+import org.keycloak.models.UserProvider;
+
+import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.jpa.ScimResource;
+import sh.libre.scim.wire.WireOp;
+import sh.libre.scim.wire.WireRequest;
+import sh.libre.scim.wire.WireResponse;
+
+/** users-adopt-on-conflict: a user create that gets 409 adopts the existing server user. */
+class ScimClientAdoptTest {
+
+    private static final String USER = "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],"
+        + "\"id\":\"%s\",\"userName\":\"%s\"%s}";
+
+    private KeycloakSession session;
+    private RealmModel realm;
+    private ComponentModel model;
+    private TypedQuery<ScimResource> byServerId;
+    private final List<WireRequest> sent = new ArrayList<>();
+    private final List<ScimResource> saved = new ArrayList<>();
+    /** The filter text of a lookup, decoded, to the users the server lists for it. */
+    private final Map<String, List<String>> server = new HashMap<>();
+
+    @AfterEach
+    void tearDown() {
+        BulkCapability.resetForTests();
+    }
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        BulkCapability.resetForTests();
+        session = mock(KeycloakSession.class);
+        var context = mock(KeycloakContext.class);
+        realm = mock(RealmModel.class);
+        when(session.getContext()).thenReturn(context);
+        when(context.getRealm()).thenReturn(realm);
+        when(realm.getId()).thenReturn("realm-1");
+        when(realm.getName()).thenReturn("realm-one");
+        model = new ComponentModel();
+        var config = new MultivaluedHashMap<String, String>();
+        config.putSingle("auth-mode", "NONE");
+        config.putSingle("endpoint", "https://scim.example/scim/v2");
+        model.setConfig(config);
+        model.setId("comp-1");
+        when(realm.getComponent("comp-1")).thenReturn(model);
+        var users = mock(UserProvider.class);
+        when(session.users()).thenReturn(users);
+        when(users.getUserById(eq(realm), anyString())).thenAnswer(i -> user(i.getArgument(1)));
+        var jpa = mock(JpaConnectionProvider.class);
+        var em = mock(EntityManager.class);
+        when(session.getProvider(JpaConnectionProvider.class)).thenReturn(jpa);
+        when(jpa.getEntityManager()).thenReturn(em);
+        TypedQuery<ScimResource> noRow = mock(TypedQuery.class, RETURNS_SELF);
+        when(noRow.getResultList()).thenReturn(List.of());
+        when(em.createNamedQuery(eq("findById"), eq(ScimResource.class))).thenReturn(noRow);
+        byServerId = mock(TypedQuery.class, RETURNS_SELF);
+        when(byServerId.getResultList()).thenReturn(List.of());
+        when(em.createNamedQuery(eq("findByExternalId"), eq(ScimResource.class))).thenReturn(byServerId);
+        when(em.createNamedQuery("deleteDeactivatedByExternalId")).thenReturn(mock(Query.class, RETURNS_SELF));
+        doAnswer(i -> saved.add(i.getArgument(0))).when(em).persist(any(ScimResource.class));
+    }
+
+    private static UserModel user(String id) {
+        var user = mock(UserModel.class);
+        when(user.getId()).thenReturn(id);
+        when(user.getUsername()).thenReturn("name-" + id);
+        when(user.isEnabled()).thenReturn(true);
+        when(user.getRoleMappingsStream()).thenAnswer(i -> Stream.empty());
+        when(user.getGroupsStream()).thenAnswer(i -> Stream.empty());
+        return user;
+    }
+
+    private static String serverUser(String id, String userName, String externalId) {
+        return USER.formatted(id, userName, externalId == null ? "" : ",\"externalId\":\"" + externalId + "\"");
+    }
+
+    /** POST /Users gets 409; a lookup lists the users in {@link #server}; a PUT gets 200. */
+    private ScimClient client() {
+        var client = ScimClient.withoutBackoff(model, session);
+        client.transport = (request, timeouts) -> {
+            sent.add(request);
+            return switch (request.op()) {
+                case CREATE -> new WireResponse(409, "{\"status\":\"409\",\"scimType\":\"uniqueness\"}");
+                case LIST -> {
+                    var listed = server.getOrDefault(filterOf(request), List.of());
+                    yield new WireResponse(200, "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],"
+                        + "\"totalResults\":" + listed.size() + ",\"Resources\":[" + String.join(",", listed) + "]}");
+                }
+                case REPLACE -> new WireResponse(200, request.body());
+                case BULK -> new WireResponse(200, "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:BulkResponse\"],"
+                    + "\"Operations\":[{\"method\":\"POST\",\"bulkId\":\"u1\",\"status\":\"409\"}]}");
+                default -> new WireResponse(404, "");
+            };
+        };
+        return client;
+    }
+
+    private static String filterOf(WireRequest request) {
+        String query = request.path().substring(request.path().indexOf("filter=") + 7, request.path().indexOf("&count="));
+        return URLDecoder.decode(query, StandardCharsets.UTF_8);
+    }
+
+    private boolean create(String id) {
+        var adapter = new UserAdapter(session, "comp-1");
+        adapter.apply(user(id));
+        return client().createApplied(adapter);
+    }
+
+    private List<String> lookups() {
+        return sent.stream().filter(r -> r.op() == WireOp.LIST).map(ScimClientAdoptTest::filterOf).toList();
+    }
+
+    private void assertNotAdopted(String id) {
+        assertThatThrownBy(() -> create(id)).isInstanceOf(InvalidResponseFromScimEndpointException.class)
+            .hasMessageContaining("409");
+        assertThat(saved).isEmpty();
+        assertThat(sent).noneMatch(r -> r.op() == WireOp.REPLACE);
+    }
+
+    @Test
+    void aMatchByExternalIdIsAdoptedAndReplaced() {
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+
+        assertThat(create("u1")).isTrue();
+
+        assertThat(saved).extracting(ScimResource::getId, ScimResource::getExternalId)
+            .containsExactly(org.assertj.core.groups.Tuple.tuple("u1", "srv-1"));
+        assertThat(sent).filteredOn(r -> r.op() == WireOp.REPLACE).extracting(WireRequest::path)
+            .containsExactly("/Users/srv-1");
+        assertThat(lookups()).containsExactly("externalId eq \"u1\"");
+    }
+
+    @Test
+    void aMatchByUserNameNeedsTheSetting() {
+        server.put("userName eq \"name-u1\"", List.of(serverUser("srv-2", "NAME-U1", null)));
+
+        assertNotAdopted("u1");
+        assertThat(lookups()).containsExactly("externalId eq \"u1\"");
+
+        sent.clear();
+        model.getConfig().putSingle("users-adopt-on-conflict", "external-id-or-username");
+        assertThat(create("u1")).isTrue();
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-2");
+        assertThat(lookups()).containsExactly("externalId eq \"u1\"", "userName eq \"name-u1\"");
+    }
+
+    @Test
+    void offSendsNoLookup() {
+        model.getConfig().putSingle("users-adopt-on-conflict", "off");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+
+        assertNotAdopted("u1");
+        assertThat(lookups()).isEmpty();
+    }
+
+    @Test
+    void noMatchOrTwoMatchesIsNotAdopted() {
+        assertNotAdopted("u1");
+
+        server.put("externalId eq \"u2\"",
+            List.of(serverUser("srv-1", "name-u2", "u2"), serverUser("srv-9", "x", "u2")));
+        assertNotAdopted("u2");
+    }
+
+    @Test
+    void aServerUserThatAnotherUserMapsToIsNotAdopted() {
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+        var row = new ScimResource();
+        row.setId("someone-else");
+        row.setExternalId("srv-1");
+        when(byServerId.getResultList()).thenReturn(List.of(row));
+
+        assertNotAdopted("u1");
+    }
+
+    @Test
+    void aServerUserWithTheExternalIdOfAnotherUserIsNotAdopted() {
+        model.getConfig().putSingle("users-adopt-on-conflict", "external-id-or-username");
+        server.put("userName eq \"name-u1\"", List.of(serverUser("srv-2", "name-u1", "other-kc-user")));
+
+        assertNotAdopted("u1");
+    }
+
+    @Test
+    void aListedUserThatDoesNotMatchTheFilterIsNotAdopted() {
+        // A server that ignores the filter lists some user.
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-7", "name-u7", "u7")));
+
+        assertNotAdopted("u1");
+    }
+
+    @Test
+    void aFailedLookupKeepsThe409Failure() {
+        var client = client();
+        var normal = client.transport;
+        client.transport = (request, timeouts) ->
+            request.op() == WireOp.LIST ? new WireResponse(400, "{}") : normal.send(request, timeouts);
+        var adapter = new UserAdapter(session, "comp-1");
+        adapter.apply(user("u1"));
+
+        assertThatThrownBy(() -> client.createApplied(adapter)).hasMessageContaining("409");
+        assertThat(saved).isEmpty();
+    }
+
+    @Test
+    void aBulkOperationWith409IsAdopted() {
+        model.getConfig().putSingle("users-bulk-create", "true");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+        var client = client();
+        var normal = client.transport;
+        // The server has /Bulk.
+        client.transport = (request, timeouts) -> request.path().equals("/ServiceProviderConfig")
+            ? new WireResponse(200, "{\"bulk\":{\"supported\":true,\"maxOperations\":10}}")
+            : normal.send(request, timeouts);
+
+        var result = client.bulkCreateUsers(List.of(new BulkUserOp("realm-1", "comp-1", "u1")));
+
+        assertThat(result).isEqualTo(new ScimClient.BulkResult(1, 0, 0));
+        assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-1");
+        assertThat(sent).filteredOn(r -> r.op() == WireOp.REPLACE).extracting(WireRequest::path)
+            .containsExactly("/Users/srv-1");
+    }
+}

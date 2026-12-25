@@ -31,6 +31,7 @@ public final class ScimSettings {
     public static final String USERS_UPDATE_METHOD = "users-update-method";
     public static final String USERS_CREATE_ON_UPDATE = "users-create-on-update";
     public static final String USERS_REMOVAL = "users-removal";
+    public static final String USERS_ADOPT_ON_CONFLICT = "users-adopt-on-conflict";
     public static final String USERS_EXTENSION_ATTRIBUTES = "users-extension-attributes";
     public static final String USERS_BULK_CREATE = "users-bulk-create";
     public static final String USERS_BULK_REPLACE = "users-bulk-replace";
@@ -57,6 +58,8 @@ public final class ScimSettings {
     public enum OAuthClientAuth { BASIC, POST }
     public enum UpdateMethod { PUT, PATCH }
     public enum AdminOnFailure { KEEP_CHANGE, UNDO_CHANGE, UNDO_IF_TEMPORARY }
+    /** What a user create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
+    public enum AdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_USERNAME }
     public enum SyncImportMode { OFF, MATCH_ONLY, CREATE_LOCAL, DELETE_REMOTE }
 
     public static final int DEFAULT_SYNC_EXPORT_PAGE_SIZE = 50;
@@ -149,6 +152,9 @@ public final class ScimSettings {
     public String usernameSource() { return raw(USERS_USERNAME_SOURCE); }
     public UpdateMethod usersUpdateMethod() { return choice(USERS_UPDATE_METHOD, UpdateMethod.class, UpdateMethod.PUT); }
     public boolean usersCreateOnUpdate() { return bool(USERS_CREATE_ON_UPDATE, false); }
+    public AdoptOnConflict usersAdoptOnConflict() {
+        return choice(USERS_ADOPT_ON_CONFLICT, AdoptOnConflict.class, AdoptOnConflict.EXTERNAL_ID);
+    }
     public List<String> usersExtensionAttributes() { return rawList(USERS_EXTENSION_ATTRIBUTES); }
     public boolean usersBulkCreate() { return bool(USERS_BULK_CREATE, false); }
     public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, false); }

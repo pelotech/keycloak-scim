@@ -40,6 +40,16 @@ class ScimWireTest {
     }
 
     @Test
+    void aFindQuotesEscapesAndEncodesTheFilterValue() {
+        var request = ScimWire.find("Users", "userName", "a \"b\" \\c", 2);
+
+        assertThat(request.op()).isEqualTo(WireOp.LIST);
+        // userName eq "a \"b\" \\c"
+        assertThat(request.path()).isEqualTo(
+            "/Users?filter=userName%20eq%20%22a%20%5C%22b%5C%22%20%5C%5Cc%22&count=2");
+    }
+
+    @Test
     void bodiesAreTheResourceJson() {
         var body = JsonHelper.readJsonDocument(ScimWire.create("Users", alice()).body(), User.class);
         assertThat(body.getUserName()).contains("alice");
