@@ -157,6 +157,34 @@ class GroupAdapterMembersTest {
     }
 
     @Test
+    void aLargeSyncPatchReplacesTheFirstMembersAndAddsTheRest() throws Exception {
+        var adapter = applied(GroupAdapter.forSync(session, "comp-1"), List.of("a", "b", "c", "d", "e"));
+
+        var patches = adapter.toPatches(2);
+
+        var mapper = new ObjectMapper();
+        assertThat(patches).hasSize(3);
+        var first = mapper.readTree(patches.get(0).toString()).get("Operations");
+        assertThat(first).hasSize(3);
+        assertThat(first.get(2).get("op").asText()).isEqualToIgnoringCase("replace");
+        assertThat(first.get(2).get("value").findValuesAsText("value")).containsExactly("a", "b");
+        var second = mapper.readTree(patches.get(1).toString()).get("Operations");
+        assertThat(second).hasSize(1);
+        assertThat(second.get(0).get("op").asText()).isEqualToIgnoringCase("add");
+        assertThat(second.get(0).get("value").findValuesAsText("value")).containsExactly("c", "d");
+        var third = mapper.readTree(patches.get(2).toString()).get("Operations");
+        assertThat(third.get(0).get("value").findValuesAsText("value")).containsExactly("e");
+    }
+
+    @Test
+    void aSyncPatchWithinTheBatchSizeIsOneRequest() {
+        var adapter = applied(GroupAdapter.forSync(session, "comp-1"), List.of("a", "b"));
+
+        assertThat(adapter.toPatches(2)).hasSize(1);
+        assertThat(adapter.toPatches(2).get(0).toString()).isEqualTo(adapter.toPatch().toString());
+    }
+
+    @Test
     void anEventPatchSendsNoMembers() throws Exception {
         var adapter = applied(new GroupAdapter(session, "comp-1"), List.of("x"));
 

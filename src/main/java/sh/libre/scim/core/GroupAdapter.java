@@ -335,17 +335,42 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
         // replaces the member list: RFC 7644 section 3.5.2.3 says a replace
         // with no filter replaces all values. So one request repairs a lost
         // add or a lost remove.
+        return patchWithMembers(memberExternalIds);
+    }
+
+    /**
+     * The PATCH requests of a replace, with at most {@code batchSize} members
+     * in each. The first request replaces the name, the externalId and the
+     * member list with the first members. Each next request adds more
+     * members. Until the last request is sent, the server has only part of
+     * the members. A failed request stops the sync of the group, and the next
+     * sync sends the group again.
+     */
+    List<PatchOpRequest> toPatches(int batchSize) {
+        if (!patchMembers || memberExternalIds.size() <= batchSize) {
+            return List.of(toPatch());
+        }
+        var patches = new ArrayList<PatchOpRequest>();
+        patches.add(patchWithMembers(memberExternalIds.subList(0, batchSize)));
+        for (int from = batchSize; from < memberExternalIds.size(); from += batchSize) {
+            patches.add(membershipPatch(
+                memberExternalIds.subList(from, Math.min(memberExternalIds.size(), from + batchSize)), List.of()));
+        }
+        return patches;
+    }
+
+    private PatchOpRequest patchWithMembers(List<String> externalIds) {
         var nodes = JsonNodeFactory.instance;
         var ops = new ArrayList<PatchRequestOperation>(List.of(
             ScimPatchOps.replace("displayName", nodes.textNode(displayName)),
             ScimPatchOps.replace("externalId", nodes.textNode(id))));
         if (patchMembers) {
-            if (memberExternalIds.isEmpty()) {
+            if (externalIds.isEmpty()) {
                 // A replace with an empty list is not clear in RFC 7644. A remove is.
                 ops.add(ScimPatchOps.op(PatchOp.REMOVE, "members", null));
             } else {
                 var list = nodes.arrayNode();
-                memberExternalIds.forEach(value -> list.add(Member.builder().value(value).build()));
+                externalIds.forEach(value -> list.add(Member.builder().value(value).build()));
                 ops.add(ScimPatchOps.op(PatchOp.REPLACE, "members", list));
             }
         }

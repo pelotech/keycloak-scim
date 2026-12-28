@@ -195,13 +195,18 @@ deferred until a concrete identity provider needs it.
 
 ## Performance / observability
 
-- **The changed sync sends a whole group in one PATCH.** _Open, planned
-  for 2.1._ A group whose hash changed goes out as one `replace members`
-  with every member. The large group migration rehearsal sent 4,500
-  members in one request. `groups-patch-batch-size` applies only to
-  collected changes. A server that limits the operations or the body
-  size of one request can reject it. Split the send, or use the batch
-  size there too. See [Large group migration](performance.md#large-group-migration-20).
+- **The changed sync sends a whole group in one PATCH.** _Done in 2.1._
+  With `groups-update-method=patch`, a sync splits the send by
+  `groups-patch-batch-size`. The first PATCH replaces the members with
+  the first batch. Each next PATCH adds one more batch. Until the last
+  PATCH, the server has only part of the members. A failed PATCH leaves
+  the group hash unchanged, so the next sync sends the group again. See
+  [Large group migration](performance.md#large-group-migration-20).
+- **A group create sends all members in one POST.** _Open._ The first
+  send of a group, and a re-create after a 404, still put every member
+  in the POST body. A `put` server also gets the whole list in one PUT.
+  Splitting these needs PATCH after the POST, so it applies only to
+  `groups-update-method=patch`.
 - **The role refresh is not in the pending work.** _Open, planned for
   2.1._ `keycloak_scim_async_pending` does not count a running role
   refresh. A changed sync that starts during a refresh is refused
