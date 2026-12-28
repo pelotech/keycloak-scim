@@ -52,6 +52,19 @@ class RoleRefreshSchedulerTest {
     }
 
     @Test
+    void onlyARunningRefreshCounts() {
+        int[] during = {-1};
+        duringRun = () -> during[0] = scheduler.running();
+        scheduler.request("r", "c");
+        assertThat(scheduler.running()).as("a scheduled refresh waits, so it does not count").isZero();
+
+        runNext();
+
+        assertThat(during[0]).isEqualTo(1);
+        assertThat(scheduler.running()).isZero();
+    }
+
+    @Test
     void aRequestSchedulesOneRun() {
         scheduler.request("r", "c");
 

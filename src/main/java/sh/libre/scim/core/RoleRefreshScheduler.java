@@ -133,6 +133,21 @@ public final class RoleRefreshScheduler {
         }
     }
 
+    /** The role refreshes that run now on this node, from the scheduler that runs. */
+    static int runningRefreshes() {
+        var scheduler = current;
+        return scheduler == null ? 0 : scheduler.running();
+    }
+
+    /**
+     * The role refreshes that run now. A scheduled refresh waits for the
+     * delay first, so it does not count.
+     */
+    // package-private for tests
+    int running() {
+        return (int) states.values().stream().filter(state -> state != State.SCHEDULED).count();
+    }
+
     // package-private for tests; null means idle
     State state(String componentId) {
         return states.get(componentId);
