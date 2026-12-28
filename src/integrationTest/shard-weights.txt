@@ -6,6 +6,7 @@ KeycloakNodeOptionsIT 21
 KeycloakPluginLoadsIT 19
 ScimBrokeredLoginIT 27
 ScimBulkBatchSizeIT 40
+ScimBulkDeleteIT 20
 ScimBulkReplaceIT 7
 ScimBulkUserCreateIT 41
 ScimChangedSyncIT 12

@@ -160,7 +160,7 @@ class RenamesTest {
     @Test
     void everyFormSettingWithAnOldKeyIsInTheTable() {
         // Keys that keep their name and value format have no rename.
-        var noOldKey = Set.of("endpoint", "content-type", "sync-import-page-size", "users-bulk-batch-size", "users-bulk-replace",
+        var noOldKey = Set.of("endpoint", "content-type", "sync-import-page-size", "users-bulk-batch-size", "users-bulk-replace", "users-bulk-delete",
             "sync-export-changed-groups", "auth-oauth-issuer-url", "auth-oauth-client-auth",
             "groups-coalesce-seconds", "groups-patch-batch-size", "users-adopt-on-conflict",
             "groups-adopt-on-conflict");

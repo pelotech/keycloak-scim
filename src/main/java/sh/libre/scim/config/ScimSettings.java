@@ -35,6 +35,7 @@ public final class ScimSettings {
     public static final String USERS_EXTENSION_ATTRIBUTES = "users-extension-attributes";
     public static final String USERS_BULK_CREATE = "users-bulk-create";
     public static final String USERS_BULK_REPLACE = "users-bulk-replace";
+    public static final String USERS_BULK_DELETE = "users-bulk-delete";
     public static final String USERS_BULK_BATCH_SIZE = "users-bulk-batch-size";
     public static final String GROUPS_ENABLED = "groups-enabled";
     public static final String GROUPS_NAME_REGEX = "groups-name-regex";
@@ -161,6 +162,7 @@ public final class ScimSettings {
     public List<String> usersExtensionAttributes() { return rawList(USERS_EXTENSION_ATTRIBUTES); }
     public boolean usersBulkCreate() { return bool(USERS_BULK_CREATE, false); }
     public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, false); }
+    public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, false); }
     /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
     public int usersBulkBatchSize() {
         return positiveInt(USERS_BULK_BATCH_SIZE,

@@ -329,9 +329,10 @@ provider → config*, or the component API). Tune the batch size with
 `users-bulk-batch-size` on the same component. The
 default is `20`. The plugin caps it at the `maxOperations` that the SCIM
 server gives in `/ServiceProviderConfig`. With `users-bulk-replace = true`, a SCIM sync also
-sends its user replaces in `/Bulk` requests of the same size. Delete
-and group-membership calls still go one at a time. Bulk creates and
-bulk replaces fall back to one request per user when the server has no
+sends its user replaces in `/Bulk` requests of the same size. With
+`users-bulk-delete = true`, the reconciler sends its user removals in
+`/Bulk` requests too. Group calls still go one at a time. Bulk creates,
+replaces, and removals fall back to one request per user when the server has no
 `/Bulk` or rejects the request.
 
 **Measured, not assumed.** `BulkLatencySweepIT`

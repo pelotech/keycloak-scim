@@ -132,20 +132,20 @@ public class ReconcilerRunner {
             var componentId = scimProvider.getId();
 
             List<CompletableFuture<Void>> futures = new ArrayList<>(toDelete.size());
-            for (String userId : toDelete) {
-                futures.add(ScimDispatcher.dispatchAsync(() -> {
-                    KeycloakModelUtils.runJobInTransaction(sessionFactory, workerSession -> {
-                        var workerRealm = workerSession.realms().getRealm(realmId);
-                        if (workerRealm == null) return;
-                        workerSession.getContext().setRealm(workerRealm);
-                        var component = workerRealm.getComponent(componentId);
-                        if (component == null
-                            || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
-                            return;
-                        }
-                        new ScimClient(component, workerSession).delete(UserAdapter::new, userId);
-                    });
-                }));
+            var settings = ScimSettings.of(scimProvider);
+            if (settings.usersBulkDelete()) {
+                // One task, one transaction and one /Bulk request for each batch.
+                int size = settings.usersBulkBatchSize();
+                for (int from = 0; from < toDelete.size(); from += size) {
+                    var batch = List.copyOf(toDelete.subList(from, Math.min(toDelete.size(), from + size)));
+                    futures.add(dispatchUserRemoval(sessionFactory, realmId, componentId,
+                        client -> client.removeUsersInBulk(batch, size)));
+                }
+            } else {
+                for (String userId : toDelete) {
+                    futures.add(dispatchUserRemoval(sessionFactory, realmId, componentId,
+                        client -> client.delete(UserAdapter::new, userId)));
+                }
             }
 
             try {
@@ -163,6 +163,24 @@ public class ReconcilerRunner {
 
         int groupsDeleted = reconcileGroups();
         return new ReconcileResult(usersDeprovisioned, groupsDeleted, deactivateMode ? "deactivate" : "delete");
+    }
+
+    /** Runs one removal task in the worker pool, in its own session and transaction. */
+    private static CompletableFuture<Void> dispatchUserRemoval(KeycloakSessionFactory sessionFactory,
+            String realmId, String componentId, java.util.function.Consumer<ScimClient> removal) {
+        return ScimDispatcher.dispatchAsync(() -> {
+            KeycloakModelUtils.runJobInTransaction(sessionFactory, workerSession -> {
+                var workerRealm = workerSession.realms().getRealm(realmId);
+                if (workerRealm == null) return;
+                workerSession.getContext().setRealm(workerRealm);
+                var component = workerRealm.getComponent(componentId);
+                if (component == null
+                    || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+                    return;
+                }
+                removal.accept(new ScimClient(component, workerSession));
+            });
+        });
     }
 
     /**
