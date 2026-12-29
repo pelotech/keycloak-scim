@@ -210,21 +210,28 @@ deferred until a concrete identity provider needs it.
 
 ## SCIM protocol features
 
-- **Follow `/ServiceProviderConfig`.** _Open, planned for 2.1 (first
-  priority)._ The plugin reads the document (RFC 7643, section 5), but
-  uses only `bulk.supported` and `bulk.maxOperations`. Use the rest of
-  it:
-  - `patch.supported` is `false`: send PUT, whatever
-    `users-update-method` and `groups-update-method` say, and log a
-    WARN once. Today such a server rejects every PATCH.
-  - `bulk.maxPayloadSize`: keep each `/Bulk` request under it. Today a
-    larger request gets `413` and falls back to one request per user.
-  - `filter.supported` is `false`: skip the filter lookups of the
-    adopt-on-`409` path, and log why the create failed.
-  - `filter.maxResults`: respect it in the lookups.
-  - `etag.supported`: the base for the `If-Match` item below.
-  - Show what the server said in the status endpoint and in the test
-    connection result (see Performance / observability).
+- **Follow `/ServiceProviderConfig`.** _Done in 2.1._ The document
+  wins over the component settings: `patch.supported`,
+  `bulk.maxPayloadSize`, `filter.supported`, and `filter.maxResults`
+  now count, as `bulk.supported` and `bulk.maxOperations` did. The node
+  option `service-provider-config-ignore` ignores a field for a server
+  whose document is wrong. `etag.supported` is read for the `If-Match`
+  item below. See
+  [The server's /ServiceProviderConfig](configuration.md#the-servers-serviceproviderconfig).
+- **Sort the import pages.** _Open._ The import (`sync-import`) pages
+  through the server's `/Users` with `startIndex` and `count` only.
+  Without `sortBy`, RFC 7644 does not promise one order across
+  requests, so a server can return each page in a new order, and the
+  import can skip users until the next import. With `sort.supported`,
+  send `sortBy=id`. Offset paging can still shift when users are added
+  during the import. Drift detection pages the same way.
+- **Show what the server said.** _Open._ The status endpoint and the
+  test connection result (see Performance / observability) should show
+  the `/ServiceProviderConfig` fields that the plugin read.
+- **`changePassword` in `/ServiceProviderConfig`.** _Not needed._ The
+  plugin never sends a password: Keycloak keeps the credentials, and a
+  SCIM server cannot use its hashes. Read the field only if password
+  sync becomes a feature.
 - **`ETag` and `If-Match` on replaces.** _Open._ When people also edit
   the server, a PUT can overwrite their change without a sign. With
   `etag.supported`, send `If-Match`, read the resource again on `412`,
