@@ -27,29 +27,29 @@ class ScimClientReplaceTest {
 
     @Test
     void groupsUsePatchByDefault() {
-        assertThat(ScimClient.usesPatch(model(null, null), "Group")).isTrue();
+        assertThat(ScimClient.configuredPatch(model(null, null), "Group")).isTrue();
     }
 
     @Test
     void groupsUsePutWhenGroupPatchOpIsFalse() {
-        assertThat(ScimClient.usesPatch(model("false", null), "Group")).isFalse();
+        assertThat(ScimClient.configuredPatch(model("false", null), "Group")).isFalse();
     }
 
     @Test
     void usersUsePutByDefault() {
-        assertThat(ScimClient.usesPatch(model(null, null), "User")).isFalse();
+        assertThat(ScimClient.configuredPatch(model(null, null), "User")).isFalse();
     }
 
     @Test
     void usersUsePatchWhenUserPatchOpIsTrue() {
-        assertThat(ScimClient.usesPatch(model(null, "true"), "User")).isTrue();
+        assertThat(ScimClient.configuredPatch(model(null, "true"), "User")).isTrue();
     }
 
     /** The type is compared by value, so a type string built at run time also matches. */
     @Test
     void typeIsComparedByValue() {
         var type = new String("User");
-        assertThat(ScimClient.usesPatch(model(null, "true"), type)).isTrue();
+        assertThat(ScimClient.configuredPatch(model(null, "true"), type)).isTrue();
     }
 
     @Test

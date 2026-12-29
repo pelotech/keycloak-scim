@@ -46,12 +46,12 @@ class ScimClientBulkDeleteTest {
 
     @AfterEach
     void tearDown() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
     }
 
     @BeforeEach
     void setUp() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
         session = mock(KeycloakSession.class);
         var context = mock(KeycloakContext.class);
         var realm = mock(RealmModel.class);

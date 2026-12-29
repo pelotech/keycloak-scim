@@ -37,6 +37,19 @@ class KeycloakNodeOptionsIT {
     }
 
     @Test
+    void theIgnoredServiceProviderConfigFieldsAreInTheStartupLine() {
+        var log = new ToStringConsumer();
+        try (var keycloak = keycloakWith("KC_SPI_EVENTS_LISTENER_SCIM_SERVICE_PROVIDER_CONFIG_IGNORE",
+                "patch.supported,bulk.maxPayloadSize", log)) {
+            keycloak.start();
+
+            String out = log.toUtf8String();
+            assertTrue(out.contains("service-provider-config-ignore=bulk.maxPayloadSize,patch.supported (option)"),
+                "the startup line shows the option: " + out);
+        }
+    }
+
+    @Test
     void aBadValueStopsTheStart() {
         var log = new ToStringConsumer();
         // KeycloakContainer waits for the health URL by default, and a Keycloak

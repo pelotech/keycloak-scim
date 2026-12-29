@@ -46,6 +46,7 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
 
+import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
@@ -254,15 +255,25 @@ public class ScimClient {
      * therefore only runs when this is true (see ScimLdapStorageMapper).
      */
     public boolean isGroupMembershipDeltaEnabled() {
-        return usesPatch(this.model, "Group");
+        return usesPatch("Group");
     }
 
     /**
-     * Whether a replace of this resource type goes out as PATCH. Groups use
-     * PATCH by default ({@code groups-update-method=patch}); users use PUT by default
+     * Whether a change of this resource type goes out as PATCH: the component
+     * setting says patch, and the server's /ServiceProviderConfig does not say
+     * {@code patch.supported: false}. The document wins, so a server without
+     * PATCH gets PUT. The document is read only when the setting says patch.
+     */
+    boolean usesPatch(String type) {
+        return configuredPatch(model, type) && serverCapabilities().allowsPatch();
+    }
+
+    /**
+     * Whether the component setting asks for PATCH. Groups use PATCH by
+     * default ({@code groups-update-method=patch}); users use PUT by default
      * ({@code users-update-method=put}).
      */
-    static boolean usesPatch(ComponentModel model, String type) {
+    static boolean configuredPatch(ComponentModel model, String type) {
         if ("Group".equals(type)) {
             return ScimSettings.of(model).groupsUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
         }
@@ -735,7 +746,14 @@ public class ScimClient {
         if (value == null || value.isEmpty()) {
             return List.of();
         }
-        var request = ScimWire.find(adapter.getSCIMEndpoint(), attribute, value, 2);
+        var capabilities = serverCapabilities();
+        if (!capabilities.allowsFilter()) {
+            LOGGER.debugf("SCIM lookup of %s %s by %s skipped: the server says filter.supported=false",
+                adapter.getType(), adapter.getId(), attribute);
+            return null;
+        }
+        // With filter.maxResults=1, one listed resource cannot show that the match is not unique.
+        var request = ScimWire.find(adapter.getSCIMEndpoint(), attribute, value, capabilities.findCount(2));
         var retry = registry.retry("create");
         WireResult<ListResponse<S>> response;
         try {
@@ -750,6 +768,12 @@ public class ScimClient {
             return null;
         }
         var listed = response.resource().getListedResources();
+        if (listed.size() == 1 && response.resource().getTotalResults() > 1) {
+            // A server with filter.maxResults=1 lists one of several matches.
+            LOGGER.warnf("SCIM lookup of %s %s by %s: the server has %d matches and lists one",
+                adapter.getType(), adapter.getId(), attribute, response.resource().getTotalResults());
+            return List.of(listed.getFirst(), listed.getFirst());
+        }
         if (listed.size() == 1) {
             var node = listed.getFirst().get(attribute);
             String actual = node == null ? null : node.textValue();
@@ -987,7 +1011,7 @@ public class ScimClient {
                 List<PatchOpRequest> patches = adapter instanceof GroupAdapter group
                     ? group.toPatches(ScimSettings.of(this.model).groupsPatchBatchSize())
                     : null;
-                boolean usePatch = usesPatch(this.model, adapter.getType());
+                boolean usePatch = usesPatch(adapter.getType());
                 boolean patched = usePatch;
                 WireResult<S> response;
                 boolean recreated = false;
@@ -1003,7 +1027,7 @@ public class ScimClient {
                 }
                 if (!response.isOk()) {
                     int statusCode = response.status();
-                    if (statusCode == 405 && "Group".equals(adapter.getType()) && !usesPatch(this.model, "Group")) {
+                    if (statusCode == 405 && "Group".equals(adapter.getType()) && !usePatch) {
                         LOGGER.infof("PUT not supported (405) for group %s, falling back to PATCH", adapter.getId());
                         response = send(ScimWire.patch(endpoint, externalId, patches.get(0)), type);
                         patched = true;
@@ -1228,7 +1252,7 @@ public class ScimClient {
 
                 WireResult<User> response;
                 try {
-                    if (usesPatch(this.model, "User")) {
+                    if (usesPatch("User")) {
                         response = sendRetried("User", "deactivate", retry,
                             () -> ScimWire.patch(endpoint, externalId, deactivatePatch()), User.class);
                     } else {
@@ -1842,7 +1866,7 @@ public class ScimClient {
      * the batch.
      */
     void batchUserReplaces(int batchSize) {
-        var bulk = bulkCapability();
+        var bulk = serverCapabilities();
         if (!bulk.tryBulk()) {
             LOGGER.debugf("SCIM server of component %s has no /Bulk; replaces go one at a time", model.getId());
             return;
@@ -1851,32 +1875,53 @@ public class ScimClient {
         userReplaces = new ArrayList<>(userReplaceBatchSize);
     }
 
-    /** What the server says about /Bulk, from the node-wide cache. See {@link BulkCapability}. */
-    BulkCapability bulkCapability() {
-        return BulkCapability.of(model.getId(), scimApplicationBaseUrl, this::fetchBulkCapability);
+    /** What the server says in its /ServiceProviderConfig, from the node-wide cache. See {@link ServerCapabilities}. */
+    ServerCapabilities serverCapabilities() {
+        return ServerCapabilities.of(model.getId(), scimApplicationBaseUrl, this::fetchServerCapabilities);
     }
 
     /**
      * Reads the server's /ServiceProviderConfig once, with no retry. A
-     * failure gives {@link BulkCapability#UNKNOWN}: try /Bulk and fall back.
+     * failure gives {@link ServerCapabilities#UNKNOWN}: try /Bulk and fall back.
      */
-    private BulkCapability fetchBulkCapability() {
+    private ServerCapabilities fetchServerCapabilities() {
         var request = ScimWire.serviceProviderConfig();
         try {
             WireResult<ObjectNode> result = timed("ServiceProviderConfig", "read",
                 () -> ScimWire.parse(request, transport().send(request, timeouts), ObjectNode.class));
             if (result.isOk() && result.resource() != null) {
-                return BulkCapability.parse(result.resource());
+                var capabilities = ServerCapabilities.parse(result.resource(),
+                    NodeSettings.ignoredServiceProviderConfigFields());
+                warnOnOverrides(capabilities);
+                return capabilities;
             }
             LOGGER.warnf("SCIM /ServiceProviderConfig of component %s returned HTTP %d; "
                 + "the plugin tries /Bulk and reads the document again in %s",
-                model.getId(), result.status(), BulkCapability.TTL);
+                model.getId(), result.status(), ServerCapabilities.TTL);
         } catch (RuntimeException e) {
             LOGGER.warnf("SCIM /ServiceProviderConfig of component %s failed (%s); "
                 + "the plugin tries /Bulk and reads the document again in %s",
-                model.getId(), e.getMessage(), BulkCapability.TTL);
+                model.getId(), e.getMessage(), ServerCapabilities.TTL);
         }
-        return BulkCapability.UNKNOWN;
+        return ServerCapabilities.UNKNOWN;
+    }
+
+    /** Logs, once per read of the document, each setting that the document overrides. */
+    private void warnOnOverrides(ServerCapabilities capabilities) {
+        if (!capabilities.allowsPatch()) {
+            for (String type : List.of("User", "Group")) {
+                if (configuredPatch(model, type)) {
+                    LOGGER.warnf("SCIM server of component %s says patch.supported=false, so %s changes go out "
+                        + "as PUT, not PATCH. To use PATCH anyway, add patch.supported to the node option "
+                        + "spi-events-listener-scim-%s", model.getId(), type.toLowerCase(java.util.Locale.ROOT),
+                        NodeSettings.SERVICE_PROVIDER_CONFIG_IGNORE);
+                }
+            }
+        }
+        if (!capabilities.allowsFilter()) {
+            LOGGER.warnf("SCIM server of component %s says filter.supported=false, so a create that gets 409 "
+                + "does not look up the server resource", model.getId());
+        }
     }
 
     /** Counts one operation of a /Bulk response. A metrics fault never stops the sync. */
@@ -1897,10 +1942,10 @@ public class ScimClient {
      * @return true when the status means the server has no /Bulk
      */
     private boolean rememberNoBulk(int status) {
-        if (!BulkCapability.meansNoBulk(status)) {
+        if (!ServerCapabilities.meansNoBulk(status)) {
             return false;
         }
-        BulkCapability.markNone(model.getId(), scimApplicationBaseUrl);
+        ServerCapabilities.markNone(model.getId(), scimApplicationBaseUrl);
         return true;
     }
 
@@ -1919,7 +1964,7 @@ public class ScimClient {
         }
         var batch = List.copyOf(userReplaces);
         userReplaces.clear();
-        boolean usePatch = usesPatch(model, "User");
+        boolean usePatch = usesPatch("User");
         var operations = new ArrayList<BulkRequestOperation>(batch.size());
         for (var p : batch) {
             p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path
@@ -1929,6 +1974,37 @@ public class ScimClient {
                 .path("/Users/" + p.adapter().getExternalId())
                 .data((usePatch ? p.adapter().toPatch() : p.adapter().toSCIM(false)).toString())
                 .build());
+        }
+        var indexes = java.util.stream.IntStream.range(0, batch.size()).boxed().toList();
+        var parts = serverCapabilities().payloadParts(indexes,
+            i -> ServerCapabilities.bytes(operations.get(i).toString()));
+        if (parts.size() == 1) {
+            return flushReplacePart(batch, operations, syncRes, policy);
+        }
+        var outcomes = new ArrayList<RefreshOutcome>();
+        for (var part : parts) {
+            int from = part.getFirst();
+            int to = part.getLast() + 1;
+            var outcome = flushReplacePart(batch.subList(from, to), operations.subList(from, to), syncRes, policy);
+            outcomes.add(outcome);
+            if (outcome == RefreshOutcome.STOP) {
+                break;
+            }
+        }
+        return outcomes.contains(RefreshOutcome.STOP) ? RefreshOutcome.STOP
+            : outcomes.stream().allMatch(o -> o == RefreshOutcome.THROTTLED) ? RefreshOutcome.THROTTLED
+            : RefreshOutcome.CONTINUE;
+    }
+
+    /**
+     * Sends one /Bulk request of user replaces, and handles the result of
+     * each one. A part after a refused request finds the "no /Bulk" mark and
+     * sends its users one at a time.
+     */
+    private RefreshOutcome flushReplacePart(List<PendingReplace> batch, List<BulkRequestOperation> operations,
+            SynchronizationResult syncRes, SyncErrorPolicy policy) {
+        if (!serverCapabilities().tryBulk()) {
+            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
         }
         var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
         var retry = registry.retry("bulkReplace");
@@ -2006,8 +2082,8 @@ public class ScimClient {
      */
     public void removeUsersInBulk(List<String> userIds, int batchSize) {
         boolean deactivate = shouldDeactivate(model, "User");
-        var bulk = bulkCapability();
-        if (!bulk.tryBulk() || (deactivate && !usesPatch(model, "User"))) {
+        var bulk = serverCapabilities();
+        if (!bulk.tryBulk() || (deactivate && !usesPatch("User"))) {
             removeOneAtATime(userIds);
             return;
         }
@@ -2049,6 +2125,22 @@ public class ScimClient {
                 op.data(deactivatePatch().toString());
             }
             operations.add(op.build());
+        }
+        var indexes = java.util.stream.IntStream.range(0, rows.size()).boxed().toList();
+        for (var part : serverCapabilities().payloadParts(indexes,
+                i -> ServerCapabilities.bytes(operations.get(i).toString()))) {
+            int from = part.getFirst();
+            int to = part.getLast() + 1;
+            removePart(rows.subList(from, to), operations.subList(from, to), deactivate, operation);
+        }
+    }
+
+    /** Sends one /Bulk request of user removals, and handles the result of each one. */
+    private void removePart(List<ScimResource> rows, List<BulkRequestOperation> operations, boolean deactivate,
+            String operation) {
+        if (!serverCapabilities().tryBulk()) {
+            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
+            return;
         }
         var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
         var retry = registry.retry("bulkDelete");
@@ -2420,10 +2512,31 @@ public class ScimClient {
             pending.add(adapter);
         }
         if (pending.isEmpty()) return new BulkResult(0, skipped, failed);
-        if (!bulkCapability().tryBulk()) {
+        if (!serverCapabilities().tryBulk()) {
             return createOneByOne(pending, skipped, failed);
         }
 
+        int created = 0;
+        for (var part : serverCapabilities().payloadParts(pending,
+                a -> ServerCapabilities.bytes(a.toSCIM(false).toString()) + a.getId().length())) {
+            var result = bulkCreatePart(part);
+            created += result.created();
+            failed += result.failed();
+        }
+        return new BulkResult(created, skipped, failed);
+    }
+
+    /**
+     * Sends one /Bulk create of {@code pending}. A part after a refused
+     * request finds the "no /Bulk" mark and creates its users one at a time.
+     *
+     * @return the created and failed users; skipped is always 0
+     */
+    private BulkResult bulkCreatePart(List<UserAdapter> pending) {
+        if (!serverCapabilities().tryBulk()) {
+            return createOneByOne(pending, 0, 0);
+        }
+        int failed = 0;
         var pairs = new ArrayList<String[]>(pending.size());
         for (var a : pending) {
             pairs.add(new String[]{ a.getId(), a.toSCIM(false).toString() });
@@ -2444,13 +2557,13 @@ public class ScimClient {
                 // A single create would fail the same way. The next sync with sync-export creates them.
                 LOGGER.warnf("SCIM /Bulk create failed: HTTP %d %s; %d user create(s) lost this round",
                     status, rejected.body(), pending.size());
-                return new BulkResult(0, skipped, failed + pending.size());
+                return new BulkResult(0, 0, pending.size());
             }
             // The server has no /Bulk, or the request is too large for it.
             LOGGER.warnf("SCIM /Bulk create failed with HTTP %d; sending its %d users one at a time",
                 status, pending.size());
             rememberNoBulk(status);
-            return createOneByOne(pending, skipped, failed);
+            return createOneByOne(pending, 0, 0);
         }
 
         var bulk = response.resource();
@@ -2459,7 +2572,7 @@ public class ScimClient {
             // plugin cannot tell which creates the server applied.
             LOGGER.warnf("SCIM /Bulk create returned HTTP %d with no body that parses; "
                 + "sending its %d users one at a time", response.status(), pending.size());
-            return createOneByOne(pending, skipped, failed);
+            return createOneByOne(pending, 0, 0);
         }
         int created = 0;
         for (var adapter : pending) {
@@ -2486,7 +2599,7 @@ public class ScimClient {
                 LOGGER.warnf("Bulk create failed for user %s: status=%s", adapter.getId(), String.valueOf(status));
             }
         }
-        return new BulkResult(created, skipped, failed);
+        return new BulkResult(created, 0, failed);
     }
 
     /** A 409 operation in a /Bulk create: adopt the server user, as on the single path. */

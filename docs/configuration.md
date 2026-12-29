@@ -199,7 +199,7 @@ there is a concrete need:
 | `users-enabled` | boolean | `true` | When on, the plugin sends user changes to the SCIM server: admin events, LDAP imports, and SCIM sync. Turn it off for a groups-only server, or to pause user sends during maintenance. It does not choose which users are sent. |
 | `users-required-role` | string | — | Optional. Leave empty to send all users. When set, the plugin sends only users who have this realm role, on events and on sync. The role can come directly, from a group, or from a composite role. The role must exist when you save. If someone deletes the role later, the plugin sends no users and logs a warning. To leave out one user or group, set its `scim-skip` attribute to `true`. |
 | `users-username-source` | list | `username` | The Keycloak field that becomes the SCIM `userName`. Options: `username`, `email`. With `email`, a user who has no email gets the username. |
-| `users-update-method` | list | `put` | How the plugin updates a user that exists on the server. Options: `put`, `patch`. `put` sends the whole user. `patch` sends a PATCH that replaces `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension attributes. An attribute with no value is left out. A PATCH does not send `roles`, so a component that sends [SCIM roles](#scim-roles) must use `put`. |
+| `users-update-method` | list | `put` | How the plugin updates a user that exists on the server. Options: `put`, `patch`. `put` sends the whole user. `patch` sends a PATCH that replaces `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension attributes. An attribute with no value is left out. A PATCH does not send `roles`, so a component that sends [SCIM roles](#scim-roles) must use `put`. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 | `users-create-on-update` | boolean | `false` | When on, an eligible interactive update of a user with no mapping sends `POST /Users`. This includes a disabled user, with `active: false`. When off, a missing mapping is an error (`InconsistentScimMappingException`). The server can already have this user, so check how it treats a repeated create first. See [recovery scenarios](missing-user-mappings.md#which-operations-can-provision-a-user). |
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
 | `users-adopt-on-conflict` | list | `external-id` | What the plugin does when a user create gets HTTP `409`, because the server already has the user. Options: `external-id`, `external-id-or-username`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
@@ -207,7 +207,7 @@ there is a concrete need:
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
 | `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
 | `users-bulk-delete` | boolean | `false` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
-| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -352,7 +352,7 @@ each user.
 
 - The plugin caps `users-bulk-batch-size` at the server's
   `maxOperations`. See
-  [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
+  [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 - A server that says it has no `/Bulk` gets one `POST /Users` per user.
 - When the server rejects the whole request with a `4xx` other than
   `429`, or a `501`, or answers a `2xx` with no body that parses, the
@@ -407,7 +407,7 @@ operations are `PATCH`.
 - A server that says it has no `/Bulk` gets one request per user, and
   no `/Bulk` request. The batch size is capped at the server's
   `maxOperations`. See
-  [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
+  [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 - When the server rejects the whole request with a `4xx` other than
   `429`, or a `501`, the plugin sends the users of that batch one at a
   time. So a server without `/Bulk` still gets every change. After a
@@ -443,32 +443,44 @@ instead of one request for each user.
 - Any other `4xx`, or a `501`, sends the users of the batch one at a
   time. After a `404`, `405` or `501`, the next batches skip `/Bulk`
   for one hour. A server that says it has no `/Bulk` gets one request
-  per user. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
+  per user. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 - Group removals do not use `/Bulk`.
 - A single `DELETE` that gets `404` also removes the mapping, with or
   without this setting. Before 2.1, the mapping stayed, and each
   reconcile sent the `DELETE` again.
 
-#### How the plugin learns about /Bulk
+### The server's /ServiceProviderConfig
 
-Before the first `/Bulk` request of a component, the plugin reads
-`GET {endpoint}/ServiceProviderConfig` (RFC 7643, section 5). It sends
+The plugin reads `GET {endpoint}/ServiceProviderConfig` (RFC 7643,
+section 5) before it first needs the answer: before the first `/Bulk`
+request, the first PATCH, or the first lookup after a `409`. It sends
 the same auth headers and uses the same timeouts as other requests. It
 keeps the result on each node for one hour. A change of `endpoint`
 reads the document again.
 
-- `bulk.supported` is `false`: user creates and replaces go one at a
-  time, and the plugin sends no `/Bulk` request.
-- `bulk.maxOperations` is above 0: the batch size is the smaller of
-  `users-bulk-batch-size` and `maxOperations`. This applies to creates
-  and replaces.
-- The read fails, or the document has no `bulk` part: the plugin tries
+The document wins over the component settings:
+
+| Field | What the plugin does |
+|---|---|
+| `bulk.supported` is `false` | User creates, replaces, and removals go one at a time. The plugin sends no `/Bulk` request. |
+| `bulk.maxOperations` above 0 | The batch size is the smaller of `users-bulk-batch-size` and `maxOperations`. |
+| `bulk.maxPayloadSize` above 0 | The plugin splits a batch, so that each `/Bulk` request stays under this many bytes. |
+| `patch.supported` is `false` | Changes go out as PUT, also when `users-update-method` or `groups-update-method` is `patch`. The plugin logs a WARN each time it reads the document. With `groups-update-method=patch` turned off this way, the membership of a federated group does not propagate. See [LDAP federation support](ldap-federation-support.md). |
+| `filter.supported` is `false` | A create that gets `409` does not look up the server resource, so it is not adopted. The plugin logs a WARN each time it reads the document. |
+| `filter.maxResults` above 0 | A lookup asks for at most this many resources. With `1`, the plugin uses `totalResults` to see a second match, and does not adopt. |
+| `etag.supported` | Read, and not used yet. |
+
+- A field that the document does not have counts as "the document does
+  not say". Then the component settings decide, as before 2.1. The
+  `bulk` limits count only when `bulk.supported` is `true`.
+- The read fails: the component settings decide, and the plugin tries
   `/Bulk` and falls back as described above. It logs the failure once,
   and reads the document again after one hour.
 - A `/Bulk` request that gets `404`, `405` or `501` marks the component
   as "no `/Bulk`" for one hour, also when the document said yes.
-- The plugin does not use `bulk.maxPayloadSize`. A request larger than
-  that limit gets a `413`.
+- A server whose document is wrong: name the field in the node option
+  `service-provider-config-ignore` (see [Node settings](#node-settings)).
+  The plugin then ignores that field on this node.
 
 ### Groups
 
@@ -477,7 +489,7 @@ reads the document again.
 | `groups-enabled` | boolean | `true` | When on, the plugin sends groups and group membership changes: create, update, and delete events, and membership changes. Turning it off does not stop user changes. |
 | `groups-name-regex` | string | — | Optional Java regular expression. It must match the whole group name. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-under` | string | — | Optional group name, or a full path that starts with `/`, for example `/customers`. The plugin sends only groups below this group, not the group itself. Leave empty to send all groups. See [Group filters](#group-filters). |
-| `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. |
+| `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
 | `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0) and to a sync that sends a whole group. Used only with `groups-update-method=patch`. A whole number greater than zero. |
@@ -1518,6 +1530,7 @@ restart, not a rebuild (`kc.sh build`).
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
 | `bulk-drain-size` | `20` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
 | `shutdown-drain-seconds` | `10` | How long a stopping node waits for its SCIM queues to empty. `0` turns this off. A stopping node stops the intake (a new task runs on the caller's thread), waits up to this many seconds, and logs how many queued tasks it sent and dropped. A task that fails in that time is not retried. The plugin declares the providers a task needs (database, caches, HTTP client, user storage) in `dependsOn()`, so Keycloak closes the plugin before them. On 26.5.7 and 26.8.3, all queued tasks were sent in each of five starts. A task still queued at the limit is lost. The changed users sync repairs what a stop loses. Keep the value well below the time Kubernetes gives a pod to stop (30 seconds by default). |
+| `service-provider-config-ignore` | empty | A comma-separated list of `/ServiceProviderConfig` fields that the plugin ignores on this node, for a server whose document is wrong. Fields: `bulk.supported`, `bulk.maxOperations`, `bulk.maxPayloadSize`, `patch.supported`, `filter.supported`, `filter.maxResults`, `etag.supported`. An ignored field counts as absent, so the component settings decide. Any other name stops the start. Example: `KC_SPI_EVENTS_LISTENER_SCIM_SERVICE_PROVIDER_CONFIG_IGNORE=patch.supported`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 
 Each value must be a whole number greater than zero, except
 `shutdown-drain-seconds`, which can be 0. A bad value stops

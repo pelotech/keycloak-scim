@@ -47,13 +47,13 @@ class ScimClientBulkCreateTest {
 
     @AfterEach
     void tearDown() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
     }
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
         session = mock(KeycloakSession.class);
         var context = mock(KeycloakContext.class);
         var realm = mock(RealmModel.class);

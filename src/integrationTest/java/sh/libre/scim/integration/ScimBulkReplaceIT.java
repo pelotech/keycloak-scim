@@ -160,4 +160,32 @@ class ScimBulkReplaceIT extends IntegrationTestBase {
             "the document is read once");
         assertEquals(mapped, result.getUpdated());
     }
+
+    @Test
+    void maxPayloadSizeSplitsTheBatch() {
+        int maxPayload = 2000;
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        stubScimBulkOk();
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas":["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "bulk":{"supported":true,"maxOperations":100,"maxPayloadSize":%d}}""".formatted(maxPayload))));
+        var r = realm();
+        int mapped = createMapped(r, names("mp", 8)).size();
+
+        var result = sync(r, "triggerFullSync");
+
+        var bodies = bulkBodies();
+        assertTrue(bodies.size() > (mapped + BATCH - 1) / BATCH,
+            "the payload limit makes more requests than the batch size alone: " + bodies.size());
+        for (var body : bodies) {
+            assertTrue(body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= maxPayload,
+                "each request stays under maxPayloadSize: " + body.length());
+        }
+        assertEquals(0, userPuts(), "no user falls back to a single PUT");
+        assertEquals(mapped, result.getUpdated());
+    }
 }
