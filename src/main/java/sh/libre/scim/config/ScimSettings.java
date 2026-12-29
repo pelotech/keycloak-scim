@@ -55,6 +55,8 @@ public final class ScimSettings {
     public static final String LDAP_RECONCILER_ENABLED = "ldap-reconciler-enabled";
     public static final String LDAP_RECONCILER_INTERVAL_SECONDS = "ldap-reconciler-interval-seconds";
     public static final String LDAP_RECONCILER_STALE_THRESHOLD_SECONDS = "ldap-reconciler-stale-threshold-seconds";
+    public static final String LDAP_RECONCILER_MAX_REMOVAL_PERCENT = "ldap-reconciler-max-removal-percent";
+    public static final int DEFAULT_LDAP_RECONCILER_MAX_REMOVAL_PERCENT = 10;
 
     public enum AuthMethod { NONE, BASIC, BEARER, OAUTH_CLIENT_CREDENTIALS }
     public enum OAuthClientAuth { BASIC, POST }
@@ -208,6 +210,10 @@ public final class ScimSettings {
     public boolean ldapReconcilerEnabled() { return bool(LDAP_RECONCILER_ENABLED, false); }
     public String ldapReconcilerIntervalSeconds() { return raw(LDAP_RECONCILER_INTERVAL_SECONDS); }
     public String ldapReconcilerStaleThresholdSeconds() { return raw(LDAP_RECONCILER_STALE_THRESHOLD_SECONDS); }
+    /** 1 to 100. 100 turns the mass-removal guard off. A stored value above 100 counts as 100. */
+    public int ldapReconcilerMaxRemovalPercent() {
+        return Math.min(100, positiveInt(LDAP_RECONCILER_MAX_REMOVAL_PERCENT, DEFAULT_LDAP_RECONCILER_MAX_REMOVAL_PERCENT));
+    }
     public int syncImportPageSize() { return positiveInt(SYNC_IMPORT_PAGE_SIZE, DEFAULT_SYNC_IMPORT_PAGE_SIZE); }
     public int syncExportPageSize() { return positiveInt(SYNC_EXPORT_PAGE_SIZE, DEFAULT_SYNC_EXPORT_PAGE_SIZE); }
     public int syncExportPageMaxSeconds() { return positiveInt(SYNC_EXPORT_PAGE_MAX_SECONDS, DEFAULT_SYNC_EXPORT_PAGE_MAX_SECONDS); }

@@ -32,6 +32,7 @@ ScimPagedRefreshIT 32
 ScimPagedRefreshTimeoutIT 43
 ScimPropagationFromLdapIT 24
 ScimReconcileAuthIT 6
+ScimReconcileGuardIT 25
 ScimReconcileThresholdIT 2
 ScimRecreateRemoteIdIT 3
 ScimResilienceIT 5

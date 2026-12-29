@@ -221,6 +221,24 @@ class ScimStorageProviderFactoryValidationTest {
             .hasMessageContaining("groups-patch-batch-size");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "101", "-1", "x", "10.5"})
+    void aMaxRemovalPercentOutsideOneToOneHundred_isRejected(String percent) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT, percent);
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("ldap-reconciler-max-removal-percent");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "10", "100"})
+    void aMaxRemovalPercentFromOneToOneHundred_passes(String percent) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT, percent);
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
     /** Old keys are moved first, then checked under their new names. */
     @Test
     void oldRollbackAndBulkKeys_areMovedThenRejected() {

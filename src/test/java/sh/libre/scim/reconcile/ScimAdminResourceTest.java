@@ -54,6 +54,6 @@ class ScimAdminResourceTest {
         var provider = new ScimAdminResourceProviderFactory().create(session);
         var resource = (ScimAdminResource) provider.getResource(session, realm, auth, null);
 
-        assertThatThrownBy(() -> resource.reconcile("c1", null)).hasMessage("forbidden");
+        assertThatThrownBy(() -> resource.reconcile("c1", null, false, false)).hasMessage("forbidden");
     }
 }
