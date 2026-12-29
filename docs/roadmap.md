@@ -347,9 +347,10 @@ deferred until a concrete identity provider needs it.
   `.../groups/{groupId}/send` send a create or a replace at once, and
   return the mapping: the remote id, the body hash, and the deactivate
   flag. A failed send gives `502` with the server's answer.
-- **Send now on every component at once.** _Open._ The send routes name
-  one component. A realm with several SCIM components needs one call
-  for each.
+- **Send now on every component at once.** _Done_ in 2.3.
+  `POST .../scim/users/{userId}/send` and `.../scim/groups/{groupId}/send`
+  send to each enabled SCIM component of the realm, and report each
+  result.
 - **Coalescing across the cluster.** _Open, planned with the outbox._
   Each node collects only its own membership changes today. The outbox
   (see Resilience) makes this a query. Without it, it needs Infinispan.

@@ -39,6 +39,7 @@ ScimReconcileThresholdIT 2
 ScimRecreateRemoteIdIT 3
 ScimResilienceIT 5
 ScimRoleAndWorkflowEventsIT 3
+ScimSendAllIT 6
 ScimSendNowIT 10
 ScimServiceProviderConfigIT 15
 ScimShutdownDrainIT 116
