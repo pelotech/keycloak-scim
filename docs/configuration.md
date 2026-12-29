@@ -1398,6 +1398,8 @@ The plugin adds routes to Keycloak's admin API, under
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds`, `dryRun`, `force` (all optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
 | `GET` | `/admin/realms/{realm}/scim/components/{componentId}/status` | none | Returns the status of the SCIM provider component. See [Status endpoint](#status-endpoint). |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/test-connection` | none | Sends one request to the server's `/ServiceProviderConfig`, and says what failed. See [Test the connection](#test-the-connection). |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/users/{userId}/send` | none | Sends one user to the server now, and returns its mapping. See [Send one user or group now](#send-one-user-or-group-now). |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/groups/{groupId}/send` | none | Sends one group to the server now, and returns its mapping. |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1555,6 +1557,41 @@ plugin reads from the document, after the node option
 cached copy.
 
 A component ID that is not a SCIM provider component gives `404`.
+
+### Send one user or group now
+
+`POST .../components/{componentId}/users/{userId}/send` and
+`POST .../components/{componentId}/groups/{groupId}/send` send one
+Keycloak user or group to the component's SCIM server at once. Use them
+to debug one resource. The caller needs an admin API token that may
+manage the realm's users.
+
+- Without a mapping, the route sends a create. A `409` can adopt the
+  server's resource, as for any create. See
+  [When a create gets 409](#when-a-create-gets-409).
+- With a mapping, the route sends a replace, whatever the body hash
+  says. Then it clears the body hash, as an admin change does.
+- A resource that the component's filters exclude is not sent.
+
+The answer has the mapping after the send:
+
+```json
+{"type": "User", "id": "6e1a...", "sent": true, "action": "replace",
+ "remoteId": "2c94...", "deactivated": false}
+```
+
+- `action`: `create`, `replace`, or `none` when the filters exclude the
+  resource. Then `detail` says why.
+- `remoteId`: the server's id of the resource. It is left out without a
+  mapping.
+- `bodyHash`: the stored body hash. It is left out after a replace,
+  because the route clears it.
+- `deactivated`: `true` when the mapping is flagged as deactivated on
+  the server.
+
+A failed send gives `502` with the same body. `sent` is `false`, and
+`detail` has the server's answer. An unknown user or group gives `404`.
+A component that does not send users, or groups, gives `409`.
 
 ### The old route
 

@@ -332,10 +332,14 @@ deferred until a concrete identity provider needs it.
   allow a read of `/ServiceProviderConfig` and refuse writes, for
   example with a token that lacks a scope. A later test could do a
   `GET /Users?count=1`, which some servers also limit.
-- **Send one user or group now.** _Open._ An admin endpoint that sends
-  one user or group at once, and returns its mapping: the remote id,
-  the body hash, and the deactivate flag. This helps to debug one
-  user.
+- **Send one user or group now.** _Done_ in 2.2.
+  `POST .../components/{id}/users/{userId}/send` and
+  `.../groups/{groupId}/send` send a create or a replace at once, and
+  return the mapping: the remote id, the body hash, and the deactivate
+  flag. A failed send gives `502` with the server's answer.
+- **Send now on every component at once.** _Open._ The send routes name
+  one component. A realm with several SCIM components needs one call
+  for each.
 - **Coalescing across the cluster.** _Open, planned with the outbox._
   Each node collects only its own membership changes today. The outbox
   (see Resilience) makes this a query. Without it, it needs Infinispan.
