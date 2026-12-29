@@ -13,6 +13,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -149,6 +150,45 @@ class ScimResilienceIT extends IntegrationTestBase {
             ).getCount();
             assertTrue(attempts >= 3,
                 "expected at least 3 attempts after a 429 and a 503 retry, got " + attempts);
+        });
+    }
+
+    @Test
+    void aRetryWaitsForTheRetryAfterHeader() {
+        // The admin create uses a backoff of 500 ms. The server asks for 3 s.
+        wireMock.stubFor(post(urlPathEqualTo("/Users"))
+            .inScenario("retry-after")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse()
+                .withStatus(429)
+                .withHeader("Retry-After", "3")
+                .withHeader("Content-Type", "application/scim+json")
+                .withBody("{\"detail\":\"slow down\"}"))
+            .willSetStateTo("asked-to-wait"));
+        wireMock.stubFor(post(urlPathEqualTo("/Users"))
+            .inScenario("retry-after")
+            .whenScenarioStateIs("asked-to-wait")
+            .willReturn(aResponse()
+                .withStatus(201)
+                .withHeader("Content-Type", "application/scim+json")
+                .withBody("""
+                    {
+                      "id": "%s",
+                      "userName": "placeholder",
+                      "active": true,
+                      "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]
+                    }""".formatted(UUID.randomUUID()))));
+
+        var r = newRealmWithScimAndLdap();
+        enableScimEventListener(r.realm());
+
+        createAdminUser(r.realm(), "retry-after", "retry-after@test.local");
+
+        await().atMost(20, SECONDS).untilAsserted(() -> {
+            var posts = wireMock.findAll(postRequestedFor(urlPathEqualTo("/Users")));
+            assertEquals(2, posts.size());
+            long gapMillis = Math.abs(posts.get(1).getLoggedDate().getTime() - posts.get(0).getLoggedDate().getTime());
+            assertTrue(gapMillis >= 2900, "expected a wait of about 3 s, got " + gapMillis + " ms");
         });
     }
 }

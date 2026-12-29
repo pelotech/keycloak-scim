@@ -42,6 +42,7 @@ import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.SynchronizationResult;
 
 import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.core.IntervalBiFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
@@ -110,7 +111,7 @@ public class ScimClient {
     // a test of a failure that exhausts the retries does not wait ~37 s.
     static ScimClient withoutBackoff(ComponentModel model, KeycloakSession session) {
         return new ScimClient(model, session, new ScimAuthHeaders(model, session),
-            RetryConfig.from(defaultRetryConfig()).intervalFunction(IntervalFunction.of(1)).build(),
+            retryConfig(10, IntervalFunction.of(1), Duration.ofMillis(1)),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
@@ -207,12 +208,35 @@ public class ScimClient {
 
     /** Retry policy for background calls, which no person waits for. */
     static RetryConfig defaultRetryConfig() {
-        return retryConfig(10, IntervalFunction.ofExponentialBackoff());
+        return retryConfig(10, IntervalFunction.ofExponentialBackoff(), DEFAULT_RETRY_AFTER_CAP);
     }
 
     /** Retry policy for every part of a sync: three attempts instead of the default ten. */
     static RetryConfig syncRetryConfig() {
-        return retryConfig(3, syncInterval());
+        return retryConfig(3, syncInterval(), SYNC_RETRY_AFTER_CAP);
+    }
+
+    // The longest wait that a Retry-After header can ask for. A background
+    // call holds a lane thread while it waits; a sync or interactive call
+    // must fit its time budget, and a person may wait for it.
+    static final Duration DEFAULT_RETRY_AFTER_CAP = Duration.ofSeconds(30);
+    static final Duration SYNC_RETRY_AFTER_CAP = Duration.ofSeconds(5);
+
+    /**
+     * The wait before the next attempt: the backoff, or the server's
+     * {@code Retry-After} if it is longer. The {@code Retry-After} wait is
+     * capped at {@code cap}. Each wait uses one attempt of the budget.
+     */
+    // package-private for tests
+    static IntervalBiFunction<Object> retryAfterInterval(IntervalFunction backoff, Duration cap) {
+        return (attempt, outcome) -> {
+            long wait = backoff.apply(attempt);
+            if (outcome != null && outcome.isRight()
+                    && outcome.get() instanceof WireResult<?> result && result.retryAfter() != null) {
+                wait = Math.max(wait, Math.min(result.retryAfter().toMillis(), cap.toMillis()));
+            }
+            return wait;
+        };
     }
 
     // package-private for tests
@@ -224,10 +248,11 @@ public class ScimClient {
         return IntervalFunction.ofExponentialBackoff(Duration.ofMillis(500), 1.5, Duration.ofSeconds(5));
     }
 
-    private static RetryConfig retryConfig(int maxAttempts, IntervalFunction interval) {
+    // package-private for tests
+    static RetryConfig retryConfig(int maxAttempts, IntervalFunction interval, Duration retryAfterCap) {
         return RetryConfig.custom()
             .maxAttempts(maxAttempts)
-            .intervalFunction(interval)
+            .intervalBiFunction(retryAfterInterval(interval, retryAfterCap))
             // The transport throws WireIOException for every I/O fault, a
             // timeout included, and all of them retry.
             //
