@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.2.0](https://github.com/pelotech/keycloak-scim/compare/v2.1.0...v2.2.0) (2026-12-29)
+
+
+### Features
+
+* add a read-only drift check for each SCIM component ([#149](https://github.com/pelotech/keycloak-scim/issues/149)) ([eba4d23](https://github.com/pelotech/keycloak-scim/commit/eba4d2336ae7f54419d8ad8a1fdf5f351657ebc1))
+* add a test-connection route for each SCIM component ([#145](https://github.com/pelotech/keycloak-scim/issues/145)) ([91762e8](https://github.com/pelotech/keycloak-scim/commit/91762e8922e2deeaddcf2ba0340bb13ea25719a2))
+* add routes that send one user or group now ([#146](https://github.com/pelotech/keycloak-scim/issues/146)) ([1c026c2](https://github.com/pelotech/keycloak-scim/commit/1c026c282382685147764517cb4e62ba521a6eef))
+
+
+### Refactors
+
+* split ScimClient into smaller classes ([#147](https://github.com/pelotech/keycloak-scim/issues/147)) ([45abc03](https://github.com/pelotech/keycloak-scim/commit/45abc03a3df31b4e30bf7d2dcf222bfb5f205bde))
+
 ## [2.1.0](https://github.com/pelotech/keycloak-scim/compare/v2.0.0...v2.1.0) (2026-12-29)
 
 
