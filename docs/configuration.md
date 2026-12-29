@@ -777,6 +777,8 @@ nothing.
 **Retry and timeouts during a sync.** Every part of a sync retries a failed
 call up to 3 times, as an interactive event does. Background calls make
 10 attempts. Backoff starts at 500 ms and grows to a 5 second cap.
+A `Retry-After` header can make one wait longer, up to 5 seconds during
+a sync. See [What's NOT configurable](#whats-not-configurable-by-design).
 
 Only the export pages that send users use shorter HTTP timeouts:
 
@@ -1657,6 +1659,11 @@ Test aids and test settings. Leave them unset in production.
   5 s. The smaller budget keeps one failing resource from holding a sync
   transaction open for minutes, and keeps a person from waiting for
   minutes on a failing SCIM server.
+  When a retried answer has a `Retry-After` header, in seconds or as
+  an HTTP date, the plugin waits that long instead, if it is longer
+  than the backoff. The wait is capped at 30 s for background calls,
+  and at 5 s for a sync or an admin or account event. Each wait still
+  uses one attempt.
   This value is hardcoded. A tunable setting here would invite
   per-deployment drift, without a clear benefit.
 - **HTTP timeouts.** Background calls, import, and group refresh use 30 s

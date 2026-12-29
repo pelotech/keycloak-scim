@@ -114,7 +114,7 @@ public final class ScimWire {
         int status = response.status();
         String body = response.body() == null || response.body().isBlank() ? null : response.body();
         if (!request.op().expects(status)) {
-            return new WireResult.Rejected<>(status, errorOf(body), body);
+            return new WireResult.Rejected<>(status, errorOf(body), body, response.retryAfter());
         }
         if (body == null) {
             return new WireResult.Ok<>(status, null);

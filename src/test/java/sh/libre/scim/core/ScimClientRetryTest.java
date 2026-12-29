@@ -16,6 +16,8 @@ import org.keycloak.models.KeycloakSession;
 
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import io.github.resilience4j.core.IntervalFunction;
+import io.github.resilience4j.core.functions.Either;
+import java.time.Duration;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import sh.libre.scim.wire.WireIOException;
@@ -75,9 +77,7 @@ class ScimClientRetryTest {
     @Test
     @SuppressWarnings("unchecked")
     void syncPageRetryInvokesSupplierExactlyThreeTimesOn503() {
-        var fastConfig = RetryConfig.from(ScimClient.syncRetryConfig())
-            .intervalFunction(IntervalFunction.of(1))
-            .build();
+        var fastConfig = fastSyncConfig();
         var retry = Retry.of("sync-page-test", fastConfig);
         var calls = new AtomicInteger();
 
@@ -93,9 +93,7 @@ class ScimClientRetryTest {
 
     @Test
     void aWireTransportFaultIsRetried() {
-        var retry = Retry.of("wire-fault-test", RetryConfig.from(ScimClient.syncRetryConfig())
-            .intervalFunction(IntervalFunction.of(1))
-            .build());
+        var retry = Retry.of("wire-fault-test", fastSyncConfig());
         var calls = new AtomicInteger();
 
         catchThrowable(() -> retry.executeSupplier(() -> {
@@ -189,5 +187,53 @@ class ScimClientRetryTest {
         assertThat(client.timeouts.leaseMillis()).isEqualTo(30_000);
         assertThat(client.timeouts.connectMillis()).isEqualTo(30_000);
         assertThat(client.timeouts.socketMillis()).isEqualTo(30_000);
+    }
+
+    private static RetryConfig fastSyncConfig() {
+        return ScimClient.retryConfig(ScimClient.syncRetryConfig().getMaxAttempts(),
+            IntervalFunction.of(1), Duration.ofMillis(1));
+    }
+
+    @Test
+    void aRetryAfterLongerThanTheBackoffSetsTheWait() {
+        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        WireResult<User> asks2s = new WireResult.Rejected<>(429, null, "", Duration.ofSeconds(2));
+
+        assertThat(interval.apply(1, Either.right(asks2s))).isEqualTo(2000L);
+    }
+
+    @Test
+    void aRetryAfterIsCapped() {
+        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        WireResult<User> asks60s = new WireResult.Rejected<>(503, null, "", Duration.ofSeconds(60));
+
+        assertThat(interval.apply(1, Either.right(asks60s))).isEqualTo(5000L);
+    }
+
+    @Test
+    void aShortOrMissingRetryAfterKeepsTheBackoff() {
+        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        WireResult<User> asksZero = new WireResult.Rejected<>(503, null, "", Duration.ZERO);
+        WireResult<User> asksNothing = new WireResult.Rejected<>(503, null, "");
+
+        assertThat(interval.apply(1, Either.right(asksZero))).isEqualTo(500L);
+        assertThat(interval.apply(1, Either.right(asksNothing))).isEqualTo(500L);
+        assertThat(interval.apply(1, Either.left(new RuntimeException()))).isEqualTo(500L);
+    }
+
+    @Test
+    void theRetryAfterWaitUsesAnAttempt() {
+        var retry = Retry.of("retry-after-test", ScimClient.retryConfig(3, IntervalFunction.of(1), Duration.ofMillis(20)));
+        var calls = new AtomicInteger();
+        WireResult<User> response = new WireResult.Rejected<>(429, null, "", Duration.ofSeconds(30));
+
+        long start = System.nanoTime();
+        retry.executeSupplier(() -> {
+            calls.incrementAndGet();
+            return response;
+        });
+
+        assertThat(calls.get()).isEqualTo(3);
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(5));
     }
 }

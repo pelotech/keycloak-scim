@@ -192,11 +192,20 @@ deferred until a concrete identity provider needs it.
   and delete. Verified by
   `ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds` and
   `ScimClientRetryTest`.
-- **Use `Retry-After` on `429` and `503`.** _Open, planned for 2.1._
-  The retry uses exponential backoff and ignores the header. A server
-  that asks for 30 seconds gets all retries within a few seconds. Wait
-  for the time the server asks for, up to a limit, and count it in the
-  retry budget.
+- **Use `Retry-After` on `429` and `503`.** _Done_ in 2.1. A retried
+  answer with `Retry-After` (seconds or an HTTP date) waits that long,
+  if it is longer than the backoff. The cap is 30 s for background
+  calls and 5 s for a sync or an admin or account event. Each wait uses
+  one attempt.
+- **A long `Retry-After` during a sync.** _Open._ A server that asks
+  for more than 5 s during a sync gets its retries early, and a sync
+  page can fail. Under `sync-on-failure=auto`, a streak of 429 answers
+  stops the run. A later change could pause the whole sync for the
+  asked time, instead of one call.
+- **`Retry-After` holds a lane thread.** _Open._ A background call
+  sleeps on its thread for up to 30 s per attempt. Against a server
+  that throttles each call, the lane can stall for minutes. A later
+  change could pause the lane once for all its calls.
 - **A transactional outbox.** _Open, planned for 3.0._ Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A

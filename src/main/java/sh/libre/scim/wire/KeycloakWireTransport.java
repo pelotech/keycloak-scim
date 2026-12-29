@@ -8,6 +8,7 @@ import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -133,7 +134,9 @@ public final class KeycloakWireTransport implements WireTransport {
 
     private WireResponse execute(HttpUriRequest request) {
         try (var response = client.execute(request)) {
-            return new WireResponse(response.getStatusLine().getStatusCode(), read(response.getEntity()));
+            var retryAfter = response.getFirstHeader("Retry-After");
+            return new WireResponse(response.getStatusLine().getStatusCode(), read(response.getEntity()),
+                retryAfter == null ? null : WireResponse.parseRetryAfter(retryAfter.getValue(), Instant.now()));
         } catch (ConnectionPoolTimeoutException e) {
             throw new WireIOException(WireIOException.Reason.POOL_TIMEOUT, e.getMessage(), e);
         } catch (ConnectTimeoutException e) {

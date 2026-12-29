@@ -1,6 +1,7 @@
 package sh.libre.scim.wire;
 
 import de.captaingoldfish.scim.sdk.common.response.ErrorResponse;
+import java.time.Duration;
 
 /** The result of one SCIM request. */
 public sealed interface WireResult<T> {
@@ -14,6 +15,11 @@ public sealed interface WireResult<T> {
 
     /** The resource of an {@link Ok}, or null. */
     default T resource() {
+        return null;
+    }
+
+    /** The wait that the server asked for in {@code Retry-After}, or null. */
+    default Duration retryAfter() {
         return null;
     }
 
@@ -34,8 +40,14 @@ public sealed interface WireResult<T> {
      *
      * @param error the SCIM error body, or null if the body is not one
      * @param body the raw body, for logs
+     * @param retryAfter the wait in the {@code Retry-After} header, or null
      */
-    record Rejected<T>(int status, ErrorResponse error, String body) implements WireResult<T> {}
+    record Rejected<T>(int status, ErrorResponse error, String body, Duration retryAfter) implements WireResult<T> {
+
+        public Rejected(int status, ErrorResponse error, String body) {
+            this(status, error, body, null);
+        }
+    }
 
     /** The status is the expected one, but the body is not JSON. */
     record Invalid<T>(int status, String reason, String body) implements WireResult<T> {}
