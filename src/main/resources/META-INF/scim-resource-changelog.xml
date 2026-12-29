@@ -86,4 +86,23 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-sync-lease-status-2.1">
+        <!-- The time and result of the last sync run and the last reconcile
+             pass, for the status endpoint. Each node reads the same row. -->
+        <addColumn tableName="SCIM_SYNC_LEASE">
+            <column name="LAST_SYNC_AT" type="BIGINT">
+                <constraints nullable="true" />
+            </column>
+            <column name="LAST_SYNC_RESULT" type="VARCHAR(1000)">
+                <constraints nullable="true" />
+            </column>
+            <column name="LAST_RECONCILE_AT" type="BIGINT">
+                <constraints nullable="true" />
+            </column>
+            <column name="LAST_RECONCILE_RESULT" type="VARCHAR(1000)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
+
 </databaseChangeLog>

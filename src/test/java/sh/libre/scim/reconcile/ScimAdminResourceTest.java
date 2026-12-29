@@ -56,4 +56,19 @@ class ScimAdminResourceTest {
 
         assertThatThrownBy(() -> resource.reconcile("c1", null, false, false)).hasMessage("forbidden");
     }
+
+    @Test
+    void theStatusRouteChecksViewUsers() {
+        var users = mock(UserPermissionEvaluator.class);
+        doThrow(new IllegalStateException("forbidden")).when(users).requireView();
+        var auth = mock(AdminPermissionEvaluator.class);
+        when(auth.users()).thenReturn(users);
+        var session = mock(KeycloakSession.class);
+        var realm = mock(RealmModel.class);
+
+        var provider = new ScimAdminResourceProviderFactory().create(session);
+        var resource = (ScimAdminResource) provider.getResource(session, realm, auth, null);
+
+        assertThatThrownBy(() -> resource.status("c1")).hasMessage("forbidden");
+    }
 }

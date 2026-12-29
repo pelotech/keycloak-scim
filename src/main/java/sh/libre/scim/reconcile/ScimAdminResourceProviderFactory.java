@@ -28,8 +28,9 @@ public class ScimAdminResourceProviderFactory implements AdminRealmResourceProvi
             @Override
             public Object getResource(KeycloakSession session, RealmModel realm, AdminPermissionEvaluator auth,
                     AdminEventBuilder adminEvent) {
-                // Throws a 403 error when the caller cannot manage the realm's users.
-                return new ScimAdminResource(session, realm, () -> auth.users().requireManage());
+                // Each throws a 403 error when the caller cannot manage, or view, the realm's users.
+                return new ScimAdminResource(session, realm, () -> auth.users().requireManage(),
+                    () -> auth.users().requireView());
             }
 
             @Override

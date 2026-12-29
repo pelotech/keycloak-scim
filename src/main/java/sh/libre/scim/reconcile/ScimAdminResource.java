@@ -1,5 +1,6 @@
 package sh.libre.scim.reconcile;
 
+import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -16,13 +17,15 @@ import java.util.List;
 import java.util.Map;
 
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.core.ComponentStatus;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
  * The SCIM routes of Keycloak's admin API, under
  * {@code /admin/realms/{realm}/scim}. Keycloak checks the bearer token before
- * a request gets here. Each route then calls {@code requireManageUsers},
- * which applies the {@code manage-users} rule of the realm.
+ * a request gets here. The reconcile route then calls {@code requireManageUsers},
+ * which applies the {@code manage-users} rule of the realm. The status route
+ * reads only, and calls {@code requireViewUsers}.
  */
 public class ScimAdminResource {
 
@@ -45,11 +48,14 @@ public class ScimAdminResource {
     private final KeycloakSession session;
     private final RealmModel realm;
     private final Runnable requireManageUsers;
+    private final Runnable requireViewUsers;
 
-    ScimAdminResource(KeycloakSession session, RealmModel realm, Runnable requireManageUsers) {
+    ScimAdminResource(KeycloakSession session, RealmModel realm, Runnable requireManageUsers,
+                      Runnable requireViewUsers) {
         this.session = session;
         this.realm = realm;
         this.requireManageUsers = requireManageUsers;
+        this.requireViewUsers = requireViewUsers;
     }
 
     /**
@@ -92,18 +98,40 @@ public class ScimAdminResource {
                 .type(MediaType.APPLICATION_JSON)
                 .build();
         }
+        var sessionFactory = session.getKeycloakSessionFactory();
         if (refusal.isPresent() && !force) {
             LOGGER.errorf("Reconcile of component %s removed nothing: %s", componentId, refusal.get());
+            ComponentStatus.recordReconcile(sessionFactory, componentId,
+                "admin call removed nothing: " + refusal.get());
             return error(Response.Status.CONFLICT, "removed nothing: " + refusal.get());
         }
         if (refusal.isPresent()) {
             LOGGER.warnf("Reconcile of component %s runs with force=true: %s", componentId, refusal.get());
         }
         var result = runner.execute(plan);
+        ComponentStatus.recordReconcile(sessionFactory, componentId,
+            "admin call" + (refusal.isPresent() ? " with force=true " : " ") + result.describe());
         return Response.ok(new ReconcileResponse(
                 result.usersDeprovisioned(), result.userDeleteMode(), result.groupsDeleted(), seconds))
             .type(MediaType.APPLICATION_JSON)
             .build();
+    }
+
+    /**
+     * The status of a SCIM provider component: the sync lease, the last sync
+     * and reconcile, and what this node knows. Sends no SCIM request.
+     *
+     * <p>Route: {@code GET /admin/realms/{realm}/scim/components/{componentId}/status}.
+     */
+    @GET
+    @Path("components/{componentId}/status")
+    public Response status(@PathParam("componentId") String componentId) {
+        requireViewUsers.run();
+        var component = realm.getComponent(componentId);
+        if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        return Response.ok(ComponentStatus.read(session, componentId)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /** The query parameter if the caller sent one, else the component setting, as the timed pass reads it. */

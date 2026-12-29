@@ -1394,6 +1394,7 @@ The plugin adds routes to Keycloak's admin API, under
 | Method | Path | Query | Description |
 | --- | --- | --- | --- |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds`, `dryRun`, `force` (all optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
+| `GET` | `/admin/realms/{realm}/scim/components/{componentId}/status` | none | Returns the status of the SCIM provider component. See [Status endpoint](#status-endpoint). |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1452,8 +1453,7 @@ removes nothing. A `200` response has this body:
 {"dryRun": true, "usersRemoval": "deactivate",
  "usersToRemove": ["4c1f...", "9a2e..."], "usersChecked": 40,
  "groupsToRemove": ["d7b0..."], "groupsChecked": 5,
- "staleThresholdSeconds": 172800, "maxRemovalPercent": 10,
- "guard": null}
+ "staleThresholdSeconds": 172800, "maxRemovalPercent": 10}
 ```
 
 - `usersToRemove` and `groupsToRemove`: the Keycloak IDs of the users
@@ -1462,10 +1462,59 @@ removes nothing. A `200` response has this body:
   the pass checked.
 - `maxRemovalPercent`: the component's
   `ldap-reconciler-max-removal-percent`.
-- `guard`: `null` if the guard allows the pass. Otherwise, the reason
-  that a pass without `force=true` would remove nothing.
+- `guard`: the reason that a pass without `force=true` would remove
+  nothing. The field is left out when the guard allows the pass.
 
 `dryRun=true` ignores `force`.
+
+### Status endpoint
+
+`GET /admin/realms/{realm}/scim/components/{componentId}/status` returns
+the status of one SCIM provider component. It sends no SCIM request.
+The caller needs an admin API token that may view the realm's users.
+
+```json
+{"componentId": "8f3c...",
+ "lease": {"holder": "1b2d...", "acquiredAt": "2026-01-01T10:00:00Z",
+           "renewedAt": "2026-01-01T10:04:30Z", "heldSeconds": 285,
+           "stale": false},
+ "lastSync": {"at": "2026-01-01T09:00:12Z",
+              "result": "0 imported users, 120 updated users, 0 removed users, 0 users failed sync"},
+ "lastReconcile": {"at": "2026-01-01T03:00:05Z",
+                   "result": "timed pass removed 2 users (deactivate) and 0 groups"},
+ "node": {"pendingAsyncWork": 0,
+          "serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
+            "bulk.maxPayloadSize": 1048576, "patch.supported": true,
+            "filter.supported": true, "filter.maxResults": 200,
+            "etag.supported": false, "expiresAt": "2026-01-01T10:30:00Z"}}}
+```
+
+Keycloak leaves out a field that has no value. The database holds
+these parts, so each node gives the same answer:
+
+- `lease`: the sync run or role refresh that holds the component's
+  lease. It is left out when none does. `stale: true` means that the holder
+  stopped renewing the lease, so the next run takes it.
+- `lastSync`: the end time and the result of the last sync run. A sync that another run refused is not stored.
+- `lastReconcile`: the end time and the result of the last reconcile
+  pass, timed or from the endpoint. A refused pass is stored
+  with its reason. A dry run is not stored.
+
+The `node` part is the memory of the node that answers:
+
+- `pendingAsyncWork`: the SCIM sends that wait on this node, for all
+  components. It is the same value as the `keycloak_scim_async_pending`
+  gauge, without the running role refreshes.
+- `roleRefresh`: the role refresh state of this component on this node:
+  `SCHEDULED`, `RUNNING` or `RUNNING_AGAIN`. It is left out when idle.
+- `serviceProviderConfig`: the fields that this node read from the
+  server's `/ServiceProviderConfig`. It is left out if the node did not
+  read the document in the last hour. A field that the document did not
+  give is left out. `bulk.tried` is `true` unless the document says
+  `bulk.supported=false`, or `/Bulk` answered `404`, `405` or `501`.
+  See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
+
+A component ID that is not a SCIM provider component gives `404`.
 
 ### The old route
 

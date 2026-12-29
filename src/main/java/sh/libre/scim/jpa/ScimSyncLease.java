@@ -35,6 +35,22 @@ public class ScimSyncLease {
     @Column(name = "RENEWED_AT")
     private Long renewedAt;
 
+    /** Epoch milliseconds when the last sync run ended, or null. */
+    @Column(name = "LAST_SYNC_AT")
+    private Long lastSyncAt;
+
+    /** The result of the last sync run, or null. */
+    @Column(name = "LAST_SYNC_RESULT", length = 1000)
+    private String lastSyncResult;
+
+    /** Epoch milliseconds when the last reconcile pass ended, or null. */
+    @Column(name = "LAST_RECONCILE_AT")
+    private Long lastReconcileAt;
+
+    /** The result of the last reconcile pass, or null. */
+    @Column(name = "LAST_RECONCILE_RESULT", length = 1000)
+    private String lastReconcileResult;
+
     public String getComponentId() {
         return componentId;
     }
@@ -65,5 +81,37 @@ public class ScimSyncLease {
 
     public void setRenewedAt(Long renewedAt) {
         this.renewedAt = renewedAt;
+    }
+
+    public Long getLastSyncAt() {
+        return lastSyncAt;
+    }
+
+    public void setLastSyncAt(Long lastSyncAt) {
+        this.lastSyncAt = lastSyncAt;
+    }
+
+    public String getLastSyncResult() {
+        return lastSyncResult;
+    }
+
+    public void setLastSyncResult(String lastSyncResult) {
+        this.lastSyncResult = lastSyncResult;
+    }
+
+    public Long getLastReconcileAt() {
+        return lastReconcileAt;
+    }
+
+    public void setLastReconcileAt(Long lastReconcileAt) {
+        this.lastReconcileAt = lastReconcileAt;
+    }
+
+    public String getLastReconcileResult() {
+        return lastReconcileResult;
+    }
+
+    public void setLastReconcileResult(String lastReconcileResult) {
+        this.lastReconcileResult = lastReconcileResult;
     }
 }
