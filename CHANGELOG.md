@@ -1,5 +1,28 @@
 # Changelog
 
+## [2.1.0](https://github.com/pelotech/keycloak-scim/compare/v2.0.0...v2.1.0) (2026-12-29)
+
+
+### Features
+
+* add a status route for each SCIM component ([#144](https://github.com/pelotech/keycloak-scim/issues/144)) ([bc35e48](https://github.com/pelotech/keycloak-scim/commit/bc35e48a55596286803665828f9a44dac8ef90ba))
+* follow the server's /ServiceProviderConfig over the component settings ([#141](https://github.com/pelotech/keycloak-scim/issues/141)) ([7f3d76e](https://github.com/pelotech/keycloak-scim/commit/7f3d76efc084e99675abf582b6504e305f659e46))
+* guard the reconciler against mass removal, and add a dry run ([#142](https://github.com/pelotech/keycloak-scim/issues/142)) ([a21be6c](https://github.com/pelotech/keycloak-scim/commit/a21be6c8f6d4772c8a350c4ea68f8cde030283b0))
+* send the reconciler's user removals in /Bulk requests ([#139](https://github.com/pelotech/keycloak-scim/issues/139)) ([b4fc94e](https://github.com/pelotech/keycloak-scim/commit/b4fc94e36aa8712fab1d826b0747452db5fcf39c))
+* split the sync PATCH of a large group by groups-patch-batch-size ([#137](https://github.com/pelotech/keycloak-scim/issues/137)) ([9729b8b](https://github.com/pelotech/keycloak-scim/commit/9729b8b28d371f4a177e09859c69f67d4a535229))
+* wait for the server's Retry-After before a retry ([#143](https://github.com/pelotech/keycloak-scim/issues/143)) ([cce81f7](https://github.com/pelotech/keycloak-scim/commit/cce81f7efa4b936da4a7844150fe65e92fa5f92a))
+
+
+### Bug fixes
+
+* count a running role refresh in keycloak_scim_async_pending ([#138](https://github.com/pelotech/keycloak-scim/issues/138)) ([781979f](https://github.com/pelotech/keycloak-scim/commit/781979f7e8e23599fcd92dbe28a68b9d111e0208))
+
+
+### Documentation
+
+* add the 2.1 items from the 2.0 rehearsal to the roadmap ([#135](https://github.com/pelotech/keycloak-scim/issues/135)) ([6cf9677](https://github.com/pelotech/keycloak-scim/commit/6cf9677aa9565e632b1ae941c5452c6f522459ff))
+* add the 2.1, 2.2 and 3.0 ideas to the roadmap ([#140](https://github.com/pelotech/keycloak-scim/issues/140)) ([63b14d9](https://github.com/pelotech/keycloak-scim/commit/63b14d9bcb5ffe3be244fb7b00933d929f01d079))
+
 ## [2.0.0](https://github.com/pelotech/keycloak-scim/compare/v1.11.0...v2.0.0) (2026-12-25)
 
 
