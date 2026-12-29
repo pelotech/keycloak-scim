@@ -152,6 +152,16 @@ deferred until a concrete identity provider needs it.
 - **A DELETE that got 404 kept the mapping.** _Fixed in 2.1._
   Each reconcile sent the `DELETE` again. Now a `404` removes the
   mapping, as a deactivate already did.
+- **A guard against mass removal.** _Open, planned for 2.1._ An LDAP
+  outage or an empty search makes every user look stale, so one
+  reconcile can remove the whole directory from the SCIM server. Add a
+  limit (for example `reconcile-max-removal-percent`, default about
+  10%). Above it, the reconcile removes nothing, logs an ERROR, and
+  returns `409`. A `force=true` parameter skips the guard.
+- **A dry run for reconcile.** _Open, planned for 2.1._ `dryRun=true`
+  returns the users and groups that the reconcile would remove, and
+  sends nothing. Use it to tune the stale threshold, and to see why the
+  guard above stopped a reconcile.
 
 ## Resilience
 
@@ -173,6 +183,18 @@ deferred until a concrete identity provider needs it.
   and delete. Verified by
   `ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds` and
   `ScimClientRetryTest`.
+- **Use `Retry-After` on `429` and `503`.** _Open, planned for 2.1._
+  The retry uses exponential backoff and ignores the header. A server
+  that asks for 30 seconds gets all retries within a few seconds. Wait
+  for the time the server asks for, up to a limit, and count it in the
+  retry budget.
+- **A transactional outbox.** _Open, planned for 3.0._ Write each
+  change to an outbox table, in the transaction of the Keycloak change,
+  and let workers send from the table instead of an in-memory queue. A
+  change then survives a crash, the shutdown drain is no longer needed,
+  failed sends stay visible for an admin to retry, and coalescing
+  across the cluster becomes a query. This changes the architecture, so
+  it is for a major version.
 - **Token-endpoint 5xx/429 retry.** _Done._ `HttpTokenMinter` mints
   tokens outside the SCIM retry path, and used to throw a bare
   `RuntimeException` on any failure. Now
@@ -187,6 +209,36 @@ deferred until a concrete identity provider needs it.
   `OAuthClientCredentialsTokenSourceRetryTest`.
 
 ## SCIM protocol features
+
+- **Follow `/ServiceProviderConfig`.** _Open, planned for 2.1 (first
+  priority)._ The plugin reads the document (RFC 7643, section 5), but
+  uses only `bulk.supported` and `bulk.maxOperations`. Use the rest of
+  it:
+  - `patch.supported` is `false`: send PUT, whatever
+    `users-update-method` and `groups-update-method` say, and log a
+    WARN once. Today such a server rejects every PATCH.
+  - `bulk.maxPayloadSize`: keep each `/Bulk` request under it. Today a
+    larger request gets `413` and falls back to one request per user.
+  - `filter.supported` is `false`: skip the filter lookups of the
+    adopt-on-`409` path, and log why the create failed.
+  - `filter.maxResults`: respect it in the lookups.
+  - `etag.supported`: the base for the `If-Match` item below.
+  - Show what the server said in the status endpoint and in the test
+    connection result (see Performance / observability).
+- **`ETag` and `If-Match` on replaces.** _Open._ When people also edit
+  the server, a PUT can overwrite their change without a sign. With
+  `etag.supported`, send `If-Match`, read the resource again on `412`,
+  and count the conflicts.
+- **PATCH only the changed user attributes.** _Open._ Keep the body
+  that the plugin sent last, not only its hash, and send a diff. The
+  requests get smaller, and the plugin overwrites less of the server's
+  own data.
+- **Detect drift.** _Open, planned for 2.2._ A read-only check pages
+  through the server's `/Users` and `/Groups` and compares them with the
+  mapping table. It reports server resources with a Keycloak
+  `externalId` but no mapping, mappings whose server resource is gone,
+  and members that differ. It gives a report and a metric. A later step
+  can repair what it finds, with the adopt-on-`409` code.
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
@@ -227,7 +279,24 @@ deferred until a concrete identity provider needs it.
   another node holds the same lease, and this node's
   `keycloak_scim_async_pending` does not show it. A refresh that waits
   for its delay does not count either. A script that starts a sync must
-  still check `ignored` and try again.
+  still check `ignored` and try again. The status endpoint below
+  closes this.
+- **A status endpoint for each component.** _Open, planned for 2.1._
+  `GET .../components/{id}/status` returns the lease holder and its age
+  (from the database, so the same on each node), the time and result of
+  the last sync and reconcile, what the server said in
+  `/ServiceProviderConfig`, and the pending work on this node.
+- **Test the connection.** _Open._ An admin endpoint that sends one
+  request with auth to `/ServiceProviderConfig`, and says what failed:
+  TLS, auth, the URL, or the content type. Today a wrong setting shows
+  only as WARN lines in the log.
+- **Send one user or group now.** _Open._ An admin endpoint that sends
+  one user or group at once, and returns its mapping: the remote id,
+  the body hash, and the deactivate flag. This helps to debug one
+  user.
+- **Coalescing across the cluster.** _Open, planned with the outbox._
+  Each node collects only its own membership changes today. The outbox
+  (see Resilience) makes this a query. Without it, it needs Infinispan.
 - **Redundant per-sync membership re-assertions (federated re-import
   loop).** _Done/Fixed._ `GroupAdapter.apply(GroupModel)` used to list
   a federated group's members during membership provisioning, through
@@ -328,10 +397,17 @@ add:
 - LDAP-side auth failures
 - TLS certificate validation paths
 - Long usernames / special-character payloads
+- **Tests against real SCIM servers.** _Open._ Run part of the IT suite
+  each night against an open-source SCIM server in a container, not
+  only WireMock. This tests what the plugin assumes about the protocol:
+  `bulkId` in a `DELETE` response, PATCH filter paths, and an empty
+  `replace members`.
 
 ## Code quality
 
-- **Split `ScimClient` further.** The auth and header concern was
+- **Split `ScimClient` further.** _Planned for 2.2, before drift
+  detection._ The file has about 2,500 lines after the 2.1 bulk work.
+  The auth and header concern was
   extracted into `ScimAuthHeaders` in 1.0.2 ([#25]). The rest still
   splits naturally along create, replace, delete, and
   retry/failure-handling. This does not block anything, but the file
