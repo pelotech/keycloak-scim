@@ -164,7 +164,7 @@ class ScimGroupLaneTest {
         Set<String> database = ConcurrentHashMap.newKeySet();
         Set<String> server = ConcurrentHashMap.newKeySet();
         Consumer<List<Item>> sink = batch -> {
-            var delta = ScimClient.membershipDelta(batch, Set.copyOf(database));
+            var delta = ScimMembership.membershipDelta(batch, Set.copyOf(database));
             server.addAll(delta.get(true));
             delta.get(false).forEach(server::remove);
         };
@@ -203,7 +203,7 @@ class ScimGroupLaneTest {
 
     private static void assertDelta(List<Item> items, Set<String> membersNow, List<String> adds,
             List<String> removes) {
-        Map<Boolean, List<String>> delta = ScimClient.membershipDelta(items, membersNow);
+        Map<Boolean, List<String>> delta = ScimMembership.membershipDelta(items, membersNow);
         assertThat(delta.get(true)).as("adds").isEqualTo(adds);
         assertThat(delta.get(false)).as("removes").isEqualTo(removes);
     }

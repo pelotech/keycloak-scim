@@ -26,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * does. It retries on {@code ProcessingException} (network-layer
  * failures) and, via a result predicate, on transient HTTP error
  * responses — {@code 429} and any {@code 5xx} (see
- * {@code ScimClient#isRetryableStatus}). Both paths are covered:
+ * {@code ScimRetryPolicy#isRetryableStatus}). Both paths are covered:
  * connection-fault recovery and server-error/rate-limit recovery.
  */
 class ScimResilienceIT extends IntegrationTestBase {
@@ -101,7 +101,7 @@ class ScimResilienceIT extends IntegrationTestBase {
     void serverErrorIsRetriedAndEventuallySucceeds() {
         // A transient 429 (rate-limit) then a 503 (server error), then a
         // clean 201. The resilience4j result predicate retries on both
-        // 429 and 5xx (ScimClient#isRetryableStatus), so the create
+        // 429 and 5xx (ScimRetryPolicy#isRetryableStatus), so the create
         // eventually succeeds. Serving one of each status exercises both
         // arms of the predicate end-to-end in a single scenario.
         wireMock.stubFor(post(urlPathEqualTo("/Users"))

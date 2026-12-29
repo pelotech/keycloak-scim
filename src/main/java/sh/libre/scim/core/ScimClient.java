@@ -5,29 +5,18 @@ import jakarta.persistence.LockModeType;
 import jakarta.persistence.NoResultException;
 
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.function.BooleanSupplier;
-import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import de.captaingoldfish.scim.sdk.common.constants.enums.HttpMethod;
-import de.captaingoldfish.scim.sdk.common.request.BulkRequest;
-import de.captaingoldfish.scim.sdk.common.request.BulkRequestOperation;
 import de.captaingoldfish.scim.sdk.common.request.PatchOpRequest;
 import de.captaingoldfish.scim.sdk.common.resources.Group;
 import de.captaingoldfish.scim.sdk.common.resources.ResourceNode;
 import de.captaingoldfish.scim.sdk.common.resources.User;
-import de.captaingoldfish.scim.sdk.common.response.BulkResponse;
 import de.captaingoldfish.scim.sdk.common.response.ListResponse;
 
 import org.jboss.logging.Logger;
@@ -38,11 +27,9 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleMapperModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
-import org.keycloak.storage.StorageId;
 import org.keycloak.storage.user.SynchronizationResult;
 
 import io.github.resilience4j.core.IntervalFunction;
-import io.github.resilience4j.core.IntervalBiFunction;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.retry.RetryRegistry;
@@ -55,7 +42,6 @@ import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimProvisionLock;
 import sh.libre.scim.jpa.ScimResource;
-import sh.libre.scim.storage.ScimStorageProviderFactory;
 import sh.libre.scim.wire.KeycloakWireTransport;
 import sh.libre.scim.wire.ScimWire;
 import sh.libre.scim.wire.WireIOException;
@@ -63,9 +49,8 @@ import sh.libre.scim.wire.WireRequest;
 import sh.libre.scim.wire.WireResult;
 import sh.libre.scim.wire.WireTransport;
 
-
 public class ScimClient {
-    private static final ScimTracingBridge TRACING = ScimTracingBridge.create();
+    static final ScimTracingBridge TRACING = ScimTracingBridge.create();
 
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
@@ -89,8 +74,8 @@ public class ScimClient {
     protected static final Logger LOGGER = Logger.getLogger(ScimClient.class);
     final protected RetryRegistry registry;
     /** The user replaces that wait for one /Bulk request; null when users-bulk-replace is off. */
-    private List<PendingReplace> userReplaces;
-    private int userReplaceBatchSize;
+    List<ScimBulkOps.PendingReplace> userReplaces;
+    int userReplaceBatchSize;
     final protected KeycloakSession session;
     final protected ComponentModel model;
     final protected String scimApplicationBaseUrl;
@@ -103,7 +88,7 @@ public class ScimClient {
     WireTransport transport;
 
     public ScimClient(ComponentModel model, KeycloakSession session) {
-        this(model, session, new ScimAuthHeaders(model, session), defaultRetryConfig(),
+        this(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.defaultRetryConfig(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
@@ -111,13 +96,13 @@ public class ScimClient {
     // a test of a failure that exhausts the retries does not wait ~37 s.
     static ScimClient withoutBackoff(ComponentModel model, KeycloakSession session) {
         return new ScimClient(model, session, new ScimAuthHeaders(model, session),
-            retryConfig(10, IntervalFunction.of(1), Duration.ofMillis(1)),
+            ScimRetryPolicy.retryConfig(10, IntervalFunction.of(1), Duration.ofMillis(1)),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
     // package-private for tests: inject an explicit token source.
     ScimClient(ComponentModel model, KeycloakSession session, OAuthClientCredentialsTokenSource tokenSource) {
-        this(model, session, new ScimAuthHeaders(model, tokenSource), defaultRetryConfig(),
+        this(model, session, new ScimAuthHeaders(model, tokenSource), ScimRetryPolicy.defaultRetryConfig(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
@@ -134,7 +119,7 @@ public class ScimClient {
     }
 
     /**
-     * A client for one page of a sync run. It uses {@link #syncRetryConfig()}:
+     * A client for one page of a sync run. It uses {@link ScimRetryPolicy#syncRetryConfig()}:
      * three attempts, each with a 1-second pool-lease wait, a 3-second connect,
      * and a 10-second read.
      *
@@ -163,7 +148,7 @@ public class ScimClient {
      * </ul>
      */
     static ScimClient forSyncPage(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.syncRetryConfig(),
             SYNC_PAGE_REQUEST_TIMEOUT_SECONDS, SYNC_PAGE_CONNECT_TIMEOUT_SECONDS,
             SYNC_PAGE_SOCKET_TIMEOUT_SECONDS);
     }
@@ -186,7 +171,7 @@ public class ScimClient {
      * rolls the person's change back.
      */
     static ScimClient forInteractive(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.syncRetryConfig(),
             SYNC_PAGE_REQUEST_TIMEOUT_SECONDS, SYNC_PAGE_CONNECT_TIMEOUT_SECONDS,
             SYNC_PAGE_SOCKET_TIMEOUT_SECONDS);
     }
@@ -201,69 +186,9 @@ public class ScimClient {
      * list, and that one response can take far longer than a push.
      */
     static ScimClient forBatchSync(ComponentModel model, KeycloakSession session) {
-        return new ScimClient(model, session, new ScimAuthHeaders(model, session), syncRetryConfig(),
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.syncRetryConfig(),
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS,
             DEFAULT_SOCKET_TIMEOUT_SECONDS);
-    }
-
-    /** Retry policy for background calls, which no person waits for. */
-    static RetryConfig defaultRetryConfig() {
-        return retryConfig(10, IntervalFunction.ofExponentialBackoff(), DEFAULT_RETRY_AFTER_CAP);
-    }
-
-    /** Retry policy for every part of a sync: three attempts instead of the default ten. */
-    static RetryConfig syncRetryConfig() {
-        return retryConfig(3, syncInterval(), SYNC_RETRY_AFTER_CAP);
-    }
-
-    // The longest wait that a Retry-After header can ask for. A background
-    // call holds a lane thread while it waits; a sync or interactive call
-    // must fit its time budget, and a person may wait for it.
-    static final Duration DEFAULT_RETRY_AFTER_CAP = Duration.ofSeconds(30);
-    static final Duration SYNC_RETRY_AFTER_CAP = Duration.ofSeconds(5);
-
-    /**
-     * The wait before the next attempt: the backoff, or the server's
-     * {@code Retry-After} if it is longer. The {@code Retry-After} wait is
-     * capped at {@code cap}. Each wait uses one attempt of the budget.
-     */
-    // package-private for tests
-    static IntervalBiFunction<Object> retryAfterInterval(IntervalFunction backoff, Duration cap) {
-        return (attempt, outcome) -> {
-            long wait = backoff.apply(attempt);
-            if (outcome != null && outcome.isRight()
-                    && outcome.get() instanceof WireResult<?> result && result.retryAfter() != null) {
-                wait = Math.max(wait, Math.min(result.retryAfter().toMillis(), cap.toMillis()));
-            }
-            return wait;
-        };
-    }
-
-    // package-private for tests
-    static IntervalFunction syncInterval() {
-        // Backoff starts at 500ms and multiplies by 1.5, capped at 5s. At
-        // three attempts there are two waits: 500ms and 750ms. Neither
-        // reaches the cap. The cap stays as a ceiling in case the attempt
-        // count rises later.
-        return IntervalFunction.ofExponentialBackoff(Duration.ofMillis(500), 1.5, Duration.ofSeconds(5));
-    }
-
-    // package-private for tests
-    static RetryConfig retryConfig(int maxAttempts, IntervalFunction interval, Duration retryAfterCap) {
-        return RetryConfig.custom()
-            .maxAttempts(maxAttempts)
-            .intervalBiFunction(retryAfterInterval(interval, retryAfterCap))
-            // The transport throws WireIOException for every I/O fault, a
-            // timeout included, and all of them retry.
-            //
-            // An HTTP error response does not throw; it comes back as a
-            // WireResult. The result predicate retries the transient ones
-            // (429 and any 5xx but 501 — see isRetryableStatus). See
-            // ScimResilienceIT#serverErrorIsRetriedAndEventuallySucceeds.
-            .retryExceptions(WireIOException.class)
-            .retryOnResult(result ->
-                result instanceof WireResult<?> wire && isRetryableStatus(wire.status()))
-            .build();
     }
 
     /** The SCIM provider component id — stable across syncs/restarts. */
@@ -323,15 +248,6 @@ public class ScimClient {
             ScimPatchOps.replace("active", JsonNodeFactory.instance.booleanNode(false))));
     }
 
-    // 429 (rate-limited) and any 5xx but 501 are transient; retry with backoff.
-    // 501 means the server does not implement the request, so a retry cannot help.
-    // 401/403 are deliberately excluded — sendWithAuthRefresh handles those
-    // (token re-mint + one retry), and this retry runs inside that wrapper.
-    // package-private for tests
-    static boolean isRetryableStatus(int status) {
-        return status == 429 || (status >= 500 && status != 501);
-    }
-
     /**
      * Classifies an exception that escaped a CRUD retry supplier once the retry
      * budget was exhausted. An already-classified {@link ScimPropagationException}
@@ -346,7 +262,7 @@ public class ScimClient {
         return InvalidResponseFromScimEndpointException.transport(op, e);
     }
 
-    private WireTransport transport() {
+    WireTransport transport() {
         if (transport == null) {
             transport = new KeycloakWireTransport(session, scimApplicationBaseUrl, auth.headers());
         }
@@ -354,7 +270,7 @@ public class ScimClient {
     }
 
     /** Sends one request, with no retry and no token refresh. */
-    private <T extends ResourceNode> WireResult<T> send(WireRequest request, Class<T> type) {
+    <T extends ResourceNode> WireResult<T> send(WireRequest request, Class<T> type) {
         return ScimWire.parse(request, transport().send(request, timeouts), type);
     }
 
@@ -363,7 +279,7 @@ public class ScimClient {
      * request is built again for each attempt, so a fault while it is built
      * is handled the same way as a fault while it is sent.
      */
-    private <T extends ResourceNode> WireResult<T> sendRetried(
+    <T extends ResourceNode> WireResult<T> sendRetried(
             String resource, String operation, Retry retry, Supplier<WireRequest> request, Class<T> type) {
         return timed(resource, operation, () -> retry.executeSupplier(() -> send(request.get(), type)));
     }
@@ -372,7 +288,7 @@ public class ScimClient {
      * Runs {@code send} inside the token refresh, and records one timer
      * sample for it. A metrics fault never stops the send.
      */
-    private <R extends WireResult<?>> R timed(String resource, String operation, Supplier<R> send) {
+    <R extends WireResult<?>> R timed(String resource, String operation, Supplier<R> send) {
         long start = System.nanoTime();
         String outcome = "transport_error";
         try {
@@ -404,7 +320,6 @@ public class ScimClient {
                 scimEndpoint,
                 resourcePath);
     }
-
 
     protected EntityManager getEM() {
         return session.getProvider(JpaConnectionProvider.class).getEntityManager();
@@ -463,12 +378,12 @@ public class ScimClient {
         return provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst()).stateSent();
     }
 
-    private List<ScimResource> findMappingsForCreate(Adapter<?, ?> adapter) {
+    List<ScimResource> findMappingsForCreate(Adapter<?, ?> adapter) {
         requireNotSkipped(adapter, "create");
         return adapter.query("findById", adapter.getId()).getResultList();
     }
 
-    private boolean skipAmbiguousCreate(Adapter<?, ?> adapter, List<ScimResource> existing) {
+    boolean skipAmbiguousCreate(Adapter<?, ?> adapter, List<ScimResource> existing) {
         if (existing.size() <= 1) return false;
         LOGGER.warnf("Skipping SCIM create for %s %s on component %s: found %d mappings",
             adapter.getType(), adapter.getId(), model.getId(), existing.size());
@@ -509,7 +424,7 @@ public class ScimClient {
     // and provisionGroupForMembership() (which persists in a nested transaction
     // under a lock). Does NOT touch the mapping table — persistence is the
     // caller's concern.
-    private <S extends ResourceNode> WireResult<S> postResource(Adapter<?, S> adapter) {
+    <S extends ResourceNode> WireResult<S> postResource(Adapter<?, S> adapter) {
         // Fixed retry name (was "create-" + adapter.getId()). With ScimClient
         // instances now cached across many calls in ScimDispatcher, per-id
         // names would let the RetryRegistry accumulate Retry instances
@@ -599,7 +514,7 @@ public class ScimClient {
      * every create-path save no matter the current mode. Tombstones whose
      * external id never comes back are kept.
      */
-    private void purgeDeactivatedTombstones(Adapter<?, ?> adapter) {
+    void purgeDeactivatedTombstones(Adapter<?, ?> adapter) {
         if (adapter.getExternalId() == null) {
             return;
         }
@@ -670,7 +585,7 @@ public class ScimClient {
      * @throws ScimPropagationException if a lookup has a transport failure or
      *     the replace fails. The mapping is saved in the caller's transaction.
      */
-    private boolean adoptOnConflict(Adapter<?, ?> adapter) {
+    boolean adoptOnConflict(Adapter<?, ?> adapter) {
         String serverId = findAdoptable(adapter);
         if (serverId == null) {
             return false;
@@ -1327,127 +1242,16 @@ public class ScimClient {
     }
 
     /** Flags the (managed) mapping row; flushes with the surrounding transaction. */
-    private void markDeactivated(ScimResource mapping, String kcId, String reason) {
+    void markDeactivated(ScimResource mapping, String kcId, String reason) {
         mapping.setDeactivatedAt(System.currentTimeMillis());
         LOGGER.infof("SCIM user %s deactivated (%s); mapping retained", kcId, reason);
     }
 
-    /**
-     * Propagates a single group-membership change as a minimal SCIM PATCH —
-     * one member ADD or REMOVE — rather than re-sending the entire member list
-     * via {@link #replace}. Only the {@code GROUP_MEMBERSHIP} event path uses
-     * this; group attribute changes still go through {@code replace}.
-     *
-     * <p>When {@code groups-update-method} is put (the remote doesn't support
-     * PATCH), this falls back to a full {@code replace} so behaviour is
-     * unchanged for those deployments. A missing group or user mapping (e.g.
-     * the user was never synced) is logged and skipped, mirroring {@link #delete}.
-     *
-     * @return {@code true} if applied; {@code false} if it couldn't be applied this
-     *     import because the group or user mapping isn't committed yet (lazy-import
-     *     lag), or because the fallback replace pushed nothing. An excluded group
-     *     counts as applied: there is nothing to push and nothing to retry.
-     *     {@code false} is the self-heal signal — the caller retries next
-     *     import — so hard failures throw rather than return it.
-     * @throws ScimPropagationException on a hard failure (non-2xx after retries, or
-     *     a transport-level failure, both transient).
-     */
+    /** See {@link ScimMembership#patchGroupMembership}. */
     public boolean patchGroupMembership(
             AdapterFactory<GroupModel, Group, GroupAdapter> factory,
             String groupId, String userId, boolean isAdd) {
-
-        if (!isGroupMembershipDeltaEnabled()) {
-            var group = session.groups().getGroupById(
-                    session.getContext().getRealm(), groupId);
-            // groups-update-method=put propagates a membership change via a full-group
-            // `replace` (PUT the whole member list). For a FEDERATED (non-local)
-            // group, building that list enumerates the group's members and can
-            // re-import any not-yet-imported member (re-import loop). Local groups
-            // enumerate already-local members and are safe. So skip the replace
-            // for a federated group — membership for federated groups requires
-            // groups-update-method=patch (see docs/ldap-federation-support.md).
-            if (group == null || !StorageId.isLocalStorage(group.getId())) {
-                if (group != null) {
-                    LOGGER.warnf("Skipping membership change for federated group %s: "
-                            + "groups-update-method=put cannot propagate it without a re-import "
-                            + "loop; requires groups-update-method=patch", groupId);
-                }
-                return true;
-            }
-            var groupAdapter = getAdapter(factory);
-            boolean pushed = replaceBody(groupAdapter, () -> groupAdapter.apply(group));
-            // The two results answer different questions. The replace says
-            // whether it pushed. This method says whether the membership is
-            // handled, and the caller retries when it is not. An excluded
-            // group has nothing to push and nothing to retry, so it is
-            // handled. Any other empty push leaves the membership behind, and
-            // the next import must try again.
-            if (!pushed && Boolean.TRUE.equals(groupAdapter.skip)) {
-                return true;
-            }
-            return pushed;
-        }
-
-        var adapter = getAdapter(factory);
-        // The PATCH below is built from the stored mapping, so check the group's
-        // exclusions (scim-skip, groups-name-regex, groups-under) here. An
-        // excluded group has nothing to send and nothing to retry.
-        var group = session.groups().getGroupById(session.getContext().getRealm(), groupId);
-        if (group != null) {
-            adapter.applyForProvisioning(group);
-            if (Boolean.TRUE.equals(adapter.skip)) {
-                LOGGER.debugf("Skipping membership patch: group %s is excluded from propagation", groupId);
-                return true;
-            }
-        }
-        try (var span = TRACING.startSpan(
-                isAdd ? "scim.group.member.add" : "scim.group.member.remove",
-                "Group", scimApplicationBaseUrl)) {
-            try {
-                adapter.setId(groupId);
-                var groupMapping = adapter.query("findById", groupId).getSingleResult();
-                adapter.apply(groupMapping);
-
-                var userMapping = adapter.query("findById", userId, "User").getSingleResult();
-                String userExternalId = userMapping.getExternalId();
-                String endpoint = adapter.getSCIMEndpoint();
-                String groupExternalId = adapter.getExternalId();
-
-                var retry = registry.retry("patchMembership");
-                WireResult<Group> response;
-                try {
-                    response = sendRetried("Group", isAdd ? "group_member_add" : "group_member_remove",
-                        retry, () -> ScimWire.patch(
-                            endpoint, groupExternalId, adapter.toMembershipPatch(userExternalId, isAdd)),
-                        Group.class);
-                } catch (RuntimeException e) {
-                    // Scopes ONLY the send, so the non-2xx throw below (a sibling
-                    // statement) is not caught and re-classified here, and the
-                    // lazy-lag NoResultException from the earlier getSingleResult
-                    // calls falls through to the outer catch. Don't widen this.
-                    span.recordError(e);
-                    throw classifyCrudFailure("patch membership " + groupId + "/" + userId, e);
-                }
-
-                span.setHttpStatus(response.status());
-                if (!response.isOk()) {
-                    throw new InvalidResponseFromScimEndpointException(
-                        response.status(),
-                        "PATCH membership group " + groupId + " / user " + userId
-                            + ": " + response.detail());
-                }
-                return true;
-            } catch (NoResultException e) {
-                span.recordError(e);
-                LOGGER.infof("Skipping membership patch: no SCIM mapping for group %s or user %s",
-                        groupId, userId);
-                // Direction-aware: a REMOVE with no mapping has nothing to remove
-                // (applied → true), but an ADD with no mapping did NOT propagate
-                // (e.g. the user's SCIM mapping isn't committed yet — the lazy-import
-                // lag), so report not-applied so the caller retries on a later import.
-                return !isAdd;
-            }
-        }
+        return new ScimMembership(this).patchGroupMembership(factory, groupId, userId, isAdd);
     }
 
     /** Whether this component collects membership changes in the group lane. */
@@ -1455,221 +1259,17 @@ public class ScimClient {
         return ScimSettings.of(model).groupsCoalesceSeconds() > 0;
     }
 
-    /**
-     * The membership changes that one batch sends: the state at send time.
-     * A member gets an add, and a non-member gets a remove. Keycloak fires a
-     * join only for a user who is not a direct member. So when the first
-     * change of a user is a join, the user was not a member before the batch.
-     * If the user is still not a member, the server needs nothing.
-     *
-     * <p>A leave can fire for a user who was not a direct member, so a first
-     * leave says nothing about the state before. That user always gets the
-     * state.
-     *
-     * @param membersNow the users of the batch that are members now
-     * @return the users to add (key true) and to remove (key false), in the order of their first change
-     */
-    static Map<Boolean, List<String>> membershipDelta(List<ScimGroupLane.Item> items, Set<String> membersNow) {
-        var firstIsAdd = new LinkedHashMap<String, Boolean>();
-        items.forEach(item -> firstIsAdd.putIfAbsent(item.userId(), item.isAdd()));
-        var delta = Map.<Boolean, List<String>>of(true, new ArrayList<>(), false, new ArrayList<>());
-        firstIsAdd.forEach((userId, firstAdd) -> {
-            if (membersNow.contains(userId)) {
-                delta.get(true).add(userId);
-            } else if (!firstAdd) {
-                delta.get(false).add(userId);
-            }
-        });
-        return delta;
-    }
-
-    /** The users of {@code userIds} that are direct members of the group in the database. */
-    private Set<String> membersNow(String groupId, Collection<String> userIds) {
-        return new HashSet<>(getEM().createQuery(
-                "select m.user.id from UserGroupMembershipEntity m where m.groupId = :groupId and m.user.id in :ids",
-                String.class)
-            .setParameter("groupId", groupId)
-            .setParameter("ids", userIds)
-            .getResultList());
-    }
-
-    /**
-     * Sends one batch of membership changes to one group: the state that the
-     * database has now. {@code put} sends one PUT. {@code patch} sends PATCH
-     * requests of at most {@code groups-patch-batch-size} members.
-     *
-     * <p>A group whose members Keycloak reads from LDAP has members that the
-     * database does not show. Its changes go out one at a time, in order, as
-     * without the lane.
-     *
-     * @throws ScimPropagationException on a 429, a 5xx, or a transport failure after the retries
-     */
+    /** See {@link ScimMembership#sendMembershipBatch}. */
     void sendMembershipBatch(AdapterFactory<GroupModel, Group, GroupAdapter> factory, String groupId,
             List<ScimGroupLane.Item> items) {
-        var realm = session.getContext().getRealm();
-        var group = session.groups().getGroupById(realm, groupId);
-        if (group == null) {
-            LOGGER.debugf("SCIM group lane: group %s is gone; its membership changes are dropped", groupId);
-            return;
-        }
-        if (GroupAdapter.membersInLdap(realm, group)) {
-            for (var item : items) {
-                patchGroupMembership(factory, groupId, item.userId(), item.isAdd());
-            }
-            return;
-        }
-        var adapter = getAdapter(factory);
-        adapter.applyForProvisioning(group);
-        if (Boolean.TRUE.equals(adapter.skip)) {
-            return;
-        }
-        var delta = membershipDelta(items,
-            membersNow(groupId, items.stream().map(ScimGroupLane.Item::userId).distinct().toList()));
-        if (delta.get(true).isEmpty() && delta.get(false).isEmpty()) {
-            return;
-        }
-        if (!isGroupMembershipDeltaEnabled()) {
-            // The same rule as patchGroupMembership: a PUT of a federated group can re-import its members.
-            if (!StorageId.isLocalStorage(groupId)) {
-                LOGGER.warnf("Skipping membership change for federated group %s: "
-                        + "groups-update-method=put cannot propagate it without a re-import "
-                        + "loop; requires groups-update-method=patch", groupId);
-                return;
-            }
-            var putAdapter = getAdapter(factory);
-            replaceBody(putAdapter, () -> putAdapter.apply(group));
-            return;
-        }
-        var groupMapping = adapter.query("findById", groupId).getResultList();
-        if (groupMapping.isEmpty()) {
-            LOGGER.infof("SCIM group lane: group %s has no mapping; the next sync sends it", groupId);
-            return;
-        }
-        adapter.apply(groupMapping.get(0));
-        var ops = new ArrayList<Map.Entry<String, Boolean>>();
-        delta.forEach((isAdd, userIds) -> userIds.forEach(userId -> {
-            var userMapping = adapter.query("findById", userId, "User").getResultList();
-            if (userMapping.isEmpty()) {
-                LOGGER.infof("SCIM group lane: user %s has no mapping; the next sync sends its membership", userId);
-            } else {
-                ops.add(Map.entry(userMapping.get(0).getExternalId(), isAdd));
-            }
-        }));
-        int size = ScimSettings.of(model).groupsPatchBatchSize();
-        for (int from = 0; from < ops.size(); from += size) {
-            if (!sendMembershipChunk(adapter, ops.subList(from, Math.min(ops.size(), from + size)))) {
-                return;
-            }
-        }
+        new ScimMembership(this).sendMembershipBatch(factory, groupId, items);
     }
 
-    /**
-     * Sends one PATCH for some members. RFC 7644 makes a PATCH atomic, so one
-     * unknown member can fail it with 400 or 409. Then each member goes in a
-     * request of its own, and a member that still fails is logged and skipped.
-     *
-     * @param ops remote user IDs, true to add and false to remove
-     * @return false when the group is gone on the server, so the batch stops
-     */
-    private boolean sendMembershipChunk(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
-        var response = sendMembershipPatch(adapter, ops);
-        int status = response.status();
-        if (response.isOk()) {
-            return true;
-        }
-        if (status == 404) {
-            LOGGER.warnf("SCIM group lane: group %s is gone on the server; its membership changes are dropped",
-                adapter.getId());
-            return false;
-        }
-        if (status != 400 && status != 409) {
-            throw new InvalidResponseFromScimEndpointException(status,
-                "PATCH members of group " + adapter.getId() + ": " + response.detail());
-        }
-        if (ops.size() == 1) {
-            LOGGER.warnf("SCIM group lane: the server rejected the %s of one member of group %s (%d): %s",
-                ops.get(0).getValue() ? "add" : "remove", adapter.getId(), status, response.detail());
-            return true;
-        }
-        LOGGER.infof("SCIM group lane: the server rejected a PATCH of %d members of group %s (%d); "
-            + "sending them one at a time", ops.size(), adapter.getId(), status);
-        for (var op : ops) {
-            if (!sendMembershipChunk(adapter, List.of(op))) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /** The response after the retries. */
-    private WireResult<Group> sendMembershipPatch(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
-        var adds = ops.stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList();
-        var removes = ops.stream().filter(op -> !op.getValue()).map(Map.Entry::getKey).toList();
-        String endpoint = adapter.getSCIMEndpoint();
-        String groupExternalId = adapter.getExternalId();
-        try (var span = TRACING.startSpan("scim.group.member.batch", "Group", scimApplicationBaseUrl)) {
-            WireResult<Group> response;
-            try {
-                response = sendRetried("Group", "group_member_batch", registry.retry("patchMembership"),
-                    () -> ScimWire.patch(endpoint, groupExternalId, GroupAdapter.membershipPatch(adds, removes)),
-                    Group.class);
-            } catch (RuntimeException e) {
-                span.recordError(e);
-                throw classifyCrudFailure("patch members of group " + adapter.getId(), e);
-            }
-            span.setHttpStatus(response.status());
-            return response;
-        }
-    }
-
-    /**
-     * Ensures a federated user's membership in one group is reflected in SCIM:
-     * the SCIM group exists, and the user is a member. Used by the LDAP-import
-     * path.
-     *
-     * <p>Returns whether the membership is now propagated: {@code true} when the
-     * member-add applied (or the group already had it), or the group is excluded
-     * from propagation (nothing to send, nothing to retry), {@code false} when it
-     * could not be propagated this import — the local group is missing, or the
-     * add hit the lazy-import lag (the user's SCIM mapping isn't committed yet).
-     * The caller uses this to track the propagated-group set and to retry a
-     * {@code false} on a later import, rather than re-asserting every membership
-     * on every import.
-     *
-     * <p>{@link #provisionGroupForMembership} short-circuits once the group has a
-     * local mapping, and the member-add is a single-member delta PATCH.
-     * Provisioning is deliberately <em>member-less</em> — it must not enumerate
-     * the group's members, because on a federated group that re-imports every
-     * member and re-fires {@code onImportUserFromLDAP} (an unbounded re-import
-     * loop).
-     *
-     * <p>When {@code groups-update-method=put}, {@link #patchGroupMembership} falls
-     * back to a full {@code replace} that itself provisions the group and the
-     * membership, so the explicit member-less provisioning is redundant and
-     * skipped. NOTE: that {@code replace} path <em>does</em> enumerate members
-     * (via {@code GroupAdapter.apply(GroupModel)}), so the re-import loop can
-     * still occur on the non-default {@code groups-update-method=put} path — a known
-     * residual (see docs/roadmap.md). A missing local group is logged and skipped.
-     *
-     * @return {@code true} when the membership is now propagated; {@code false}
-     *     when it could not be propagated this import (the local group is missing,
-     *     or the add hit the lazy-import lag) — the caller should retry on a later
-     *     import.
-     * @throws ScimPropagationException on a hard failure propagated from
-     *     {@link #patchGroupMembership} (non-2xx after retries, or transport-level).
-     */
+    /** See {@link ScimMembership#ensureGroupMembership}. */
     public boolean ensureGroupMembership(
             AdapterFactory<GroupModel, Group, GroupAdapter> factory,
             String groupId, String userId) {
-        var group = session.groups().getGroupById(session.getContext().getRealm(), groupId);
-        if (group == null) {
-            LOGGER.infof("Skipping membership ensure: group %s not found locally", groupId);
-            return false;
-        }
-        if (isGroupMembershipDeltaEnabled()) {
-            provisionGroupForMembership(factory, group);
-        }
-        return this.patchGroupMembership(factory, groupId, userId, true);
+        return new ScimMembership(this).ensureGroupMembership(factory, groupId, userId);
     }
 
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void refreshResources(
@@ -1791,7 +1391,7 @@ public class ScimClient {
             }
             if (userReplaces != null && adapter instanceof UserAdapter user) {
                 // Read the old hash now, as the single path does before its send.
-                userReplaces.add(new PendingReplace(user, mapping, hash, mapping.getBodyHash()));
+                userReplaces.add(new ScimBulkOps.PendingReplace(user, mapping, hash, mapping.getBodyHash()));
                 return userReplaces.size() < userReplaceBatchSize
                     ? RefreshOutcome.DEFERRED : flushUserReplaces(syncRes, policy);
             }
@@ -1810,7 +1410,7 @@ public class ScimClient {
      *
      * @return true when the replace reached the endpoint
      */
-    private boolean replaceAndStoreHash(Adapter<?, ?> adapter, ScimResource mapping, String hash,
+    boolean replaceAndStoreHash(Adapter<?, ?> adapter, ScimResource mapping, String hash,
             String hashBefore) {
         // A 404 re-create gives the adapter a new remote id and
         // replaces this row with a new one. Read the old id first.
@@ -1833,7 +1433,7 @@ public class ScimClient {
      *
      * @param branch the name of the push for the log: create or replace
      */
-    private static RefreshOutcome pushCounted(String id, String branch, BooleanSupplier push,
+    static RefreshOutcome pushCounted(String id, String branch, BooleanSupplier push,
             SynchronizationResult syncRes, SyncErrorPolicy policy) {
         try {
             if (push.getAsBoolean()) {
@@ -1859,7 +1459,7 @@ public class ScimClient {
     }
 
     /** Counts one failed push and asks the policy what the run does next. */
-    private static RefreshOutcome countFailure(String id, ScimPropagationException e,
+    static RefreshOutcome countFailure(String id, ScimPropagationException e,
             SynchronizationResult syncRes, SyncErrorPolicy policy) {
         LOGGER.warnf(e, "SCIM sync: resource %s failed (%s)", id, e.getClass().getSimpleName());
         syncRes.increaseFailed();
@@ -1872,32 +1472,9 @@ public class ScimClient {
         return e.isThrottled() ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
     }
 
-    /**
-     * One user replace that waits in the batch: the applied adapter, its
-     * mapping row, its new body hash, and the stored hash when it went into
-     * the batch. The hash write only succeeds if the stored hash is still
-     * {@code hashBefore}.
-     */
-    record PendingReplace(UserAdapter adapter, ScimResource mapping, String hash, String hashBefore) {}
-
-    /**
-     * Turns on {@code users-bulk-replace} for this client: {@link #refreshOne}
-     * keeps the user replaces and sends them in /Bulk requests of at most
-     * {@code batchSize} operations. The caller must call
-     * {@link #flushUserReplaces} before its transaction ends.
-     *
-     * <p>The server's /ServiceProviderConfig decides first: a server that
-     * says it has no /Bulk gets single requests, and its maxOperations caps
-     * the batch.
-     */
+    /** See {@link ScimBulkOps#batchUserReplaces}. */
     void batchUserReplaces(int batchSize) {
-        var bulk = serverCapabilities();
-        if (!bulk.tryBulk()) {
-            LOGGER.debugf("SCIM server of component %s has no /Bulk; replaces go one at a time", model.getId());
-            return;
-        }
-        userReplaceBatchSize = bulk.batchSize(batchSize);
-        userReplaces = new ArrayList<>(userReplaceBatchSize);
+        new ScimBulkOps(this).batchUserReplaces(batchSize);
     }
 
     /** What the server says in its /ServiceProviderConfig, from the node-wide cache. See {@link ServerCapabilities}. */
@@ -1959,306 +1536,14 @@ public class ScimClient {
         }
     }
 
-    /** Counts one operation of a /Bulk response. A metrics fault never stops the sync. */
-    private void recordBulkOperation(String operation, Integer status) {
-        try {
-            var realm = session.getContext().getRealm();
-            ScimMetrics.recordBulkOperation(realm == null ? "" : realm.getName(), model.getId(), "User",
-                operation, status == null ? "missing" : ScimMetrics.outcome(status));
-        } catch (RuntimeException e) {
-            LOGGER.debug("Cannot record the SCIM bulk operation metric", e);
-        }
-    }
-
-    /**
-     * A /Bulk request got 404, 405 or 501. Remembers it, so the next batches
-     * of this component skip /Bulk until the cache entry ends.
-     *
-     * @return true when the status means the server has no /Bulk
-     */
-    private boolean rememberNoBulk(int status) {
-        if (!ServerCapabilities.meansNoBulk(status)) {
-            return false;
-        }
-        ServerCapabilities.markNone(model.getId(), scimApplicationBaseUrl);
-        return true;
-    }
-
-    /**
-     * Sends the user replaces that wait in the batch in one /Bulk request,
-     * and counts the result of each one. A failed operation does not drop the
-     * others. Only an operation that succeeded stores its body hash.
-     *
-     * @return STOP if any user says stop, THROTTLED if all were throttled,
-     *     else CONTINUE. DEFERRED when the batch is empty, so an empty
-     *     batch does not break a throttle streak.
-     */
+    /** See {@link ScimBulkOps#flushUserReplaces}. */
     RefreshOutcome flushUserReplaces(SynchronizationResult syncRes, SyncErrorPolicy policy) {
-        if (userReplaces == null || userReplaces.isEmpty()) {
-            return RefreshOutcome.DEFERRED;
-        }
-        var batch = List.copyOf(userReplaces);
-        userReplaces.clear();
-        boolean usePatch = usesPatch("User");
-        var operations = new ArrayList<BulkRequestOperation>(batch.size());
-        for (var p : batch) {
-            p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path
-            operations.add(BulkRequestOperation.builder()
-                .method(usePatch ? HttpMethod.PATCH : HttpMethod.PUT)
-                .bulkId(p.adapter().getId())
-                .path("/Users/" + p.adapter().getExternalId())
-                .data((usePatch ? p.adapter().toPatch() : p.adapter().toSCIM(false)).toString())
-                .build());
-        }
-        var indexes = java.util.stream.IntStream.range(0, batch.size()).boxed().toList();
-        var parts = serverCapabilities().payloadParts(indexes,
-            i -> ServerCapabilities.bytes(operations.get(i).toString()));
-        if (parts.size() == 1) {
-            return flushReplacePart(batch, operations, syncRes, policy);
-        }
-        var outcomes = new ArrayList<RefreshOutcome>();
-        for (var part : parts) {
-            int from = part.getFirst();
-            int to = part.getLast() + 1;
-            var outcome = flushReplacePart(batch.subList(from, to), operations.subList(from, to), syncRes, policy);
-            outcomes.add(outcome);
-            if (outcome == RefreshOutcome.STOP) {
-                break;
-            }
-        }
-        return outcomes.contains(RefreshOutcome.STOP) ? RefreshOutcome.STOP
-            : outcomes.stream().allMatch(o -> o == RefreshOutcome.THROTTLED) ? RefreshOutcome.THROTTLED
-            : RefreshOutcome.CONTINUE;
+        return new ScimBulkOps(this).flushUserReplaces(syncRes, policy);
     }
 
-    /**
-     * Sends one /Bulk request of user replaces, and handles the result of
-     * each one. A part after a refused request finds the "no /Bulk" mark and
-     * sends its users one at a time.
-     */
-    private RefreshOutcome flushReplacePart(List<PendingReplace> batch, List<BulkRequestOperation> operations,
-            SynchronizationResult syncRes, SyncErrorPolicy policy) {
-        if (!serverCapabilities().tryBulk()) {
-            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
-        }
-        var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
-        var retry = registry.retry("bulkReplace");
-        WireResult<BulkResponse> response;
-        try (var span = TRACING.startSpan("scim.bulkReplace", "User", scimApplicationBaseUrl)) {
-            try {
-                response = timed("User", "bulk_replace", () -> retry.executeSupplier(
-                    () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
-                span.setHttpStatus(response.status());
-            } catch (RuntimeException e) {
-                span.recordError(e);
-                var failure = classifyCrudFailure("bulk replace", e);
-                return combine(batch, false, p -> countFailure(p.adapter().getId(), failure, syncRes, policy));
-            }
-        }
-        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
-            int status = rejected.status();
-            if (status == 429 || (status >= 500 && status != 501)) {
-                var failure = new InvalidResponseFromScimEndpointException(status, "bulk replace: " + rejected.body());
-                return combine(batch, false, p -> countFailure(p.adapter().getId(), failure, syncRes, policy));
-            }
-            // The server has no /Bulk, or the request is too large for it.
-            LOGGER.warnf("SCIM /Bulk replace failed with HTTP %d; sending its %d users one at a time",
-                status, batch.size());
-            if (rememberNoBulk(status)) {
-                userReplaces = null; // the rest of this page goes one at a time too
-            }
-            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
-        }
-        var bulk = response.resource();
-        if (bulk == null) {
-            LOGGER.warnf("SCIM /Bulk replace returned HTTP %d with no body; sending its %d users one at a time",
-                response.status(), batch.size());
-            return combine(batch, true, p -> replaceOne(p, syncRes, policy));
-        }
-        return combine(batch, false, p -> {
-            String id = p.adapter().getId();
-            var op = bulk.getByBulkId(id).or(() -> bulk.getBulkResponseOperations().stream()
-                .filter(o -> o.getLocation().filter(l -> l.endsWith("/" + p.mapping().getExternalId())).isPresent())
-                .findFirst());
-            Integer status = op.map(o -> o.getStatus()).orElse(null);
-            recordBulkOperation("bulk_replace", status);
-            if (status != null && recreatesAfterFailedReplace(status)) {
-                // The single path sends the PUT, gets the 404 and re-creates the user.
-                return replaceOne(p, syncRes, policy);
-            }
-            return pushCounted(id, "replace", () -> {
-                if (status == null) {
-                    throw new InvalidResponseFromScimEndpointException(response.status(),
-                        "bulk replace " + id + ": no operation in the response");
-                }
-                if (status < 200 || status >= 300) {
-                    throw new InvalidResponseFromScimEndpointException(status,
-                        "bulk replace " + id + ": " + op.get().getResponse().map(Object::toString).orElse(""));
-                }
-                if (p.hash() != null) {
-                    writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.hashBefore(), p.hash());
-                }
-                return true;
-            }, syncRes, policy);
-        });
-    }
-
-    /**
-     * users-bulk-delete: removes users in SCIM /Bulk requests of at most
-     * {@code batchSize} operations, capped at the server's maxOperations.
-     * Each user gets a DELETE, or with users-removal=deactivate a PATCH that
-     * sets active to false. A 2xx or a 404 for an operation removes the
-     * mapping, or flags it as deactivated. Any other result keeps the mapping,
-     * so the next reconcile tries again.
-     *
-     * <p>A server with no /Bulk gets one request per user, as without the
-     * setting. So does a deactivate with users-update-method=put: it needs
-     * a GET of each user first.
-     */
+    /** See {@link ScimBulkOps#removeUsersInBulk}. */
     public void removeUsersInBulk(List<String> userIds, int batchSize) {
-        boolean deactivate = shouldDeactivate(model, "User");
-        var bulk = serverCapabilities();
-        if (!bulk.tryBulk() || (deactivate && !usesPatch("User"))) {
-            removeOneAtATime(userIds);
-            return;
-        }
-        int size = bulk.batchSize(batchSize);
-        for (int from = 0; from < userIds.size(); from += size) {
-            removeBatch(userIds.subList(from, Math.min(userIds.size(), from + size)), deactivate);
-        }
-    }
-
-    private void removeOneAtATime(List<String> userIds) {
-        for (String id : userIds) {
-            try {
-                delete(UserAdapter::new, id);
-            } catch (RuntimeException e) {
-                LOGGER.warnf(e, "SCIM removal of user %s failed; the next reconcile tries again", id);
-            }
-        }
-    }
-
-    private void removeBatch(List<String> userIds, boolean deactivate) {
-        var adapter = getAdapter(UserAdapter::new);
-        var rows = new ArrayList<ScimResource>();
-        for (String id : userIds) {
-            adapter.query("findById", id).getResultList().stream()
-                .filter(row -> !deactivate || row.getDeactivatedAt() == null)
-                .findFirst().ifPresent(rows::add);
-        }
-        if (rows.isEmpty()) {
-            return;
-        }
-        String operation = deactivate ? "bulk_deactivate" : "bulk_delete";
-        var operations = new ArrayList<BulkRequestOperation>(rows.size());
-        for (var row : rows) {
-            var op = BulkRequestOperation.builder()
-                .method(deactivate ? HttpMethod.PATCH : HttpMethod.DELETE)
-                .bulkId(row.getId())
-                .path("/Users/" + row.getExternalId());
-            if (deactivate) {
-                op.data(deactivatePatch().toString());
-            }
-            operations.add(op.build());
-        }
-        var indexes = java.util.stream.IntStream.range(0, rows.size()).boxed().toList();
-        for (var part : serverCapabilities().payloadParts(indexes,
-                i -> ServerCapabilities.bytes(operations.get(i).toString()))) {
-            int from = part.getFirst();
-            int to = part.getLast() + 1;
-            removePart(rows.subList(from, to), operations.subList(from, to), deactivate, operation);
-        }
-    }
-
-    /** Sends one /Bulk request of user removals, and handles the result of each one. */
-    private void removePart(List<ScimResource> rows, List<BulkRequestOperation> operations, boolean deactivate,
-            String operation) {
-        if (!serverCapabilities().tryBulk()) {
-            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
-            return;
-        }
-        var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
-        var retry = registry.retry("bulkDelete");
-        WireResult<BulkResponse> response;
-        try (var span = TRACING.startSpan("scim.bulkDelete", "User", scimApplicationBaseUrl)) {
-            try {
-                response = timed("User", operation, () -> retry.executeSupplier(
-                    () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
-                span.setHttpStatus(response.status());
-            } catch (RuntimeException e) {
-                span.recordError(e);
-                LOGGER.warnf(e, "SCIM /Bulk removal of %d users failed; the next reconcile tries again", rows.size());
-                return;
-            }
-        }
-        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
-            int status = rejected.status();
-            if (status == 429 || (status >= 500 && status != 501)) {
-                LOGGER.warnf("SCIM /Bulk removal of %d users failed with HTTP %d; the next reconcile tries again: %s",
-                    rows.size(), status, rejected.body());
-                return;
-            }
-            // The server has no /Bulk, or the request is too large for it.
-            LOGGER.warnf("SCIM /Bulk removal failed with HTTP %d; removing its %d users one at a time",
-                status, rows.size());
-            rememberNoBulk(status);
-            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
-            return;
-        }
-        var bulkResponse = response.resource();
-        if (bulkResponse == null) {
-            LOGGER.warnf("SCIM /Bulk removal returned HTTP %d with no body; removing its %d users one at a time",
-                response.status(), rows.size());
-            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
-            return;
-        }
-        for (var row : rows) {
-            // RFC 7644 makes bulkId optional outside a POST, so match the location too.
-            var op = bulkResponse.getByBulkId(row.getId()).or(() -> bulkResponse.getBulkResponseOperations().stream()
-                .filter(o -> o.getLocation().filter(l -> l.endsWith("/" + row.getExternalId())).isPresent())
-                .findFirst());
-            Integer status = op.map(o -> o.getStatus()).orElse(null);
-            recordBulkOperation(operation, status);
-            if (status != null && (status == 404 || (status >= 200 && status < 300))) {
-                if (deactivate) {
-                    markDeactivated(row, row.getId(), status == 404 ? "remote already gone (404)" : "bulk");
-                } else {
-                    getEM().remove(row);
-                }
-            } else {
-                LOGGER.warnf("SCIM /Bulk removal of user %s failed (%s); the next reconcile tries again: %s",
-                    row.getId(), status == null ? "no operation in the response" : "HTTP " + status,
-                    op.flatMap(o -> o.getResponse()).map(Object::toString).orElse(""));
-            }
-        }
-    }
-
-    private RefreshOutcome replaceOne(PendingReplace p, SynchronizationResult syncRes, SyncErrorPolicy policy) {
-        return pushCounted(p.adapter().getId(), "replace",
-            () -> replaceAndStoreHash(p.adapter(), p.mapping(), p.hash(), p.hashBefore()), syncRes, policy);
-    }
-
-    /**
-     * Handles each user of the batch: STOP if any says stop, THROTTLED if all
-     * were throttled, else CONTINUE.
-     *
-     * @param sends true when {@code handle} sends a request. Then a stop ends
-     *     the loop, and the users after it are not sent and not counted. The
-     *     result of a /Bulk request that was sent is always handled in full.
-     */
-    private static RefreshOutcome combine(List<PendingReplace> batch, boolean sends,
-            Function<PendingReplace, RefreshOutcome> handle) {
-        boolean stop = false;
-        boolean allThrottled = true;
-        for (var p : batch) {
-            if (stop && sends) {
-                break;
-            }
-            var outcome = handle.apply(p);
-            stop |= outcome == RefreshOutcome.STOP;
-            allThrottled &= outcome == RefreshOutcome.THROTTLED;
-        }
-        return stop ? RefreshOutcome.STOP : allThrottled ? RefreshOutcome.THROTTLED : RefreshOutcome.CONTINUE;
+        new ScimBulkOps(this).removeUsersInBulk(userIds, batchSize);
     }
 
     /**
@@ -2331,150 +1616,17 @@ public class ScimClient {
         importResources(factory, syncRes, () -> {});
     }
 
-    /**
-     * @param progress called once per resource, before anything is done with
-     *     it. A sync run uses this call to prove it is still alive.
-     */
+    /** See {@link ScimImporter#importResources}. */
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void importResources(
             AdapterFactory<M, S, A> factory, SynchronizationResult syncRes, Runnable progress) {
-        LOGGER.info("Import");
-        try (var ignored = TRACING.startSpan("scim.sync.import", getAdapter(factory).getType(), scimApplicationBaseUrl)) {
-            var adapter = getAdapter(factory);
-            String endpoint = adapter.getSCIMEndpoint();
-            Class<S> resourceClass = adapter.getResourceClass();
-            var retry = registry.retry("list");
-            int pageSize = ScimSettings.of(model).syncImportPageSize();
-            boolean sorted = serverCapabilities().sorts();
-            long startIndex = 1;
-            while (true) {
-                long start = startIndex;
-                var request = ScimWire.list(endpoint, start, pageSize, sorted);
-                WireResult<ListResponse<S>> response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
-                    () -> ScimWire.parseList(request, transport().send(request, timeouts), resourceClass)),
-                    WireResult::status);
-                if (!response.isOk() || response.resource() == null) {
-                    throw new InvalidResponseFromScimEndpointException(response.status(),
-                        "list " + endpoint + " from " + start + ": " + response.detail());
-                }
-                var page = response.resource();
-                int removedBefore = syncRes.getRemoved();
-                if (!importListed(factory, page.getListedResources(), syncRes, progress)) {
-                    return;
-                }
-                var next = ScimWire.nextStartIndex(start, page);
-                if (next.isEmpty()) {
-                    return;
-                }
-                // DELETE_REMOTE removed resources from this page, so the
-                // resources after it moved up by as many places.
-                startIndex = next.getAsLong() - (syncRes.getRemoved() - removedBefore);
-            }
-        }
+        new ScimImporter(this).importResources(factory, syncRes, progress);
     }
 
-    /**
-     * Holds the import loop, so a test can drive it with a plain list and no
-     * endpoint. Reports progress at the top of every iteration, before any
-     * branch: the loop leaves most iterations through a {@code continue} on a
-     * valid mapping, a tombstone, or an inactive remote user, and the steady
-     * state of an import is a valid mapping on every resource, so a report at
-     * the end of the body would almost never fire.
-     */
+    /** See {@link ScimImporter#importListed}. */
     // package-private so a test can drive the loop without an endpoint
-    /** @return false when the error policy stops the run */
     <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> boolean importListed(
             AdapterFactory<M, S, A> factory, List<S> resources, SynchronizationResult syncRes, Runnable progress) {
-        SyncErrorPolicy policy = SyncErrorPolicy.fromConfig(ScimSettings.of(this.model).syncOnFailure());
-        // Declared before the loop so the propagation catch below always has
-        // an adapter to read the failed resource's id from.
-        A adapter = getAdapter(factory);
-        for (var resource : resources) {
-            // Report before any branch. A steady-state import is a valid
-            // mapping on every resource, and every branch below this line
-            // can exit the iteration early, so a later report would never run.
-            progress.run();
-            try {
-                LOGGER.infof("Reconciling remote resource %s", resource);
-                adapter = getAdapter(factory);
-                adapter.apply(resource);
-
-                var mapping = adapter.getMapping();
-                if (mapping != null) {
-                    adapter.apply(mapping);
-                    if (adapter.entityExists()) {
-                        LOGGER.info("Valid mapping found, skipping");
-                        continue;
-                    } else if (mapping.getDeactivatedAt() != null) {
-                        // Deactivation tombstone: the local user is
-                        // supposed to be absent. Keep the row so a
-                        // returning user gets the same remote id.
-                        LOGGER.debugf("Keeping deactivated mapping %s (tombstone)", mapping.getId());
-                        continue;
-                    } else {
-                        LOGGER.info("Delete a dangling mapping");
-                        adapter.deleteMapping();
-                    }
-                }
-
-                var mapped = adapter.tryToMap();
-                if (mapped) {
-                    LOGGER.info("Matched");
-                    adapter.saveMapping();
-                } else {
-                    if (shouldDeactivate(model, adapter.getType())
-                            && resource instanceof User remoteUser
-                            && !remoteUser.isActive().orElse(true)) {
-                        // Users we deactivated still show up in the
-                        // consumer's /Users list, and their local absence
-                        // is expected. DELETE_REMOTE would hard-delete our
-                        // own tombstone and CREATE_LOCAL would resurrect a
-                        // deprovisioned user, so skip both.
-                        LOGGER.debugf("Skipping inactive remote user %s under delete-mode=deactivate",
-                            resource.getId().orElse("?"));
-                        continue;
-                    }
-                    switch (ScimSettings.of(this.model).syncImportMode()) {
-                        case CREATE_LOCAL:
-                            LOGGER.info("Create local resource");
-                            try {
-                                adapter.createEntity();
-                                adapter.saveMapping();
-                                syncRes.increaseAdded();
-                            } catch (Exception e) {
-                                LOGGER.error(e);
-                            }
-                            break;
-                        case DELETE_REMOTE:
-                            LOGGER.info("Delete remote resource");
-                            var deleted = send(ScimWire.delete(adapter.getSCIMEndpoint(), resource.getId().get()),
-                                adapter.getResourceClass());
-                            if (!deleted.isOk()) {
-                                throw new InvalidResponseFromScimEndpointException(deleted.status(),
-                                    "delete remote " + resource.getId().get() + ": " + deleted.detail());
-                            }
-                            syncRes.increaseRemoved();
-                            break;
-                    }
-                }
-            } catch (ScimPropagationException e) {
-                // More-specific than the generic handler below; must come
-                // first or the classified throw would be swallowed there.
-                LOGGER.warnf(e, "SCIM sync: resource %s failed (%s)",
-                    adapter.getId(), e.getClass().getSimpleName());
-                syncRes.increaseFailed();
-                if (policy.shouldStopRun(e)) {
-                    LOGGER.errorf("SCIM sync aborted after %s on resource %s",
-                        e.getClass().getSimpleName(), adapter.getId());
-                    return false; // stop the whole import
-                }
-                // else continue
-            } catch (Exception e) {
-                LOGGER.error(e);
-                e.printStackTrace();
-                syncRes.increaseFailed();
-            }
-        }
-        return true;
+        return new ScimImporter(this).importListed(factory, resources, syncRes, progress);
     }
 
     /** Aggregated result from a single {@link #bulkCreateUsers} call. */
@@ -2482,196 +1634,8 @@ public class ScimClient {
         static final BulkResult EMPTY = new BulkResult(0, 0, 0);
     }
 
-    /** Builds the bulk-create request from (bulkId, json) pairs. Static + package-private = test seam. */
-    static BulkRequest assembleBulkCreate(List<String[]> idJsonPairs) {
-        var operations = new ArrayList<BulkRequestOperation>(idJsonPairs.size());
-        for (var p : idJsonPairs) { // p[0] = bulkId (kcUserId), p[1] = SCIM user JSON
-            operations.add(BulkRequestOperation.builder()
-                .method(HttpMethod.POST)
-                .bulkId(p[0])
-                .path("/Users")
-                .data(p[1])
-                .build());
-        }
-        return BulkRequest.builder().bulkRequestOperation(operations).build();
-    }
-
-    /**
-     * Batched user create via SCIM /Bulk. Re-fetches each user by id in THIS worker
-     * session (attributes populated post-commit), applies the adapter, skips
-     * scim-skip + already-mapped users, POSTs the rest as one bulk request, then
-     * persists a mapping for each operation the server accepted. Per-op failures are
-     * logged, not fatal to the batch. {@code failOnErrors} is intentionally unset
-     * (server attempts every op). Runs inside the lane's worker transaction.
-     *
-     * <p>A server that has no /Bulk, a 4xx other than 429, a 501, or a 2xx
-     * with no body that parses: each user goes on the single create path, as
-     * for replaces. A 5xx or a 429 counts each user as failed.
-     */
+    /** See {@link ScimBulkOps#bulkCreateUsers}. */
     public BulkResult bulkCreateUsers(List<BulkUserOp> ops) {
-        if (ops.isEmpty()) return BulkResult.EMPTY;
-        var realm = session.getContext().getRealm();
-
-        var pending = new ArrayList<UserAdapter>(ops.size());
-        int skipped = 0, failed = 0;
-        for (var op : ops) {
-            var user = session.users().getUserById(realm, op.kcUserId());
-            if (user == null) { skipped++; continue; }
-            var adapter = new UserAdapter(session, model.getId());
-            adapter.apply(user);
-            if (adapter.skip) { skipped++; continue; }
-            var existing = findMappingsForCreate(adapter);
-            if (skipAmbiguousCreate(adapter, existing)) {
-                skipped++;
-                continue;
-            }
-            if (!existing.isEmpty()) {
-                if (existing.getFirst().getDeactivatedAt() != null) {
-                    // Today's callers only feed the bulk lane freshly created
-                    // users (new KC ids, no mapping), so this shouldn't be
-                    // reachable from real LDAP flows. If a flagged mapping does
-                    // show up (a future caller, or an overlapping sync),
-                    // reactivate it with an individual replace rather than
-                    // silently skipping.
-                    try {
-                        this.replace(UserAdapter::new, user);
-                    } catch (ScimPropagationException e) {
-                        LOGGER.warnf(e, "Bulk-lane reactivation replace failed for user %s", op.kcUserId());
-                        failed++;
-                        continue;
-                    }
-                    // A reactivation is not a bulk create, so count it as skipped.
-                }
-                skipped++;
-                continue;
-            }
-            pending.add(adapter);
-        }
-        if (pending.isEmpty()) return new BulkResult(0, skipped, failed);
-        if (!serverCapabilities().tryBulk()) {
-            return createOneByOne(pending, skipped, failed);
-        }
-
-        int created = 0;
-        for (var part : serverCapabilities().payloadParts(pending,
-                a -> ServerCapabilities.bytes(a.toSCIM(false).toString()) + a.getId().length())) {
-            var result = bulkCreatePart(part);
-            created += result.created();
-            failed += result.failed();
-        }
-        return new BulkResult(created, skipped, failed);
-    }
-
-    /**
-     * Sends one /Bulk create of {@code pending}. A part after a refused
-     * request finds the "no /Bulk" mark and creates its users one at a time.
-     *
-     * @return the created and failed users; skipped is always 0
-     */
-    private BulkResult bulkCreatePart(List<UserAdapter> pending) {
-        if (!serverCapabilities().tryBulk()) {
-            return createOneByOne(pending, 0, 0);
-        }
-        int failed = 0;
-        var pairs = new ArrayList<String[]>(pending.size());
-        for (var a : pending) {
-            pairs.add(new String[]{ a.getId(), a.toSCIM(false).toString() });
-        }
-
-        var retry = registry.retry("bulkCreate");
-        var request = ScimWire.bulk(assembleBulkCreate(pairs));
-        WireResult<BulkResponse> response;
-        try (var span = TRACING.startSpan("scim.bulkCreate", "User", scimApplicationBaseUrl)) {
-            response = timed("User", "bulk_create", () -> retry.executeSupplier(
-                () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
-            span.setHttpStatus(response.status());
-        }
-
-        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
-            int status = rejected.status();
-            if (status == 429 || (status >= 500 && status != 501)) {
-                // A single create would fail the same way. The next sync with sync-export creates them.
-                LOGGER.warnf("SCIM /Bulk create failed: HTTP %d %s; %d user create(s) lost this round",
-                    status, rejected.body(), pending.size());
-                return new BulkResult(0, 0, pending.size());
-            }
-            // The server has no /Bulk, or the request is too large for it.
-            LOGGER.warnf("SCIM /Bulk create failed with HTTP %d; sending its %d users one at a time",
-                status, pending.size());
-            rememberNoBulk(status);
-            return createOneByOne(pending, 0, 0);
-        }
-
-        var bulk = response.resource();
-        if (bulk == null) {
-            // Conformant servers return a body on a 2xx /Bulk. Without one, the
-            // plugin cannot tell which creates the server applied.
-            LOGGER.warnf("SCIM /Bulk create returned HTTP %d with no body that parses; "
-                + "sending its %d users one at a time", response.status(), pending.size());
-            return createOneByOne(pending, 0, 0);
-        }
-        int created = 0;
-        for (var adapter : pending) {
-            var maybe = bulk.getByBulkId(adapter.getId());
-            if (maybe.isEmpty()) {
-                recordBulkOperation("bulk_create", null);
-                failed++;
-                LOGGER.warnf("No bulk response op for user %s", adapter.getId());
-                continue;
-            }
-            var rop = maybe.get();
-            Integer status = rop.getStatus();
-            recordBulkOperation("bulk_create", status);
-            var extId = rop.getResourceId();
-            if (status != null && status >= 200 && status < 300 && extId.isPresent()) {
-                adapter.setExternalId(extId.get());
-                adapter.saveMapping();
-                purgeDeactivatedTombstones(adapter);
-                created++;
-            } else if (status != null && status == 409 && adoptInBulk(adapter)) {
-                created++;
-            } else {
-                failed++;
-                LOGGER.warnf("Bulk create failed for user %s: status=%s", adapter.getId(), String.valueOf(status));
-            }
-        }
-        return new BulkResult(created, 0, failed);
-    }
-
-    /** A 409 operation in a /Bulk create: adopt the server user, as on the single path. */
-    private boolean adoptInBulk(UserAdapter adapter) {
-        try {
-            return adoptOnConflict(adapter);
-        } catch (ScimPropagationException e) {
-            LOGGER.warnf(e, "Adopt of user %s after a /Bulk 409 failed", adapter.getId());
-            return false;
-        }
-    }
-
-    /**
-     * Creates each user on the single path, for a server that has no /Bulk
-     * or refused the request. After a failure that a later request would
-     * meet too (a 5xx, a 429, or a transport error), the rest of the users
-     * count as failed and are not sent. So a server that fails during the
-     * fall-back costs one more failed create, not one per user.
-     */
-    private BulkResult createOneByOne(List<UserAdapter> pending, int skipped, int failed) {
-        int created = 0;
-        for (int i = 0; i < pending.size(); i++) {
-            var adapter = pending.get(i);
-            try {
-                handleCreateResponse(adapter, postResource(adapter));
-                created++;
-            } catch (ScimPropagationException e) {
-                failed++;
-                LOGGER.warnf(e, "Single create of user %s failed after the /Bulk fall-back", adapter.getId());
-                if (e.isTransient()) {
-                    failed += pending.size() - i - 1;
-                    LOGGER.warnf("%d user create(s) lost this round", pending.size() - i - 1);
-                    break;
-                }
-            }
-        }
-        return new BulkResult(created, skipped, failed);
+        return new ScimBulkOps(this).bulkCreateUsers(ops);
     }
 }

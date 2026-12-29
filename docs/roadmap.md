@@ -451,13 +451,11 @@ add:
 
 ## Code quality
 
-- **Split `ScimClient` further.** _Planned for 2.2, before drift
-  detection._ The file has about 2,500 lines after the 2.1 bulk work.
-  The auth and header concern was
-  extracted into `ScimAuthHeaders` in 1.0.2 ([#25]). The rest still
-  splits naturally along create, replace, delete, and
-  retry/failure-handling. This does not block anything, but the file
-  is still large.
+- **Split `ScimClient` further.** _Done_ in 2.2. The retry policy moved
+  to `ScimRetryPolicy`, the /Bulk work to `ScimBulkOps`, the import to
+  `ScimImporter`, and group membership to `ScimMembership`. `ScimClient`
+  now has about 1,640 lines. The auth and header concern was extracted
+  into `ScimAuthHeaders` in 1.0.2 ([#25]).
 
   _Done in 1.0.2:_ adapter instantiation no longer uses reflection.
   `getAdapter(Class)` was replaced by the `AdapterFactory` functional

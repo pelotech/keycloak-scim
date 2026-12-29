@@ -17,7 +17,7 @@ class ScimClientBulkTest {
 
     @Test
     void buildsOneBulkRequestWithPostOpPerUser() throws Exception {
-        String body = ScimClient.assembleBulkCreate(List.of(
+        String body = ScimBulkOps.assembleBulkCreate(List.of(
             new String[]{"kc-1", "{\"userName\":\"a\"}"},
             new String[]{"kc-2", "{\"userName\":\"b\"}"})).toString();
 
