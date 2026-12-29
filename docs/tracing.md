@@ -38,6 +38,7 @@ outer `scim.sync.refresh` span.
 | `scim.deactivate` | User deprovisioning propagation, when `users-removal=deactivate` |
 | `scim.bulkCreate` | Batched user-create propagation on the LDAP-import path, when `users-bulk-create=true` |
 | `scim.bulkReplace` | One `/Bulk` request of user replaces in a SCIM sync, when `users-bulk-replace=true` |
+| `scim.bulkDelete` | One `/Bulk` request of user removals in a reconcile, when `users-bulk-delete=true` |
 
 ### Span attributes
 

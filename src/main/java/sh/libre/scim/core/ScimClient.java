@@ -1181,7 +1181,10 @@ public class ScimClient {
                 }
 
                 span.setHttpStatus(response.status());
-                if (!response.isOk()) {
+                if (response.status() == 404) {
+                    // The goal state: without this, each reconcile sends the DELETE again.
+                    LOGGER.infof("SCIM %s %s is already gone (404); its mapping is removed", adapter.getType(), id);
+                } else if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
                         response.status(),
                         "delete " + id + ": " + response.detail());
@@ -1987,6 +1990,120 @@ public class ScimClient {
                 return true;
             }, syncRes, policy);
         });
+    }
+
+    /**
+     * users-bulk-delete: removes users in SCIM /Bulk requests of at most
+     * {@code batchSize} operations, capped at the server's maxOperations.
+     * Each user gets a DELETE, or with users-removal=deactivate a PATCH that
+     * sets active to false. A 2xx or a 404 for an operation removes the
+     * mapping, or flags it as deactivated. Any other result keeps the mapping,
+     * so the next reconcile tries again.
+     *
+     * <p>A server with no /Bulk gets one request per user, as without the
+     * setting. So does a deactivate with users-update-method=put: it needs
+     * a GET of each user first.
+     */
+    public void removeUsersInBulk(List<String> userIds, int batchSize) {
+        boolean deactivate = shouldDeactivate(model, "User");
+        var bulk = bulkCapability();
+        if (!bulk.tryBulk() || (deactivate && !usesPatch(model, "User"))) {
+            removeOneAtATime(userIds);
+            return;
+        }
+        int size = bulk.batchSize(batchSize);
+        for (int from = 0; from < userIds.size(); from += size) {
+            removeBatch(userIds.subList(from, Math.min(userIds.size(), from + size)), deactivate);
+        }
+    }
+
+    private void removeOneAtATime(List<String> userIds) {
+        for (String id : userIds) {
+            try {
+                delete(UserAdapter::new, id);
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "SCIM removal of user %s failed; the next reconcile tries again", id);
+            }
+        }
+    }
+
+    private void removeBatch(List<String> userIds, boolean deactivate) {
+        var adapter = getAdapter(UserAdapter::new);
+        var rows = new ArrayList<ScimResource>();
+        for (String id : userIds) {
+            adapter.query("findById", id).getResultList().stream()
+                .filter(row -> !deactivate || row.getDeactivatedAt() == null)
+                .findFirst().ifPresent(rows::add);
+        }
+        if (rows.isEmpty()) {
+            return;
+        }
+        String operation = deactivate ? "bulk_deactivate" : "bulk_delete";
+        var operations = new ArrayList<BulkRequestOperation>(rows.size());
+        for (var row : rows) {
+            var op = BulkRequestOperation.builder()
+                .method(deactivate ? HttpMethod.PATCH : HttpMethod.DELETE)
+                .bulkId(row.getId())
+                .path("/Users/" + row.getExternalId());
+            if (deactivate) {
+                op.data(deactivatePatch().toString());
+            }
+            operations.add(op.build());
+        }
+        var request = ScimWire.bulk(BulkRequest.builder().bulkRequestOperation(operations).build());
+        var retry = registry.retry("bulkDelete");
+        WireResult<BulkResponse> response;
+        try (var span = TRACING.startSpan("scim.bulkDelete", "User", scimApplicationBaseUrl)) {
+            try {
+                response = timed("User", operation, () -> retry.executeSupplier(
+                    () -> ScimWire.parse(request, transport().send(request, timeouts), BulkResponse.class)));
+                span.setHttpStatus(response.status());
+            } catch (RuntimeException e) {
+                span.recordError(e);
+                LOGGER.warnf(e, "SCIM /Bulk removal of %d users failed; the next reconcile tries again", rows.size());
+                return;
+            }
+        }
+        if (response instanceof WireResult.Rejected<BulkResponse> rejected) {
+            int status = rejected.status();
+            if (status == 429 || (status >= 500 && status != 501)) {
+                LOGGER.warnf("SCIM /Bulk removal of %d users failed with HTTP %d; the next reconcile tries again: %s",
+                    rows.size(), status, rejected.body());
+                return;
+            }
+            // The server has no /Bulk, or the request is too large for it.
+            LOGGER.warnf("SCIM /Bulk removal failed with HTTP %d; removing its %d users one at a time",
+                status, rows.size());
+            rememberNoBulk(status);
+            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
+            return;
+        }
+        var bulkResponse = response.resource();
+        if (bulkResponse == null) {
+            LOGGER.warnf("SCIM /Bulk removal returned HTTP %d with no body; removing its %d users one at a time",
+                response.status(), rows.size());
+            removeOneAtATime(rows.stream().map(ScimResource::getId).toList());
+            return;
+        }
+        for (var row : rows) {
+            // RFC 7644 makes bulkId optional outside a POST, so match the location too.
+            var op = bulkResponse.getByBulkId(row.getId()).or(() -> bulkResponse.getBulkResponseOperations().stream()
+                .filter(o -> o.getLocation().filter(l -> l.endsWith("/" + row.getExternalId())).isPresent())
+                .findFirst());
+            Integer status = op.map(o -> o.getStatus()).orElse(null);
+            recordBulkOperation(operation, status);
+            if (status != null && (status == 404 || (status >= 200 && status < 300))) {
+                if (deactivate) {
+                    markDeactivated(row, row.getId(), status == 404 ? "remote already gone (404)" : "bulk");
+                } else {
+                    getEM().remove(row);
+                }
+            } else {
+                LOGGER.warnf("SCIM /Bulk removal of user %s failed (%s); the next reconcile tries again: %s",
+                    row.getId(), status == null ? "no operation in the response" : "HTTP " + status,
+                    op.flatMap(o -> o.getResponse()).map(Object::toString).orElse(""));
+            }
+        }
     }
 
     private RefreshOutcome replaceOne(PendingReplace p, SynchronizationResult syncRes, SyncErrorPolicy policy) {

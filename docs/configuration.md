@@ -206,7 +206,8 @@ there is a concrete need:
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
 | `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
-| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates and replaces). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-delete` | boolean | `false` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -420,6 +421,33 @@ operations are `PATCH`.
 - Group sends do not use `/Bulk`.
 - The sync uses a 10-second read timeout. Set `users-bulk-batch-size`
   so that the server can answer one batch in that time.
+
+#### Bulk removals
+
+With `users-bulk-delete` on, the reconciler puts its user removals into
+SCIM `/Bulk` requests of at most `users-bulk-batch-size` operations,
+instead of one request for each user.
+
+- With `users-removal=delete`, each operation is a `DELETE`. With
+  `users-removal=deactivate` and `users-update-method=patch`, each
+  operation is a `PATCH` that sets `active` to `false`.
+- A deactivate with `users-update-method=put` needs a `GET` of each
+  user first, so it still goes one user at a time.
+- Each batch runs in one worker task and one transaction. The batches
+  run in parallel in the dispatch pool, as the single removals do.
+- A `2xx` or a `404` for one operation removes the mapping (delete), or
+  flags it as deactivated. Any other result keeps the mapping, and the
+  next reconcile tries the user again.
+- A `5xx`, a `429`, or a transport failure for the whole request keeps
+  every mapping of the batch. The next reconcile tries again.
+- Any other `4xx`, or a `501`, sends the users of the batch one at a
+  time. After a `404`, `405` or `501`, the next batches skip `/Bulk`
+  for one hour. A server that says it has no `/Bulk` gets one request
+  per user. See [How the plugin learns about /Bulk](#how-the-plugin-learns-about-bulk).
+- Group removals do not use `/Bulk`.
+- A single `DELETE` that gets `404` also removes the mapping, with or
+  without this setting. Before 2.1, the mapping stayed, and each
+  reconcile sent the `DELETE` again.
 
 #### How the plugin learns about /Bulk
 
@@ -1427,7 +1455,7 @@ cost almost nothing and show nowhere.
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
 | `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks, bulk lane creates, group lane changes, and running role refreshes. A role refresh that waits for its delay does not count. |
 | `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
-| `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create` or `bulk_replace`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
+| `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create`, `bulk_replace`, `bulk_delete`, or `bulk_deactivate`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
 | `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |
 | `executor_*{name="scim-dispatch"}` | Micrometer executor meters | `name` | The dispatch pool: active threads, queued tasks, completed tasks. They show after the first async task. |
 
@@ -1436,6 +1464,7 @@ Tag values:
 - `operation`: `create`, `replace`, `delete`, `deactivate`,
   `group_member_add`, `group_member_remove`, `group_member_batch` (a coalesced
   PATCH, see `groups-coalesce-seconds`), `bulk_create`, `bulk_replace`,
+  `bulk_delete`, `bulk_deactivate`,
   `read` (the read of `/ServiceProviderConfig`), `find` (a user or group
   lookup after a create `409`).
 - `resource`: `User`, `Group`, or `ServiceProviderConfig`.
@@ -1573,8 +1602,10 @@ Test aids and test settings. Leave them unset in production.
 - **`/Bulk` scope.** SCIM `/Bulk` batching is available only for the
   federation-sync user **create** path (opt-in through the
   `users-bulk-create` component setting, see above) and for the user
-  replaces of a SCIM sync (`users-bulk-replace`). Delete and
-  group-membership operations still send one HTTP request each.
+  replaces of a SCIM sync (`users-bulk-replace`), and for the user
+  removals of the reconciler (`users-bulk-delete`). Event deletes,
+  group removals, and group-membership operations still send one HTTP
+  request each.
   Extending `/Bulk` to them is a deferred follow-up, pending the
   performance data in `docs/performance.md`.
 - **Async dispatch on/off.** The LDAP-import path is always async,

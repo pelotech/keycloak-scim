@@ -138,11 +138,20 @@ deferred until a concrete identity provider needs it.
   walk plus `getUserById` takes about 10 seconds. This matters only
   at extreme reconciliation volumes. A typical case, deleting a few
   hundred stale users, does not come close to that.
-- **Bulk deletes.** _Open, planned for 2.1._ The reconciler removes
-  stale users with one `DELETE` (or one deactivate) per user. With
-  `/Bulk` replaces in place, this is the slowest part of a large
-  cleanup. Batch the removals in `/Bulk` requests, with the same
-  capability check and fall-back as the replaces.
+- **Bulk deletes.** _Done in 2.1._ With `users-bulk-delete` (opt-in),
+  the reconciler sends its user removals in `/Bulk` requests, with the
+  same capability check and fall-back as the replaces. See
+  [Bulk removals](configuration.md#bulk-removals).
+- **Bulk deactivate with `users-update-method=put`.** _Open._ A PUT
+  deactivate reads each user with a `GET` first, so it still goes one
+  user at a time. A `/Bulk` PUT without the read would overwrite the
+  attributes that the server keeps.
+- **Bulk group removals.** _Open._ The reconciler still deletes stale
+  groups with one `DELETE` each. Few groups go stale at once, so this
+  waits for a need.
+- **A DELETE that got 404 kept the mapping.** _Fixed in 2.1._
+  Each reconcile sent the `DELETE` again. Now a `404` removes the
+  mapping, as a deactivate already did.
 
 ## Resilience
 
@@ -182,8 +191,9 @@ deferred until a concrete identity provider needs it.
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
   README). The user replaces of a SCIM sync can use `/Bulk` too (opt-in,
-  `users-bulk-replace`). Every other change still sends one HTTP
-  request.
+  `users-bulk-replace`), and so can the reconciler's user removals
+  (opt-in, `users-bulk-delete`). Every other change still sends one
+  HTTP request.
 - **Adopt an existing server user or group on a create `409`.** _Done._
   A user create that gets `409` looks up the server user by `externalId`
   (and by `userName` with
