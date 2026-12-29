@@ -10,6 +10,7 @@ ScimBulkDeleteIT 20
 ScimBulkReplaceIT 7
 ScimBulkUserCreateIT 41
 ScimChangedSyncIT 12
+ScimComponentStatusIT 10
 ScimConfigKeysIT 8
 ScimConnectionReuseIT 3
 ScimCriticalPathRollbackIT 28

@@ -241,9 +241,10 @@ deferred until a concrete identity provider needs it.
   import asks for its pages sorted by `id`. Offset paging can still
   shift when users are added during the import. Drift detection can use
   the same sort.
-- **Show what the server said.** _Open._ The status endpoint and the
-  test connection result (see Performance / observability) should show
-  the `/ServiceProviderConfig` fields that the plugin read.
+- **Show what the server said.** _Done_ in 2.1 for the status
+  endpoint, which shows the `/ServiceProviderConfig` fields that the
+  node read. The test connection (see Performance / observability)
+  should show them too.
 - **`changePassword` in `/ServiceProviderConfig`.** _Not needed._ The
   plugin never sends a password: Keycloak keeps the credentials, and a
   SCIM server cannot use its hashes. Read the field only if password
@@ -298,17 +299,26 @@ deferred until a concrete identity provider needs it.
   sync is not silent: the admin API returns `ignored: true` with the
   status "Synchronization ignored as it's already in progress", and the
   node logs a WARN.
-- **The pending gauge is per node.** _Open._ A role refresh or a sync on
-  another node holds the same lease, and this node's
-  `keycloak_scim_async_pending` does not show it. A refresh that waits
-  for its delay does not count either. A script that starts a sync must
-  still check `ignored` and try again. The status endpoint below
-  closes this.
-- **A status endpoint for each component.** _Open, planned for 2.1._
-  `GET .../components/{id}/status` returns the lease holder and its age
-  (from the database, so the same on each node), the time and result of
-  the last sync and reconcile, what the server said in
-  `/ServiceProviderConfig`, and the pending work on this node.
+- **The pending gauge is per node.** _Done_ in 2.1, through the status
+  endpoint. The endpoint reads the lease from the database, so a role
+  refresh or a sync on another node shows on each node. A script that
+  starts a sync should check the status for a held lease first. The
+  gauge itself stays per node.
+- **A status endpoint for each component.** _Done_ in 2.1.
+  `GET .../components/{id}/status` returns the lease, the time and
+  result of the last sync and reconcile (from the database), and, for
+  the node that answers, the pending work, the role refresh state, and
+  the `/ServiceProviderConfig` fields it read.
+- **Pending work for each component.** _Open._ The status shows the
+  pending sends of the whole node, not of the component. The queues do
+  not count by component today.
+- **The status shows one node's `/ServiceProviderConfig`.** _Open._
+  Each node reads the document on its own, at its own time. Two nodes
+  can show different values for up to one hour after the server
+  changes it.
+- **The status does not store the last role refresh.** _Open._ It shows
+  only the state on the node that answers. Store its last result as
+  the sync result is stored.
 - **Test the connection.** _Open._ An admin endpoint that sends one
   request with auth to `/ServiceProviderConfig`, and says what failed:
   TLS, auth, the URL, or the content type. Today a wrong setting shows

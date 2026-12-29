@@ -152,6 +152,7 @@ public final class ScimSync {
             if (!simulateCrash) {
                 lease.release();
             }
+            ComponentStatus.recordSync(sessionFactory, model.getId(), result.getStatus());
         }
         return result;
     }

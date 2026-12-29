@@ -42,7 +42,14 @@ public class ReconcilerRunner {
     private static final Logger LOGGER = Logger.getLogger(ReconcilerRunner.class);
 
     /** Outcome of one reconciliation pass. */
-    public record ReconcileResult(int usersDeprovisioned, int groupsDeleted, String userDeleteMode) {}
+    public record ReconcileResult(int usersDeprovisioned, int groupsDeleted, String userDeleteMode) {
+
+        /** For the status route: "removed 3 users (deactivate) and 1 groups". */
+        public String describe() {
+            return "removed " + usersDeprovisioned + " users (" + userDeleteMode + ") and " + groupsDeleted
+                + " groups";
+        }
+    }
 
     /**
      * What one pass would remove, before it sends anything.

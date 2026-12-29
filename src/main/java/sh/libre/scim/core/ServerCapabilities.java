@@ -3,6 +3,8 @@ package sh.libre.scim.core;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -61,6 +63,39 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
         ServerCapabilities fetched = fetch.get();
         put(componentId, baseUrl, fetched);
         return fetched;
+    }
+
+    /**
+     * The fields that this node read from the component's
+     * {@code /ServiceProviderConfig}, by their document names, or null if
+     * the node has no fresh entry. Sends no request. A field that the
+     * document did not give is left out.
+     */
+    static Map<String, Object> cachedFields(String componentId) {
+        Entry entry = CACHE.get(componentId);
+        if (entry == null || !clock.instant().isBefore(entry.expires())) {
+            return null;
+        }
+        var c = entry.capability();
+        var fields = new LinkedHashMap<String, Object>();
+        // tryBulk is true unless the document says bulk.supported=false or /Bulk answered 404, 405 or 501.
+        fields.put("bulk.tried", c.tryBulk());
+        putIfGiven(fields, "bulk.maxOperations", c.maxOperations() > 0 ? c.maxOperations() : null);
+        putIfGiven(fields, "bulk.maxPayloadSize", c.maxPayloadSize() > 0 ? c.maxPayloadSize() : null);
+        putIfGiven(fields, "patch.supported", c.patch());
+        putIfGiven(fields, "filter.supported", c.filter());
+        putIfGiven(fields, "filter.maxResults", c.filterMaxResults() > 0 ? c.filterMaxResults() : null);
+        putIfGiven(fields, "etag.supported", c.etag());
+        putIfGiven(fields, "sort.supported", c.sort());
+        fields.put("expiresAt", entry.expires().toString());
+        return fields;
+    }
+
+    // Keycloak's JSON writer leaves out null properties; do the same in the map.
+    private static void putIfGiven(Map<String, Object> fields, String name, Object value) {
+        if (value != null) {
+            fields.put(name, value);
+        }
     }
 
     /** Remembers that /Bulk of this component got 404, 405 or 501, so the next batches skip it. */

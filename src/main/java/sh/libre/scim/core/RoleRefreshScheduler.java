@@ -133,6 +133,12 @@ public final class RoleRefreshScheduler {
         }
     }
 
+    /** The role refresh state of the component on this node, or null when it is idle. */
+    static State stateOf(String componentId) {
+        var scheduler = current;
+        return scheduler == null ? null : scheduler.states.get(componentId);
+    }
+
     /** The role refreshes that run now on this node, from the scheduler that runs. */
     static int runningRefreshes() {
         var scheduler = current;

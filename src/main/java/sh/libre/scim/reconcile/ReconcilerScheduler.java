@@ -10,6 +10,7 @@ import org.keycloak.timer.TimerProvider;
 import java.time.Duration;
 
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.core.ComponentStatus;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -69,13 +70,17 @@ public final class ReconcilerScheduler {
                     ScimSettings.of(latest).ldapReconcilerMaxRemovalPercent());
                 if (refusal.isPresent()) {
                     LOGGER.errorf("Reconciler %s removed nothing: %s", taskName, refusal.get());
+                    ComponentStatus.recordReconcile(sessionFactory, componentId,
+                        "timed pass removed nothing: " + refusal.get());
                     return;
                 }
                 var result = runner.execute(plan);
                 LOGGER.infof("Reconciler %s: %d user(s) deprovisioned (mode=%s), %d group(s) deleted",
                     taskName, result.usersDeprovisioned(), result.userDeleteMode(), result.groupsDeleted());
+                ComponentStatus.recordReconcile(sessionFactory, componentId, "timed pass " + result.describe());
             } catch (Exception e) {
                 LOGGER.errorf(e, "Reconciler %s failed", taskName);
+                ComponentStatus.recordReconcile(sessionFactory, componentId, "timed pass failed: " + e);
             }
         });
 
