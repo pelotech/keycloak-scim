@@ -32,7 +32,7 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     public static final String SERVICE_PROVIDER_CONFIG_IGNORE = "service-provider-config-ignore";
     /** The /ServiceProviderConfig fields that the plugin reads, and that the option above can name. */
     public static final Set<String> SERVICE_PROVIDER_CONFIG_FIELDS = Set.of("bulk.supported", "bulk.maxOperations",
-        "bulk.maxPayloadSize", "patch.supported", "filter.supported", "filter.maxResults", "etag.supported");
+        "bulk.maxPayloadSize", "patch.supported", "filter.supported", "filter.maxResults", "etag.supported", "sort.supported");
     // Keycloak closes the reconcile factory, and with it the drain, before the providers a SCIM task needs.
     static final int DEFAULT_SHUTDOWN_DRAIN_SECONDS = 10;
     /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */

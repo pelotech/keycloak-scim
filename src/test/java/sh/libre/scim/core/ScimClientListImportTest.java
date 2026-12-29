@@ -14,6 +14,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
@@ -27,13 +29,17 @@ class ScimClientListImportTest {
 
     interface TestModel extends org.keycloak.models.RoleMapperModel {}
 
-    private static final Pattern PAGE = Pattern.compile("/Users\\?startIndex=(\\d+)&count=(\\d+)");
+    private static final Pattern PAGE =
+        Pattern.compile("/Users\\?startIndex=(\\d+)&count=(\\d+)(&sortBy=id&sortOrder=ascending)?");
 
     /** A remote /Users list that sends at most {@code cap} resources per page. */
     private static final class FakeServer {
         final List<String> ids = new ArrayList<>();
         final List<Long> startIndexes = new ArrayList<>();
+        final List<Boolean> sorted = new ArrayList<>();
         final int cap;
+        /** The answer to GET /ServiceProviderConfig. */
+        WireResponse serviceProviderConfig = new WireResponse(404, "");
 
         FakeServer(int users, int cap) {
             for (int i = 0; i < users; i++) {
@@ -48,6 +54,7 @@ class ScimClientListImportTest {
             int start = Integer.parseInt(m.group(1));
             int count = Math.min(Integer.parseInt(m.group(2)), cap);
             startIndexes.add((long) start);
+            sorted.add(m.group(3) != null);
             var page = ids.subList(Math.min(start - 1, ids.size()), Math.min(start - 1 + count, ids.size()));
             var resources = new StringBuilder();
             for (var id : page) {
@@ -64,6 +71,13 @@ class ScimClientListImportTest {
     }
 
     private final List<String> imported = new ArrayList<>();
+
+    @BeforeEach
+    @AfterEach
+    void resetTheCache() {
+        // All tests use one component id, and the cache is node-wide.
+        ServerCapabilities.resetForTests();
+    }
 
     @SuppressWarnings("unchecked")
     private ScimClient client(FakeServer server, Predicate<List<User>> importPage) {
@@ -83,7 +97,8 @@ class ScimClientListImportTest {
         model.setConfig(config);
         model.setId("comp-list");
         var client = spy(new ScimClient(model, mock(KeycloakSession.class)));
-        client.transport = (request, timeouts) -> server.page(request.path());
+        client.transport = (request, timeouts) -> request.path().equals("/ServiceProviderConfig")
+            ? server.serviceProviderConfig : server.page(request.path());
         doAnswer(inv -> {
             List<User> page = inv.getArgument(1);
             page.forEach(u -> imported.add(u.getId().orElseThrow()));
@@ -99,6 +114,26 @@ class ScimClientListImportTest {
         when(adapter.getSCIMEndpoint()).thenReturn("Users");
         when(adapter.getResourceClass()).thenReturn(User.class);
         return (session, componentId) -> adapter;
+    }
+
+    @Test
+    void aServerThatSortsGetsSortedPages() {
+        var server = new FakeServer(150, Integer.MAX_VALUE);
+        server.serviceProviderConfig = new WireResponse(200, "{\"sort\":{\"supported\":true}}");
+
+        client(server, page -> true).importResources(factory(), new SynchronizationResult());
+
+        assertThat(server.sorted).containsExactly(true, true);
+        assertThat(imported).hasSize(150);
+    }
+
+    @Test
+    void aServerThatDoesNotSayItSortsGetsNoSortBy() {
+        var server = new FakeServer(150, Integer.MAX_VALUE);
+
+        client(server, page -> true).importResources(factory(), new SynchronizationResult());
+
+        assertThat(server.sorted).containsOnly(false);
     }
 
     @Test

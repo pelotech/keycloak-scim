@@ -24,9 +24,10 @@ import com.fasterxml.jackson.databind.JsonNode;
  * @param filter {@code filter.supported}, or null
  * @param filterMaxResults {@code filter.maxResults}, or 0
  * @param etag {@code etag.supported}, or null. Read for a later If-Match.
+ * @param sort {@code sort.supported}, or null
  */
 record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize,
-        Boolean patch, Boolean filter, int filterMaxResults, Boolean etag) {
+        Boolean patch, Boolean filter, int filterMaxResults, Boolean etag, Boolean sort) {
 
     /** No document, or nothing in it: the component settings decide, and the plugin tries /Bulk. */
     static final ServerCapabilities UNKNOWN = new ServerCapabilities(true, 0);
@@ -35,7 +36,7 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
 
     /** Only the /Bulk part is known. */
     ServerCapabilities(boolean tryBulk, int maxOperations) {
-        this(tryBulk, maxOperations, 0, null, null, 0, null);
+        this(tryBulk, maxOperations, 0, null, null, 0, null, null);
     }
 
     static final Duration TTL = Duration.ofHours(1);
@@ -67,7 +68,7 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
         Entry entry = CACHE.get(componentId);
         var known = entry != null && entry.baseUrl().equals(baseUrl) ? entry.capability() : UNKNOWN;
         put(componentId, baseUrl, new ServerCapabilities(false, 0, 0,
-            known.patch(), known.filter(), known.filterMaxResults(), known.etag()));
+            known.patch(), known.filter(), known.filterMaxResults(), known.etag(), known.sort()));
     }
 
     private static void put(String componentId, String baseUrl, ServerCapabilities capability) {
@@ -105,7 +106,8 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
             flag(document, "patch", "supported", ignored),
             flag(document, "filter", "supported", ignored),
             limit(document, "filter", "maxResults", ignored),
-            flag(document, "etag", "supported", ignored));
+            flag(document, "etag", "supported", ignored),
+            flag(document, "sort", "supported", ignored));
     }
 
     private static Boolean flag(JsonNode document, String part, String field, java.util.Set<String> ignored) {
@@ -126,6 +128,11 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
     /** False only when the server says it has no filter. */
     boolean allowsFilter() {
         return !Boolean.FALSE.equals(filter);
+    }
+
+    /** True only when the server says that it sorts. Without that, a list sends no sortBy. */
+    boolean sorts() {
+        return Boolean.TRUE.equals(sort);
     }
 
     /** The count of a lookup: {@code wanted}, capped at filter.maxResults when the server gave it. */

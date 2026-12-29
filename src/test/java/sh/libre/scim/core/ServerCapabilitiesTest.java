@@ -116,14 +116,16 @@ class ServerCapabilitiesTest {
         var document = JSON.readTree("""
             {"bulk":{"supported":true,"maxOperations":7,"maxPayloadSize":1048576},
              "patch":{"supported":false},"filter":{"supported":true,"maxResults":1},
-             "etag":{"supported":true}}""");
+             "etag":{"supported":true},"sort":{"supported":true}}""");
 
         assertThat(ServerCapabilities.parse(document))
-            .isEqualTo(new ServerCapabilities(true, 7, 1048576, false, true, 1, true));
+            .isEqualTo(new ServerCapabilities(true, 7, 1048576, false, true, 1, true, true));
         var caps = ServerCapabilities.parse(document);
         assertThat(caps.allowsPatch()).isFalse();
         assertThat(caps.allowsFilter()).isTrue();
         assertThat(caps.findCount(2)).isEqualTo(1);
+        assertThat(caps.sorts()).isTrue();
+        assertThat(ServerCapabilities.UNKNOWN.sorts()).as("sort only when the server says so").isFalse();
         assertThat(ServerCapabilities.UNKNOWN.allowsPatch()).isTrue();
         assertThat(ServerCapabilities.UNKNOWN.findCount(2)).isEqualTo(2);
     }
@@ -144,7 +146,7 @@ class ServerCapabilitiesTest {
 
     @Test
     void aNoBulkMarkKeepsTheOtherFields() {
-        ServerCapabilities.of("c1", "https://a", fetch(new ServerCapabilities(true, 5, 0, false, null, 0, null)));
+        ServerCapabilities.of("c1", "https://a", fetch(new ServerCapabilities(true, 5, 0, false, null, 0, null, null)));
 
         ServerCapabilities.markNone("c1", "https://a");
 
@@ -159,7 +161,7 @@ class ServerCapabilitiesTest {
         int each = item + ServerCapabilities.OPERATION_OVERHEAD_BYTES;
         // Room for two operations, not three.
         var caps = new ServerCapabilities(true, 0, ServerCapabilities.BULK_OVERHEAD_BYTES + 2 * each + 10,
-            null, null, 0, null);
+            null, null, 0, null, null);
 
         var parts = caps.payloadParts(java.util.List.of(1, 2, 3, 4, 5), i -> item);
 

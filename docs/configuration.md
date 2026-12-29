@@ -453,7 +453,8 @@ instead of one request for each user.
 
 The plugin reads `GET {endpoint}/ServiceProviderConfig` (RFC 7643,
 section 5) before it first needs the answer: before the first `/Bulk`
-request, the first PATCH, or the first lookup after a `409`. It sends
+request, the first PATCH, the first lookup after a `409`, or the first
+import page. It sends
 the same auth headers and uses the same timeouts as other requests. It
 keeps the result on each node for one hour. A change of `endpoint`
 reads the document again.
@@ -469,6 +470,7 @@ The document wins over the component settings:
 | `filter.supported` is `false` | A create that gets `409` does not look up the server resource, so it is not adopted. The plugin logs a WARN each time it reads the document. |
 | `filter.maxResults` above 0 | A lookup asks for at most this many resources. With `1`, the plugin uses `totalResults` to see a second match, and does not adopt. |
 | `etag.supported` | Read, and not used yet. |
+| `sort.supported` is `true` | The import (`sync-import-mode`) asks for its pages sorted by `id` (`sortBy=id&sortOrder=ascending`), so each page continues where the last one stopped. Without it, RFC 7644 does not promise one order across requests, and the import can skip users. |
 
 - A field that the document does not have counts as "the document does
   not say". Then the component settings decide, as before 2.1. The
@@ -1530,7 +1532,7 @@ restart, not a rebuild (`kc.sh build`).
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
 | `bulk-drain-size` | `20` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
 | `shutdown-drain-seconds` | `10` | How long a stopping node waits for its SCIM queues to empty. `0` turns this off. A stopping node stops the intake (a new task runs on the caller's thread), waits up to this many seconds, and logs how many queued tasks it sent and dropped. A task that fails in that time is not retried. The plugin declares the providers a task needs (database, caches, HTTP client, user storage) in `dependsOn()`, so Keycloak closes the plugin before them. On 26.5.7 and 26.8.3, all queued tasks were sent in each of five starts. A task still queued at the limit is lost. The changed users sync repairs what a stop loses. Keep the value well below the time Kubernetes gives a pod to stop (30 seconds by default). |
-| `service-provider-config-ignore` | empty | A comma-separated list of `/ServiceProviderConfig` fields that the plugin ignores on this node, for a server whose document is wrong. Fields: `bulk.supported`, `bulk.maxOperations`, `bulk.maxPayloadSize`, `patch.supported`, `filter.supported`, `filter.maxResults`, `etag.supported`. An ignored field counts as absent, so the component settings decide. Any other name stops the start. Example: `KC_SPI_EVENTS_LISTENER_SCIM_SERVICE_PROVIDER_CONFIG_IGNORE=patch.supported`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
+| `service-provider-config-ignore` | empty | A comma-separated list of `/ServiceProviderConfig` fields that the plugin ignores on this node, for a server whose document is wrong. Fields: `bulk.supported`, `bulk.maxOperations`, `bulk.maxPayloadSize`, `patch.supported`, `filter.supported`, `filter.maxResults`, `etag.supported`, `sort.supported`. An ignored field counts as absent, so the component settings decide. Any other name stops the start. Example: `KC_SPI_EVENTS_LISTENER_SCIM_SERVICE_PROVIDER_CONFIG_IGNORE=patch.supported`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 
 Each value must be a whole number greater than zero, except
 `shutdown-drain-seconds`, which can be 0. A bad value stops

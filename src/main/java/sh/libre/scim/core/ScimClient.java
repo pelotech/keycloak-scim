@@ -2309,10 +2309,11 @@ public class ScimClient {
             Class<S> resourceClass = adapter.getResourceClass();
             var retry = registry.retry("list");
             int pageSize = ScimSettings.of(model).syncImportPageSize();
+            boolean sorted = serverCapabilities().sorts();
             long startIndex = 1;
             while (true) {
                 long start = startIndex;
-                var request = ScimWire.list(endpoint, start, pageSize);
+                var request = ScimWire.list(endpoint, start, pageSize, sorted);
                 WireResult<ListResponse<S>> response = auth.sendWithAuthRefresh(() -> retry.executeSupplier(
                     () -> ScimWire.parseList(request, transport().send(request, timeouts), resourceClass)),
                     WireResult::status);

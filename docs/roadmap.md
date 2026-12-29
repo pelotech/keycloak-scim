@@ -213,18 +213,16 @@ deferred until a concrete identity provider needs it.
 - **Follow `/ServiceProviderConfig`.** _Done in 2.1._ The document
   wins over the component settings: `patch.supported`,
   `bulk.maxPayloadSize`, `filter.supported`, and `filter.maxResults`
-  now count, as `bulk.supported` and `bulk.maxOperations` did. The node
+  and `sort.supported` now count, as `bulk.supported` and
+  `bulk.maxOperations` did. The node
   option `service-provider-config-ignore` ignores a field for a server
   whose document is wrong. `etag.supported` is read for the `If-Match`
   item below. See
   [The server's /ServiceProviderConfig](configuration.md#the-servers-serviceproviderconfig).
-- **Sort the import pages.** _Open._ The import (`sync-import`) pages
-  through the server's `/Users` with `startIndex` and `count` only.
-  Without `sortBy`, RFC 7644 does not promise one order across
-  requests, so a server can return each page in a new order, and the
-  import can skip users until the next import. With `sort.supported`,
-  send `sortBy=id`. Offset paging can still shift when users are added
-  during the import. Drift detection pages the same way.
+- **Sort the import pages.** _Done in 2.1._ With `sort.supported`, the
+  import asks for its pages sorted by `id`. Offset paging can still
+  shift when users are added during the import. Drift detection can use
+  the same sort.
 - **Show what the server said.** _Open._ The status endpoint and the
   test connection result (see Performance / observability) should show
   the `/ServiceProviderConfig` fields that the plugin read.

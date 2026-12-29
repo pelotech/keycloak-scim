@@ -35,6 +35,8 @@ class ScimWireTest {
         assertThat(ScimWire.delete("Users", "r1"))
             .extracting(WireRequest::path, WireRequest::body).containsExactly("/Users/r1", null);
         assertThat(ScimWire.get("Users", "r1").path()).isEqualTo("/Users/r1");
+        assertThat(ScimWire.list("Users", 101, 100, true).path())
+            .isEqualTo("/Users?startIndex=101&count=100&sortBy=id&sortOrder=ascending");
         assertThat(ScimWire.list("Users", 101, 100).path()).isEqualTo("/Users?startIndex=101&count=100");
         assertThat(ScimWire.bulk(BulkRequest.builder().build()).path()).isEqualTo("/Bulk");
     }

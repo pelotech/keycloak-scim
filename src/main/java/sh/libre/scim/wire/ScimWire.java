@@ -47,7 +47,17 @@ public final class ScimWire {
 
     /** One page of a list. {@code startIndex} starts at 1, as in RFC 7644. */
     public static WireRequest list(String endpoint, long startIndex, int count) {
-        return new WireRequest(WireOp.LIST, "/" + endpoint + "?startIndex=" + startIndex + "&count=" + count, null);
+        return list(endpoint, startIndex, count, false);
+    }
+
+    /**
+     * One page of a list. With {@code sorted}, the pages come in the order of
+     * {@code id} (RFC 7644, section 3.4.2.3), so each page continues where the
+     * last one stopped. Without a sort, RFC 7644 does not promise one order.
+     */
+    public static WireRequest list(String endpoint, long startIndex, int count, boolean sorted) {
+        return new WireRequest(WireOp.LIST, "/" + endpoint + "?startIndex=" + startIndex + "&count=" + count
+            + (sorted ? "&sortBy=id&sortOrder=ascending" : ""), null);
     }
 
     /**

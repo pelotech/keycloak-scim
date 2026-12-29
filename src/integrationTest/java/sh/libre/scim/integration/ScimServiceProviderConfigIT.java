@@ -18,8 +18,9 @@ import sh.libre.scim.config.ScimSettings;
 
 /**
  * The server's /ServiceProviderConfig wins over the component settings: a
- * server that says it has no PATCH gets PUT, and a server that says it has no
- * filter gets no lookup.
+ * server that says it has no PATCH gets PUT, a server that says it has no
+ * filter gets no lookup, and a server that says it sorts gets sorted import
+ * pages.
  */
 class ScimServiceProviderConfigIT extends IntegrationTestBase {
 
@@ -73,6 +74,27 @@ class ScimServiceProviderConfigIT extends IntegrationTestBase {
         awaitScimIdle();
         assertEquals(1, count(getRequestedFor(urlPathEqualTo("/ServiceProviderConfig"))), "the document is read");
         assertEquals(0, count(getRequestedFor(urlPathEqualTo("/Users"))), "no filter lookup");
+    }
+
+    @Test
+    void aServerThatSortsGetsSortedImportPages() {
+        stubServiceProviderConfig("\"sort\":{\"supported\":true}");
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+                 "totalResults": 0, "itemsPerPage": 0, "startIndex": 1, "Resources": []}""")));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle(ScimSettings.SYNC_IMPORT_MODE, "create-local"));
+
+        r.realm().userStorage().syncUsers(scimComponent(r.realm()).getId(), "triggerFullSync");
+
+        await().atMost(20, SECONDS).until(() -> count(getRequestedFor(urlPathEqualTo("/Users"))) > 0);
+        assertEquals(count(getRequestedFor(urlPathEqualTo("/Users"))),
+            count(getRequestedFor(urlPathEqualTo("/Users"))
+                .withQueryParam("sortBy", com.github.tomakehurst.wiremock.client.WireMock.equalTo("id"))
+                .withQueryParam("sortOrder", com.github.tomakehurst.wiremock.client.WireMock.equalTo("ascending"))),
+            "each import page is sorted by id");
     }
 
     private static com.github.tomakehurst.wiremock.matching.RequestPatternBuilder postRequestedFor() {
