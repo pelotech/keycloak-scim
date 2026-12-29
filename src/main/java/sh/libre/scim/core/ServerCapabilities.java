@@ -76,7 +76,17 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
         if (entry == null || !clock.instant().isBefore(entry.expires())) {
             return null;
         }
-        var c = entry.capability();
+        var fields = entry.capability().fields();
+        fields.put("expiresAt", entry.expires().toString());
+        return fields;
+    }
+
+    /**
+     * The fields by their document names. A field that the document did not
+     * give is left out.
+     */
+    Map<String, Object> fields() {
+        var c = this;
         var fields = new LinkedHashMap<String, Object>();
         // tryBulk is true unless the document says bulk.supported=false or /Bulk answered 404, 405 or 501.
         fields.put("bulk.tried", c.tryBulk());
@@ -87,7 +97,6 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
         putIfGiven(fields, "filter.maxResults", c.filterMaxResults() > 0 ? c.filterMaxResults() : null);
         putIfGiven(fields, "etag.supported", c.etag());
         putIfGiven(fields, "sort.supported", c.sort());
-        fields.put("expiresAt", entry.expires().toString());
         return fields;
     }
 

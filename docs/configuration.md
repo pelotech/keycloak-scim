@@ -1397,6 +1397,7 @@ The plugin adds routes to Keycloak's admin API, under
 | --- | --- | --- | --- |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds`, `dryRun`, `force` (all optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
 | `GET` | `/admin/realms/{realm}/scim/components/{componentId}/status` | none | Returns the status of the SCIM provider component. See [Status endpoint](#status-endpoint). |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/test-connection` | none | Sends one request to the server's `/ServiceProviderConfig`, and says what failed. See [Test the connection](#test-the-connection). |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1515,6 +1516,43 @@ The `node` part is the memory of the node that answers:
   give is left out. `bulk.tried` is `true` unless the document says
   `bulk.supported=false`, or `/Bulk` answered `404`, `405` or `501`.
   See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
+
+A component ID that is not a SCIM provider component gives `404`.
+
+### Test the connection
+
+`POST /admin/realms/{realm}/scim/components/{componentId}/test-connection`
+sends one `GET /ServiceProviderConfig` to the SCIM server, with the
+component's auth. It has no retry, and it changes nothing. The caller
+needs an admin API token that may manage the realm's users, because the
+request sends the component's credentials.
+
+The answer is `200` also when the test fails. The body says what
+failed:
+
+```json
+{"ok": false, "endpoint": "https://scim.example.test/scim/v2",
+ "problem": "auth", "status": 401, "millis": 84,
+ "detail": "The server refused the credentials (HTTP 401). Check the auth method and its secret. The server said: {\"detail\":\"bad token\"}"}
+```
+
+`problem` is one of:
+
+| Value | What failed |
+| --- | --- |
+| `config` | The plugin cannot build the request, for example a vault reference with no value. |
+| `url` | The host name does not resolve, or the server answers `404`. |
+| `connect` | No connection: a wrong host or port, a firewall, or all request slots on the node are busy. |
+| `tls` | The TLS handshake: an untrusted or expired certificate, or a wrong host name. |
+| `timeout` | The server did not answer within the read timeout. |
+| `auth` | The server answers `401` or `403`, or the OAuth token request fails. |
+| `server` | The server answers another error status. |
+| `content` | The answer is not JSON, for example a login page, or it is not a `ServiceProviderConfig` document. |
+
+When `ok` is `true`, `serviceProviderConfig` has the fields that the
+plugin reads from the document, after the node option
+`service-provider-config-ignore`. The test does not change the node's
+cached copy.
 
 A component ID that is not a SCIM provider component gives `404`.
 

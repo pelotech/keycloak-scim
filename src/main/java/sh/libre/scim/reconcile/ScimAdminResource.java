@@ -18,6 +18,7 @@ import java.util.Map;
 
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.ComponentStatus;
+import sh.libre.scim.core.ConnectionTest;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -25,7 +26,8 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * {@code /admin/realms/{realm}/scim}. Keycloak checks the bearer token before
  * a request gets here. The reconcile route then calls {@code requireManageUsers},
  * which applies the {@code manage-users} rule of the realm. The status route
- * reads only, and calls {@code requireViewUsers}.
+ * reads only, and calls {@code requireViewUsers}. The test-connection route
+ * sends the component's credentials, so it needs {@code manage-users}.
  */
 public class ScimAdminResource {
 
@@ -132,6 +134,24 @@ public class ScimAdminResource {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
         return Response.ok(ComponentStatus.read(session, componentId)).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * Sends one request with auth to the server's {@code /ServiceProviderConfig},
+     * and says what failed. It changes nothing. A failed test is still a 200:
+     * the body says what failed.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/test-connection}.
+     */
+    @POST
+    @Path("components/{componentId}/test-connection")
+    public Response testConnection(@PathParam("componentId") String componentId) {
+        requireManageUsers.run();
+        var component = realm.getComponent(componentId);
+        if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        return Response.ok(ConnectionTest.run(component, session)).type(MediaType.APPLICATION_JSON).build();
     }
 
     /** The query parameter if the caller sent one, else the component setting, as the timed pass reads it. */
