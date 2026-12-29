@@ -19,6 +19,7 @@ import java.util.Map;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.ComponentStatus;
 import sh.libre.scim.core.ConnectionTest;
+import sh.libre.scim.core.SendNow;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -27,7 +28,8 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * a request gets here. The reconcile route then calls {@code requireManageUsers},
  * which applies the {@code manage-users} rule of the realm. The status route
  * reads only, and calls {@code requireViewUsers}. The test-connection route
- * sends the component's credentials, so it needs {@code manage-users}.
+ * sends the component's credentials, so it needs {@code manage-users}, as the
+ * send routes do.
  */
 public class ScimAdminResource {
 
@@ -152,6 +154,49 @@ public class ScimAdminResource {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
         return Response.ok(ConnectionTest.run(component, session)).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /**
+     * Sends one user to the component at once: a create without a mapping,
+     * else a replace. Returns the mapping after the send. A failed send
+     * gives 502 with the same body.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/users/{userId}/send}.
+     */
+    @POST
+    @Path("components/{componentId}/users/{userId}/send")
+    public Response sendUser(@PathParam("componentId") String componentId, @PathParam("userId") String userId) {
+        return send(componentId, "User", userId);
+    }
+
+    /**
+     * Sends one group to the component at once, as {@link #sendUser} does for a user.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/groups/{groupId}/send}.
+     */
+    @POST
+    @Path("components/{componentId}/groups/{groupId}/send")
+    public Response sendGroup(@PathParam("componentId") String componentId, @PathParam("groupId") String groupId) {
+        return send(componentId, "Group", groupId);
+    }
+
+    private Response send(String componentId, String type, String id) {
+        requireManageUsers.run();
+        var component = realm.getComponent(componentId);
+        if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        var result = SendNow.run(session, realm, component, type, id);
+        return switch (result.outcome()) {
+            case NOT_FOUND -> error(Response.Status.NOT_FOUND, "no " + type.toLowerCase() + " with id " + id);
+            case NOT_ENABLED -> error(Response.Status.CONFLICT,
+                "component " + componentId + " does not send " + type.toLowerCase() + "s");
+            case DONE -> Response.status(result.send().sent() || "none".equals(result.send().action())
+                    ? Response.Status.OK : Response.Status.BAD_GATEWAY)
+                .entity(result.send())
+                .type(MediaType.APPLICATION_JSON)
+                .build();
+        };
     }
 
     /** The query parameter if the caller sent one, else the component setting, as the timed pass reads it. */
