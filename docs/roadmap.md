@@ -243,8 +243,8 @@ deferred until a concrete identity provider needs it.
   the same sort.
 - **Show what the server said.** _Done_ in 2.1 for the status
   endpoint, which shows the `/ServiceProviderConfig` fields that the
-  node read. The test connection (see Performance / observability)
-  should show them too.
+  node read. _Done_ in 2.2 for the test connection, which shows the
+  fields that it read.
 - **`changePassword` in `/ServiceProviderConfig`.** _Not needed._ The
   plugin never sends a password: Keycloak keeps the credentials, and a
   SCIM server cannot use its hashes. Read the field only if password
@@ -319,10 +319,19 @@ deferred until a concrete identity provider needs it.
 - **The status does not store the last role refresh.** _Open._ It shows
   only the state on the node that answers. Store its last result as
   the sync result is stored.
-- **Test the connection.** _Open._ An admin endpoint that sends one
-  request with auth to `/ServiceProviderConfig`, and says what failed:
-  TLS, auth, the URL, or the content type. Today a wrong setting shows
-  only as WARN lines in the log.
+- **Test the connection.** _Done_ in 2.2.
+  `POST .../components/{id}/test-connection` sends one request with
+  auth to `/ServiceProviderConfig`. It says what failed (`config`,
+  `url`, `connect`, `tls`, `timeout`, `auth`, `server`, `content`) and
+  shows the fields that the plugin reads.
+- **Test the connection before a save.** _Open._ The test uses the
+  saved component. To test new settings, an admin must save them first.
+  The admin console has a "Test connection" button for LDAP; a SCIM
+  version needs a console extension.
+- **The test does not check the write path.** _Open._ A server can
+  allow a read of `/ServiceProviderConfig` and refuse writes, for
+  example with a token that lacks a scope. A later test could do a
+  `GET /Users?count=1`, which some servers also limit.
 - **Send one user or group now.** _Open._ An admin endpoint that sends
   one user or group at once, and returns its mapping: the remote id,
   the body hash, and the deactivate flag. This helps to debug one

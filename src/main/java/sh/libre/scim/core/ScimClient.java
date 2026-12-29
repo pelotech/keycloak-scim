@@ -1931,6 +1931,16 @@ public class ScimClient {
         return ServerCapabilities.UNKNOWN;
     }
 
+    /**
+     * For the connection test: one read of /ServiceProviderConfig, with auth
+     * and the token refresh, but no retry and no cache.
+     */
+    WireResult<ObjectNode> readServiceProviderConfig() {
+        var request = ScimWire.serviceProviderConfig();
+        return timed("ServiceProviderConfig", "read",
+            () -> ScimWire.parse(request, transport().send(request, timeouts), ObjectNode.class));
+    }
+
     /** Logs, once per read of the document, each setting that the document overrides. */
     private void warnOnOverrides(ServerCapabilities capabilities) {
         if (!capabilities.allowsPatch()) {
