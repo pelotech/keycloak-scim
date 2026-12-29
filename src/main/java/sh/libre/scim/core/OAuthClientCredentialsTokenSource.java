@@ -147,13 +147,13 @@ public final class OAuthClientCredentialsTokenSource {
 
     /**
      * Retry policy for token mints: transport faults ({@code status == 0}) and
-     * transient HTTP errors (429 and any 5xx but 501, per {@link ScimClient#isRetryableStatus})
+     * transient HTTP errors (429 and any 5xx but 501, per {@link ScimRetryPolicy#isRetryableStatus})
      * are retryable. Everything else — 4xx config errors, malformed-response
      * {@link IllegalStateException}s, and any other throwable — is fatal.
      */
     static boolean isRetryableMintFailure(Throwable t) {
         return t instanceof TokenEndpointException te
-            && (te.status == 0 || ScimClient.isRetryableStatus(te.status));
+            && (te.status == 0 || ScimRetryPolicy.isRetryableStatus(te.status));
     }
 
     public void invalidate() { CACHE.remove(componentId); }
@@ -275,7 +275,7 @@ public final class OAuthClientCredentialsTokenSource {
                     String truncated = truncate(body, 200);
                     // Retryable (5xx/429) → WARN: a retry may recover it.
                     // Fatal 4xx (e.g. invalid_client) → ERROR: config problem.
-                    if (ScimClient.isRetryableStatus(status)) {
+                    if (ScimRetryPolicy.isRetryableStatus(status)) {
                         LOG.warnf("OAuth token endpoint returned %d for component %s: %s",
                             status, componentId, truncated);
                     } else {

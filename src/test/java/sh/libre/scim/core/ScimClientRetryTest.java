@@ -28,23 +28,23 @@ class ScimClientRetryTest {
     @ParameterizedTest
     @ValueSource(ints = {429, 500, 502, 503, 504})
     void retryableStatuses(int status) {
-        assertThat(ScimClient.isRetryableStatus(status)).isTrue();
+        assertThat(ScimRetryPolicy.isRetryableStatus(status)).isTrue();
     }
 
     @ParameterizedTest
     @ValueSource(ints = {200, 201, 400, 401, 403, 404, 409, 501})
     void nonRetryableStatuses(int status) {
-        assertThat(ScimClient.isRetryableStatus(status)).isFalse();
+        assertThat(ScimRetryPolicy.isRetryableStatus(status)).isFalse();
     }
 
     @Test
     void defaultRetryConfigKeepsTenAttempts() {
-        assertThat(ScimClient.defaultRetryConfig().getMaxAttempts()).isEqualTo(10);
+        assertThat(ScimRetryPolicy.defaultRetryConfig().getMaxAttempts()).isEqualTo(10);
     }
 
     @Test
     void syncRetryConfigUsesThreeAttempts() {
-        assertThat(ScimClient.syncRetryConfig().getMaxAttempts()).isEqualTo(3);
+        assertThat(ScimRetryPolicy.syncRetryConfig().getMaxAttempts()).isEqualTo(3);
     }
 
     /**
@@ -56,8 +56,8 @@ class ScimClientRetryTest {
      */
     @Test
     void syncIntervalWaitsSumToTheExpectedBudget() {
-        var config = ScimClient.syncRetryConfig();
-        var interval = ScimClient.syncInterval();
+        var config = ScimRetryPolicy.syncRetryConfig();
+        var interval = ScimRetryPolicy.syncInterval();
 
         long totalWaitMillis = 0;
         for (int attempt = 1; attempt < config.getMaxAttempts(); attempt++) {
@@ -190,13 +190,13 @@ class ScimClientRetryTest {
     }
 
     private static RetryConfig fastSyncConfig() {
-        return ScimClient.retryConfig(ScimClient.syncRetryConfig().getMaxAttempts(),
+        return ScimRetryPolicy.retryConfig(ScimRetryPolicy.syncRetryConfig().getMaxAttempts(),
             IntervalFunction.of(1), Duration.ofMillis(1));
     }
 
     @Test
     void aRetryAfterLongerThanTheBackoffSetsTheWait() {
-        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        var interval = ScimRetryPolicy.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
         WireResult<User> asks2s = new WireResult.Rejected<>(429, null, "", Duration.ofSeconds(2));
 
         assertThat(interval.apply(1, Either.right(asks2s))).isEqualTo(2000L);
@@ -204,7 +204,7 @@ class ScimClientRetryTest {
 
     @Test
     void aRetryAfterIsCapped() {
-        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        var interval = ScimRetryPolicy.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
         WireResult<User> asks60s = new WireResult.Rejected<>(503, null, "", Duration.ofSeconds(60));
 
         assertThat(interval.apply(1, Either.right(asks60s))).isEqualTo(5000L);
@@ -212,7 +212,7 @@ class ScimClientRetryTest {
 
     @Test
     void aShortOrMissingRetryAfterKeepsTheBackoff() {
-        var interval = ScimClient.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
+        var interval = ScimRetryPolicy.retryAfterInterval(IntervalFunction.of(500), Duration.ofSeconds(5));
         WireResult<User> asksZero = new WireResult.Rejected<>(503, null, "", Duration.ZERO);
         WireResult<User> asksNothing = new WireResult.Rejected<>(503, null, "");
 
@@ -223,7 +223,7 @@ class ScimClientRetryTest {
 
     @Test
     void theRetryAfterWaitUsesAnAttempt() {
-        var retry = Retry.of("retry-after-test", ScimClient.retryConfig(3, IntervalFunction.of(1), Duration.ofMillis(20)));
+        var retry = Retry.of("retry-after-test", ScimRetryPolicy.retryConfig(3, IntervalFunction.of(1), Duration.ofMillis(20)));
         var calls = new AtomicInteger();
         WireResult<User> response = new WireResult.Rejected<>(429, null, "", Duration.ofSeconds(30));
 
