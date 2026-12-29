@@ -16,6 +16,7 @@ ScimConnectionReuseIT 3
 ScimCriticalPathRollbackIT 28
 ScimDeactivateReconcileIT 19
 ScimDeleteModeDeactivateIT 15
+ScimDriftIT 10
 ScimEffectiveRolesIT 90
 ScimExtensionAttributesIT 4
 ScimGroupCoalesceClusterIT 50

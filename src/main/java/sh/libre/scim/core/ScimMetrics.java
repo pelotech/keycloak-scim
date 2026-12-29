@@ -1,8 +1,10 @@
 package sh.libre.scim.core;
 
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.FunctionCounter;
@@ -82,6 +84,38 @@ public final class ScimMetrics {
                 "operation", operation, "outcome", outcome)
             .register(Metrics.globalRegistry)
             .increment();
+    }
+
+    // One value per realm, component, resource and kind. The map keeps the
+    // gauges' values reachable; it grows only with the components.
+    private static final ConcurrentHashMap<String, AtomicInteger> DRIFT = new ConcurrentHashMap<>();
+
+    /** Sets the drift gauges from the last complete drift check of a component on this node. */
+    static void recordDrift(String realm, String component, DriftCheck.Report report) {
+        recordDrift(realm, component, "User", report.users());
+        recordDrift(realm, component, "Group", report.groups());
+    }
+
+    private static void recordDrift(String realm, String component, String resource, DriftCheck.Part part) {
+        if (part == null) {
+            return;
+        }
+        drift(realm, component, resource, "unmapped").set(part.unmapped());
+        drift(realm, component, resource, "gone").set(part.gone());
+        if (part.membersDiffer() != null) {
+            drift(realm, component, resource, "members_differ").set(part.membersDiffer());
+        }
+    }
+
+    private static AtomicInteger drift(String realm, String component, String resource, String kind) {
+        return DRIFT.computeIfAbsent(String.join("\u0000", realm, component, resource, kind), key -> {
+            var value = new AtomicInteger();
+            Gauge.builder("keycloak.scim.drift.resources", value, AtomicInteger::get)
+                .description("Resources that the last drift check on this node found out of step, by kind")
+                .tags("realm", realm, "component", component, "resource", resource, "kind", kind)
+                .register(Metrics.globalRegistry);
+            return value;
+        });
     }
 
     /** The outcome tag for an HTTP status. */
