@@ -62,12 +62,12 @@ class ScimClientBulkReplaceTest {
     void tearDown() {
         Metrics.globalRegistry.remove(meters);
         meters.close();
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
     }
 
     @BeforeEach
     void setUp() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
         Metrics.globalRegistry.add(meters);
         session = mock(KeycloakSession.class);
         var context = mock(KeycloakContext.class);

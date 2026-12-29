@@ -58,19 +58,21 @@ class ScimClientAdoptTest {
     private TypedQuery<ScimResource> byServerId;
     private EntityManager em;
     private final List<WireRequest> sent = new ArrayList<>();
+    /** The answer to GET /ServiceProviderConfig. It is not recorded in {@link #sent}. */
+    private WireResponse serviceProviderConfig = new WireResponse(404, "");
     private final List<ScimResource> saved = new ArrayList<>();
     /** The filter text of a lookup, decoded, to the users the server lists for it. */
     private final Map<String, List<String>> server = new HashMap<>();
 
     @AfterEach
     void tearDown() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
     }
 
     @BeforeEach
     @SuppressWarnings("unchecked")
     void setUp() {
-        BulkCapability.resetForTests();
+        ServerCapabilities.resetForTests();
         session = mock(KeycloakSession.class);
         var context = mock(KeycloakContext.class);
         realm = mock(RealmModel.class);
@@ -120,13 +122,18 @@ class ScimClientAdoptTest {
     private ScimClient client() {
         var client = ScimClient.withoutBackoff(model, session);
         client.transport = (request, timeouts) -> {
+            if (request.path().equals("/ServiceProviderConfig")) {
+                return serviceProviderConfig;
+            }
             sent.add(request);
             return switch (request.op()) {
                 case CREATE -> new WireResponse(409, "{\"status\":\"409\",\"scimType\":\"uniqueness\"}");
                 case LIST -> {
-                    var listed = server.getOrDefault(filterOf(request), List.of());
+                    var matches = server.getOrDefault(filterOf(request), List.of());
+                    int count = Integer.parseInt(request.path().replaceAll(".*[?&]count=(\\d+).*", "$1"));
+                    var listed = matches.subList(0, Math.min(count, matches.size()));
                     yield new WireResponse(200, "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],"
-                        + "\"totalResults\":" + listed.size() + ",\"Resources\":[" + String.join(",", listed) + "]}");
+                        + "\"totalResults\":" + matches.size() + ",\"Resources\":[" + String.join(",", listed) + "]}");
                 }
                 case REPLACE -> new WireResponse(200, request.body());
                 case PATCH -> new WireResponse(204, "");
@@ -171,6 +178,68 @@ class ScimClientAdoptTest {
         assertThat(sent).filteredOn(r -> r.op() == WireOp.REPLACE).extracting(WireRequest::path)
             .containsExactly("/Users/srv-1");
         assertThat(lookups()).containsExactly("externalId eq \"u1\"");
+    }
+
+    @Test
+    void aServerWithoutFilterGetsNoLookup() {
+        serviceProviderConfig = new WireResponse(200, "{\"filter\":{\"supported\":false}}");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+
+        assertNotAdopted("u1");
+
+        assertThat(lookups()).isEmpty();
+        assertThat(saved).isEmpty();
+    }
+
+    @Test
+    void maxResultsOfOneStillSeesASecondMatch() {
+        serviceProviderConfig = new WireResponse(200, "{\"filter\":{\"supported\":true,\"maxResults\":1}}");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1"),
+            serverUser("srv-2", "name-u1", "u1")));
+
+        assertNotAdopted("u1");
+
+        assertThat(sent).filteredOn(r -> r.op() == WireOp.LIST).extracting(WireRequest::path)
+            .allMatch(path -> path.endsWith("count=1"));
+        assertThat(saved).isEmpty();
+    }
+
+    @Test
+    void aServerWithoutPatchGetsThePutAfterTheAdopt() {
+        model.getConfig().putSingle("users-update-method", "patch");
+        serviceProviderConfig = new WireResponse(200, "{\"patch\":{\"supported\":false}}");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+
+        assertThat(create("u1")).isTrue();
+
+        assertThat(sent).extracting(WireRequest::op).contains(WireOp.REPLACE).doesNotContain(WireOp.PATCH);
+    }
+
+    @Test
+    void theNodeOptionIgnoresTheDocument() {
+        model.getConfig().putSingle("users-update-method", "patch");
+        serviceProviderConfig = new WireResponse(200, "{\"patch\":{\"supported\":false}}");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+        var settings = sh.libre.scim.config.NodeSettings.read(
+            name -> "service-provider-config-ignore".equals(name) ? "patch.supported" : null, name -> null);
+        sh.libre.scim.config.NodeSettings.install(settings);
+        try {
+            assertThat(create("u1")).isTrue();
+        } finally {
+            sh.libre.scim.config.NodeSettings.install(null);
+        }
+
+        assertThat(sent).extracting(WireRequest::op).contains(WireOp.PATCH).doesNotContain(WireOp.REPLACE);
+    }
+
+    @Test
+    void theSettingSendsPatchWhenTheDocumentDoesNotSayNo() {
+        model.getConfig().putSingle("users-update-method", "patch");
+        server.put("externalId eq \"u1\"", List.of(serverUser("srv-1", "name-u1", "u1")));
+
+        assertThat(create("u1")).isTrue();
+
+        assertThat(sent).extracting(WireRequest::op).contains(WireOp.PATCH).doesNotContain(WireOp.REPLACE);
     }
 
     @Test

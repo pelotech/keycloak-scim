@@ -1,6 +1,9 @@
 package sh.libre.scim.config;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.StringJoiner;
 import java.util.function.UnaryOperator;
 
@@ -17,7 +20,7 @@ import org.keycloak.provider.ProviderConfigurationBuilder;
  */
 public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int dispatchBlockWarnSeconds,
         int httpMaxConcurrent, int roleRefreshDelaySeconds, int bulkDrainSize, int shutdownDrainSeconds,
-        String summary) {
+        Set<String> ignoredServiceProviderConfig, String summary) {
 
     public static final String DISPATCH_THREADS = "dispatch-threads";
     public static final String DISPATCH_QUEUE_CAPACITY = "dispatch-queue-capacity";
@@ -26,6 +29,10 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     public static final String ROLE_REFRESH_DELAY_SECONDS = "role-refresh-delay-seconds";
     public static final String BULK_DRAIN_SIZE = "bulk-drain-size";
     public static final String SHUTDOWN_DRAIN_SECONDS = "shutdown-drain-seconds";
+    public static final String SERVICE_PROVIDER_CONFIG_IGNORE = "service-provider-config-ignore";
+    /** The /ServiceProviderConfig fields that the plugin reads, and that the option above can name. */
+    public static final Set<String> SERVICE_PROVIDER_CONFIG_FIELDS = Set.of("bulk.supported", "bulk.maxOperations",
+        "bulk.maxPayloadSize", "patch.supported", "filter.supported", "filter.maxResults", "etag.supported", "sort.supported");
     // Keycloak closes the reconcile factory, and with it the drain, before the providers a SCIM task needs.
     static final int DEFAULT_SHUTDOWN_DRAIN_SECONDS = 10;
     /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */
@@ -41,6 +48,15 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
     /** Makes these the settings of this node. The event listener factory calls it in init. */
     public static void install(NodeSettings settings) {
         current = settings;
+    }
+
+    /**
+     * The /ServiceProviderConfig fields that this node ignores. Empty before
+     * the event listener factory has run init, so a unit test needs no setup.
+     */
+    public static Set<String> ignoredServiceProviderConfigFields() {
+        var settings = current;
+        return settings == null ? Set.of() : settings.ignoredServiceProviderConfig();
     }
 
     /** The settings of this node. Throws before the event listener factory has run init. */
@@ -71,6 +87,10 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
                 + DISPATCH_QUEUE_CAPACITY + ".").add()
             .property().name(SHUTDOWN_DRAIN_SECONDS).type("int").defaultValue(DEFAULT_SHUTDOWN_DRAIN_SECONDS)
             .helpText("Seconds a stopping node waits for its SCIM queues to empty. 0 turns the drain off.").add()
+            .property().name(SERVICE_PROVIDER_CONFIG_IGNORE).type("string")
+            .helpText("Comma-separated /ServiceProviderConfig fields that the plugin ignores, for a server whose "
+                + "document is wrong. Fields: " + String.join(", ", new TreeSet<>(SERVICE_PROVIDER_CONFIG_FIELDS))
+                + ".").add()
             .build();
     }
 
@@ -125,7 +145,24 @@ public record NodeSettings(int dispatchThreads, int dispatchQueueCapacity, int d
             shutdown = "0".equals(shutdownValue.trim()) ? 0 : toInt(label, shutdownValue, parse(label, shutdownValue));
         }
         summary.add(SHUTDOWN_DRAIN_SECONDS + "=" + shutdown + " (" + (shutdownValue == null ? "default" : "option") + ")");
-        return new NodeSettings(threads, capacity, blockWarn, http, roleDelay, drain, shutdown, summary.toString());
+
+        var ignored = new TreeSet<String>();
+        String ignoreValue = option.apply(SERVICE_PROVIDER_CONFIG_IGNORE);
+        if (ignoreValue != null) {
+            Arrays.stream(ignoreValue.split(",")).map(String::trim).filter(f -> !f.isEmpty()).forEach(field -> {
+                if (!SERVICE_PROVIDER_CONFIG_FIELDS.contains(field)) {
+                    throw new IllegalArgumentException("Bad SCIM node setting: option " + OPTION_PREFIX
+                        + SERVICE_PROVIDER_CONFIG_IGNORE + " names \"" + field + "\"; the fields are "
+                        + String.join(", ", new TreeSet<>(SERVICE_PROVIDER_CONFIG_FIELDS)));
+                }
+                ignored.add(field);
+            });
+        }
+        if (!ignored.isEmpty()) {
+            summary.add(SERVICE_PROVIDER_CONFIG_IGNORE + "=" + String.join(",", ignored) + " (option)");
+        }
+        return new NodeSettings(threads, capacity, blockWarn, http, roleDelay, drain, shutdown,
+            Set.copyOf(ignored), summary.toString());
     }
 
     /** The old -D batch size, read with the same rules as at startup, or {@code dflt} when it is not set. */

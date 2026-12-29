@@ -174,7 +174,7 @@ final class ScimBulkLane implements AutoCloseable {
     private static void sendGroup(KeycloakSessionFactory factory, List<BulkUserOp> group) {
         int[] batchSize = {0};
         withComponent(factory, group, (session, component) ->
-            batchSize[0] = new ScimClient(component, session).bulkCapability()
+            batchSize[0] = new ScimClient(component, session).serverCapabilities()
                 .batchSize(ScimSettings.of(component).usersBulkBatchSize()));
         for (var chunk : chunks(group, batchSize[0])) {
             try {

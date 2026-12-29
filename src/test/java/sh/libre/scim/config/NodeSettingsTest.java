@@ -103,7 +103,18 @@ class NodeSettingsTest {
     void optionsAreDeclared() {
         assertThat(NodeSettings.metadata()).extracting(p -> p.getName()).containsExactly(
             "dispatch-threads", "dispatch-queue-capacity", "dispatch-block-warn-seconds",
-            "http-max-concurrent", "role-refresh-delay-seconds", "bulk-drain-size", "shutdown-drain-seconds");
+            "http-max-concurrent", "role-refresh-delay-seconds", "bulk-drain-size", "shutdown-drain-seconds",
+            "service-provider-config-ignore");
+    }
+
+    @Test
+    void theIgnoredServiceProviderConfigFieldsAreReadAndChecked() {
+        assertThat(read(Map.of(), Map.of()).ignoredServiceProviderConfig()).isEmpty();
+        assertThat(read(Map.of("service-provider-config-ignore", " patch.supported, bulk.maxPayloadSize ,"), Map.of())
+            .ignoredServiceProviderConfig()).containsExactlyInAnyOrder("patch.supported", "bulk.maxPayloadSize");
+        assertThatThrownBy(() -> read(Map.of("service-provider-config-ignore", "patch"), Map.of()))
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("\"patch\"").hasMessageContaining("patch.supported");
     }
 
     @Test
