@@ -156,6 +156,81 @@ class ScimChangedSyncIT extends IntegrationTestBase {
         assertEquals(bSends, memberListSends(method, bExternalId), "the members it sends do not include b");
     }
 
+    /**
+     * A changed group with more members than groups-patch-batch-size goes
+     * out in more than one PATCH: a replace with the first members, then
+     * adds with the rest.
+     */
+    @Test
+    void aChangedSyncSendsALargeGroupInPatchesOfTheBatchSize() {
+        var externalIds = java.util.List.of(
+            stubScimUserCreateOkFor("cb-a"), stubScimUserCreateOkFor("cb-b"), stubScimUserCreateOkFor("cb-c"));
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-patch-batch-size", "2");
+        });
+        var userIds = java.util.stream.Stream.of("cb-a", "cb-b", "cb-c")
+            .map(name -> createAdminUser(r.realm(), name, name + "@test.local")).toList();
+        String groupId = createGroup(r.realm(), "cb-team");
+        changedSync(r);
+        userIds.forEach(id -> r.realm().users().get(id).joinGroup(groupId));
+        int before = groupRequests();
+
+        changedSync(r);
+
+        assertEquals(before + 2, groupRequests(), "three members with a batch size of 2 go out in two requests");
+        assertEquals(1, wireMock.countRequestsMatching(patchRequestedFor(urlPathMatching("/Groups/.*"))
+            .withRequestBody(matchingJsonPath(
+                "$.Operations[?(@.path == 'members' && @.op == 'replace' && @.value.length() == 2)]"))
+            .build()).getCount(), "the first request replaces the members with the first two");
+        assertEquals(1, wireMock.countRequestsMatching(patchRequestedFor(urlPathMatching("/Groups/.*"))
+            .withRequestBody(matchingJsonPath(
+                "$.Operations[?(@.path == 'members' && @.op == 'add' && @.value.length() == 1)]"))
+            .build()).getCount(), "the second request adds the last member");
+        externalIds.forEach(id -> assertEquals(1, wireMock.countRequestsMatching(
+            patchRequestedFor(urlPathMatching("/Groups/.*"))
+                .withRequestBody(matchingJsonPath("$.Operations[*].value[?(@.value == '" + id + "')]"))
+                .build()).getCount(), "each member is sent once"));
+
+        changedSync(r);
+        assertEquals(before + 2, groupRequests(), "the hash is written, so the next sync sends nothing");
+    }
+
+    /** A failed second PATCH keeps the old group hash, so the next sync sends the group again. */
+    @Test
+    void aFailedLaterPatchMakesTheNextSyncSendTheGroupAgain() {
+        stubScimUserCreateOkFor("cf-a");
+        stubScimUserCreateOkFor("cf-b");
+        stubScimGroupCreateOk();
+        stubScimGroupPatchOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("sync-export", "true");
+            cfg.putSingle("groups-enabled", "true");
+            cfg.putSingle("groups-patch-batch-size", "1");
+        });
+        var userIds = java.util.stream.Stream.of("cf-a", "cf-b")
+            .map(name -> createAdminUser(r.realm(), name, name + "@test.local")).toList();
+        String groupId = createGroup(r.realm(), "cf-team");
+        changedSync(r);
+        userIds.forEach(id -> r.realm().users().get(id).joinGroup(groupId));
+        var failing = wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.patch(urlPathMatching("/Groups/.*"))
+            .withRequestBody(matchingJsonPath("$.Operations[?(@.op == 'add')]"))
+            .willReturn(aResponse().withStatus(400)));
+        try {
+            changedSync(r);
+        } finally {
+            wireMock.removeStub(failing);
+        }
+        int before = groupRequests();
+
+        changedSync(r);
+
+        assertEquals(before + 2, groupRequests(), "the next sync sends the group again, in two requests");
+    }
+
     @Test
     void aChangedSyncWithChangedGroupsOffSendsNoGroup() {
         stubScimUserCreateOk();

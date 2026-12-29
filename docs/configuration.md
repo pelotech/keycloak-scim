@@ -452,7 +452,7 @@ reads the document again.
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
-| `groups-patch-batch-size` | string | `100` | The most members in one PATCH that sends collected membership changes. Used only with `groups-coalesce-seconds` above 0 and `groups-update-method=patch`. A whole number greater than zero. |
+| `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0) and to a sync that sends a whole group. Used only with `groups-update-method=patch`. A whole number greater than zero. |
 
 With `groups-update-method=patch` (the default), a group update sends a
 PATCH, and a membership change sends a PATCH for one member when both

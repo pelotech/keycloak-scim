@@ -983,12 +983,18 @@ public class ScimClient {
                 String externalId = adapter.getExternalId();
                 Class<S> type = adapter.getResourceClass();
                 var retry = registry.retry("replace");
+                // A group with many members goes out in more than one PATCH.
+                List<PatchOpRequest> patches = adapter instanceof GroupAdapter group
+                    ? group.toPatches(ScimSettings.of(this.model).groupsPatchBatchSize())
+                    : null;
+                boolean usePatch = usesPatch(this.model, adapter.getType());
+                boolean patched = usePatch;
                 WireResult<S> response;
                 boolean recreated = false;
                 try {
                     response = sendRetried(adapter.getType(), "replace", retry,
-                        () -> usesPatch(this.model, adapter.getType())
-                            ? ScimWire.patch(endpoint, externalId, adapter.toPatch())
+                        () -> usePatch
+                            ? ScimWire.patch(endpoint, externalId, patches == null ? adapter.toPatch() : patches.get(0))
                             : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)),
                         type);
                 } catch (RuntimeException e) {
@@ -999,7 +1005,8 @@ public class ScimClient {
                     int statusCode = response.status();
                     if (statusCode == 405 && "Group".equals(adapter.getType()) && !usesPatch(this.model, "Group")) {
                         LOGGER.infof("PUT not supported (405) for group %s, falling back to PATCH", adapter.getId());
-                        response = send(ScimWire.patch(endpoint, externalId, adapter.toPatch()), type);
+                        response = send(ScimWire.patch(endpoint, externalId, patches.get(0)), type);
+                        patched = true;
                     }
                     if (!response.isOk()) {
                         int currentStatus = response.status();
@@ -1018,6 +1025,23 @@ public class ScimClient {
                         throw new InvalidResponseFromScimEndpointException(
                             response.status(),
                             "replace " + adapter.getId() + ": " + response.detail());
+                    }
+                }
+                // A re-create sent all members in its POST.
+                if (patches != null && patched && !recreated) {
+                    for (var patch : patches.subList(1, patches.size())) {
+                        WireResult<S> more;
+                        try {
+                            more = sendRetried(adapter.getType(), "replace", retry,
+                                () -> ScimWire.patch(endpoint, externalId, patch), type);
+                        } catch (RuntimeException e) {
+                            span.recordError(e);
+                            throw classifyCrudFailure("replace " + adapter.getId(), e);
+                        }
+                        if (!more.isOk()) {
+                            throw new InvalidResponseFromScimEndpointException(more.status(),
+                                "replace " + adapter.getId() + " (more members): " + more.detail());
+                        }
                     }
                 }
                 // A re-create removed the old row. The new row has no flag.

@@ -675,9 +675,10 @@ sync sends every migrated user again: 4,500 PUT requests, one at a time,
 273 s at 50 ms per request. The next role refresh does the same if it runs
 first.
 
-**The changed sync sends the whole group in one PATCH.** After the
-migration, the sync sends one PATCH that replaces the 4,500 members.
-`groups-patch-batch-size` does not apply to the sync.
+**The changed sync sent the whole group in one PATCH.** After the
+migration, the sync sent one PATCH that replaced the 4,500 members.
+Since 2.1, the sync uses `groups-patch-batch-size`: one PATCH replaces
+the members with the first 100, and 44 more PATCH requests add the rest.
 
 ### What an operator should set for this migration
 
