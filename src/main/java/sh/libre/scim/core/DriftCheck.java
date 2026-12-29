@@ -49,7 +49,18 @@ public final class DriftCheck {
      *     members; null when not compared
      */
     public record Part(int onServer, int mappings, int unmapped, List<Item> unmappedListed, int gone,
-                       List<Item> goneListed, Integer membersDiffer, List<Item> membersDifferListed) {}
+                       List<Item> goneListed, Integer membersDiffer, List<Item> membersDifferListed) {
+
+        /** The same part with at most {@link #MAX_LISTED} items in each list. */
+        Part trimmed() {
+            return new Part(onServer, mappings, unmapped, first(unmappedListed), gone, first(goneListed),
+                membersDiffer, membersDifferListed == null ? null : first(membersDifferListed));
+        }
+
+        private static List<Item> first(List<Item> items) {
+            return items.size() <= MAX_LISTED ? items : List.copyOf(items.subList(0, MAX_LISTED));
+        }
+    }
 
     /**
      * @param complete false when a list request failed; then the parts are left out
@@ -57,7 +68,14 @@ public final class DriftCheck {
      * @param notes what the check could not compare
      */
     public record Report(boolean complete, String error, boolean sorted, Part users, Part groups,
-                         List<String> notes, long millis) {}
+                         List<String> notes, long millis) {
+
+        /** The same report with at most {@link #MAX_LISTED} items in each list. */
+        Report trimmed() {
+            return new Report(complete, error, sorted, users == null ? null : users.trimmed(),
+                groups == null ? null : groups.trimmed(), notes, millis);
+        }
+    }
 
     /** A listed server resource. {@code members} is null when the resource has no members attribute. */
     record Listed(String serverId, String externalId, Set<String> members) {}
@@ -66,6 +84,15 @@ public final class DriftCheck {
     }
 
     public static Report run(KeycloakSession session, RealmModel realm, ComponentModel model) {
+        return check(session, realm, model, MAX_LISTED);
+    }
+
+    /**
+     * Runs the check. The repair passes no limit, so that it sees every item.
+     *
+     * @param maxListed the most items that each list keeps
+     */
+    static Report check(KeycloakSession session, RealmModel realm, ComponentModel model, int maxListed) {
         long start = System.nanoTime();
         var settings = ScimSettings.of(model);
         var client = ScimClient.forBatchSync(model, session);
@@ -82,7 +109,8 @@ public final class DriftCheck {
             if (settings.usersEnabled()) {
                 var listed = listAll(client, "Users", User.class, sorted,
                     u -> new Listed(u.getId().orElse(null), u.getExternalId().orElse(null), null));
-                users = compare(listed, userKcByServer, id -> session.users().getUserById(realm, id) != null, null);
+                users = compare(listed, userKcByServer, id -> session.users().getUserById(realm, id) != null, null,
+                    maxListed);
             }
             Part groups = null;
             if (settings.groupsEnabled()) {
@@ -108,7 +136,7 @@ public final class DriftCheck {
                         .collect(Collectors.toSet());
                 } : null;
                 groups = compare(listed, groupMappings,
-                    id -> session.groups().getGroupById(realm, id) != null, expected);
+                    id -> session.groups().getGroupById(realm, id) != null, expected, maxListed);
             }
             var report = new Report(true, null, sorted, users, groups, notes, millis(start));
             ScimMetrics.recordDrift(realm.getName(), model.getId(), report);
@@ -128,6 +156,11 @@ public final class DriftCheck {
     // package-private for tests
     static Part compare(List<Listed> listed, Map<String, String> kcByServer, Predicate<String> keycloakHas,
                         Function<String, Set<String>> expectedMembers) {
+        return compare(listed, kcByServer, keycloakHas, expectedMembers, MAX_LISTED);
+    }
+
+    static Part compare(List<Listed> listed, Map<String, String> kcByServer, Predicate<String> keycloakHas,
+                        Function<String, Set<String>> expectedMembers, int maxListed) {
         var seen = new HashSet<String>();
         var unmapped = new ArrayList<Item>();
         int unmappedCount = 0;
@@ -142,13 +175,13 @@ public final class DriftCheck {
             if (kcId == null) {
                 if (l.externalId() != null && keycloakHas.test(l.externalId())) {
                     unmappedCount++;
-                    addListed(unmapped, new Item(l.externalId(), l.serverId()));
+                    addListed(unmapped, new Item(l.externalId(), l.serverId()), maxListed);
                 }
                 continue;
             }
             if (expectedMembers != null && l.members() != null && !l.members().equals(expectedMembers.apply(kcId))) {
                 differCount++;
-                addListed(differ, new Item(kcId, l.serverId()));
+                addListed(differ, new Item(kcId, l.serverId()), maxListed);
             }
         }
         var gone = new ArrayList<Item>();
@@ -156,7 +189,7 @@ public final class DriftCheck {
         for (var e : kcByServer.entrySet()) {
             if (!seen.contains(e.getKey())) {
                 goneCount++;
-                addListed(gone, new Item(e.getValue(), e.getKey()));
+                addListed(gone, new Item(e.getValue(), e.getKey()), maxListed);
             }
         }
         return new Part(seen.size(), kcByServer.size(), unmappedCount, unmapped, goneCount, gone,
@@ -248,8 +281,8 @@ public final class DriftCheck {
         }
     }
 
-    private static void addListed(List<Item> list, Item item) {
-        if (list.size() < MAX_LISTED) {
+    private static void addListed(List<Item> list, Item item, int maxListed) {
+        if (list.size() < maxListed) {
             list.add(item);
         }
     }

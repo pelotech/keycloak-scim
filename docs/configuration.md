@@ -1680,6 +1680,34 @@ The check holds the server's ids in memory, and it runs inside the
 admin request. On a large server, it can take minutes. A failed list
 request gives `502`, with `complete: false` and the `error`.
 
+#### Repair drift
+
+`POST .../components/{componentId}/drift?repair=true` runs the check,
+and then repairs what it found:
+
+- `unmapped`: the plugin writes the mapping to the server resource, as
+  a create that gets `409` adopts it. It leaves the resource if the
+  Keycloak resource is mapped already (the server has a duplicate), or
+  if the component's filters exclude it.
+- `gone`: the plugin sends a replace. The server answers `404`, and the
+  plugin re-creates the resource. A mapping whose Keycloak resource is
+  gone, or which is flagged as deactivated, is dropped instead, so
+  nothing that was removed comes back. This part runs only when the
+  server sorts its lists (`sort.supported`), because an unsorted page
+  can make a resource look gone.
+- `membersDiffer`: the plugin sends the group again, with all its
+  members.
+
+The answer has the check, and for each type the counts `adopted`,
+`recreated`, `dropped`, `membersSent`, `skipped` and `failed`.
+`problems` lists at most 100 skipped or failed items, with the reason.
+
+The repair has the same guard as the reconcile: if more than 10 users,
+or groups, are gone, and more than
+`ldap-reconciler-max-removal-percent` percent of the mappings, the
+repair changes nothing and answers `409`. A broken server list can make
+most resources look gone. `force=true` skips the guard.
+
 ### The old route
 
 Before 2.0, the route was `POST /realms/{realm}/scim-reconcile/{componentId}`,

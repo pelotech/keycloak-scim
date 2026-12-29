@@ -136,4 +136,62 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals(1, report.path("groups").path("membersDiffer").asInt(), "got: " + report);
         assertTrue(report.path("notes").toString().contains("read each mapped group by id"), "got: " + report);
     }
+
+    private static String userList(String... idAndExternalId) {
+        var resources = new StringBuilder();
+        for (int i = 0; i < idAndExternalId.length; i += 2) {
+            if (resources.length() > 0) {
+                resources.append(',');
+            }
+            resources.append("""
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": "%s", "externalId": "%s",
+                 "userName": "%s"}""".formatted(idAndExternalId[i], idAndExternalId[i + 1], idAndExternalId[i]));
+        }
+        int n = idAndExternalId.length / 2;
+        return """
+            {"schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+             "totalResults": %d, "startIndex": 1, "itemsPerPage": %d, "Resources": [%s]}""".formatted(n, n, resources);
+    }
+
+    @Test
+    void theRepairAdoptsAnUnmappedUserAndRecreatesAGoneOne() throws Exception {
+        // A sorted list lets the repair act on gone resources.
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "sort": {"supported": true}, "filter": {"supported": true, "maxResults": 100}}""")));
+        var r = newRealmWithScimAndLdap();
+        String componentId = scimComponent(r.realm()).getId();
+        String alice = createAdminUser(r.realm(), "repair-alice", "repair-alice@test.local");
+        String bob = createAdminUser(r.realm(), "repair-bob", "repair-bob@test.local");
+        String carol = createAdminUser(r.realm(), "repair-carol", "repair-carol@test.local");
+        sendWithRemoteId(r.name(), componentId, alice, "srv-alice");
+        sendWithRemoteId(r.name(), componentId, carol, "srv-carol");
+
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(userList("srv-alice", alice, "srv-bob", bob))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathEqualTo("/Users/srv-carol"))
+            .willReturn(aResponse().withStatus(404)));
+        stubScimUserCreateOk("srv-carol-new");
+
+        var response = post(r.name(), "components/" + componentId + "/drift?repair=true");
+
+        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
+        var users = JSON.readTree(response.body()).path("users");
+        assertEquals(1, users.path("adopted").asInt(), "got: " + users);
+        assertEquals(1, users.path("recreated").asInt(), "got: " + users);
+        assertEquals(0, users.path("failed").asInt(), "got: " + users);
+
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(userList("srv-alice", alice, "srv-bob", bob, "srv-carol-new", carol))));
+        var again = JSON.readTree(post(r.name(), "components/" + componentId + "/drift").body()).path("users");
+        assertEquals(0, again.path("unmapped").asInt(), "the repair left no unmapped user, got: " + again);
+        assertEquals(0, again.path("gone").asInt(), "the repair left no gone mapping, got: " + again);
+    }
 }
