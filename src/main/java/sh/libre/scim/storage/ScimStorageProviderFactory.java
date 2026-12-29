@@ -357,6 +357,13 @@ public class ScimStorageProviderFactory
                 .helpText("A user not seen by an LDAP sync for this long counts as gone. Must be longer than the LDAP sync period. Default 172800 (48 hours).")
                 .defaultValue("172800")
                 .add()
+                .property()
+                .name(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("LDAP reconciler: most removals (percent)")
+                .helpText("A reconcile pass that would remove more than this percent of the checked users, or of the checked groups, removes nothing and logs an ERROR. An LDAP outage or an empty search makes every user look stale; this stops the pass that would follow. A pass that removes 10 or fewer of a type is never stopped. The admin API can skip the check with force=true. 1 to 100; 100 turns the check off. Default 10.")
+                .defaultValue("10")
+                .add()
                 .build();
     }
 
@@ -428,6 +435,12 @@ public class ScimStorageProviderFactory
         requirePositiveIntIfSet(model, ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS);
         requirePositiveIntIfSet(model, ScimSettings.SYNC_IMPORT_PAGE_SIZE);
         requirePositiveIntIfSet(model, ScimSettings.GROUPS_PATCH_BATCH_SIZE);
+        requirePositiveIntIfSet(model, ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT);
+        String maxRemoval = model.get(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT);
+        if (maxRemoval != null && Integer.parseInt(maxRemoval) > 100) {
+            throw new ComponentValidationException(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT
+                + " must be 100 or less (got " + maxRemoval + ")");
+        }
         String coalesce = model.get(ScimSettings.GROUPS_COALESCE_SECONDS);
         if (coalesce != null && !(coalesce.matches("\\d{1,2}")
                 && Integer.parseInt(coalesce) <= ScimSettings.MAX_GROUPS_COALESCE_SECONDS)) {

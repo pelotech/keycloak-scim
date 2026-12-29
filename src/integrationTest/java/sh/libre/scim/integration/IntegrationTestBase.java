@@ -1089,6 +1089,19 @@ public abstract class IntegrationTestBase {
         return postReconcile(realmName, componentId, 1L);
     }
 
+    /** Like {@link #postReconcileAllStale}, with more query parameters, for example {@code dryRun=true}. */
+    protected HttpResponse<String> postReconcileAllStale(String realmName, String componentId, String query)
+            throws Exception {
+        Thread.sleep(1100);
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        var request = HttpRequest.newBuilder(URI.create(
+                keycloak().getAuthServerUrl() + "/admin/realms/" + realmName
+                    + "/scim/components/" + componentId + "/reconcile?staleThresholdSeconds=1&" + query))
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .header("Authorization", "Bearer " + reconcileToken(realmName));
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     /**
      * Same as {@link #postReconcile(String, String, Long)} but with a caller-supplied
      * bearer token. Pass null to send the request with no Authorization header.

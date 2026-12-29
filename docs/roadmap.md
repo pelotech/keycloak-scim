@@ -152,16 +152,25 @@ deferred until a concrete identity provider needs it.
 - **A DELETE that got 404 kept the mapping.** _Fixed in 2.1._
   Each reconcile sent the `DELETE` again. Now a `404` removes the
   mapping, as a deactivate already did.
-- **A guard against mass removal.** _Open, planned for 2.1._ An LDAP
-  outage or an empty search makes every user look stale, so one
-  reconcile can remove the whole directory from the SCIM server. Add a
-  limit (for example `reconcile-max-removal-percent`, default about
-  10%). Above it, the reconcile removes nothing, logs an ERROR, and
-  returns `409`. A `force=true` parameter skips the guard.
-- **A dry run for reconcile.** _Open, planned for 2.1._ `dryRun=true`
-  returns the users and groups that the reconcile would remove, and
-  sends nothing. Use it to tune the stale threshold, and to see why the
-  guard above stopped a reconcile.
+- **A guard against mass removal.** _Done_ in 2.1, on by default
+  (`ldap-reconciler-max-removal-percent`, default 10). If a pass would
+  remove more than 10 users, or more than 10 groups, and more than the
+  percent of the checked ones, it removes nothing. The timed pass logs
+  an ERROR. The endpoint returns `409`. `force=true` skips the guard.
+  The floor of 10 lets a small realm lose a few users.
+- **A dry run for reconcile.** _Done_ in 2.1. `dryRun=true` returns the
+  users and groups that the pass would remove, and sends nothing.
+- **Show names in the dry run.** _Open._ The dry run lists Keycloak IDs.
+  An operator must look up each ID to see the user. Add the username
+  and the group name.
+- **Bound the dry run response.** _Open._ The dry run returns the full
+  list. For a large directory after an LDAP outage, the body can hold
+  many thousands of IDs. Return the counts and the first N IDs.
+- **The guard ignores users already deactivated.** _Open._ In
+  `deactivate` mode, the pass skips users that it deactivated before,
+  so they do not count as checked. After many passes, the checked
+  number gets smaller, and the guard gets stricter. This is safe, but
+  it can refuse a pass that is right. Then use `force=true`.
 
 ## Resilience
 

@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 
@@ -43,6 +44,45 @@ public class ReconcilerRunner {
     /** Outcome of one reconciliation pass. */
     public record ReconcileResult(int usersDeprovisioned, int groupsDeleted, String userDeleteMode) {}
 
+    /**
+     * What one pass would remove, before it sends anything.
+     *
+     * @param users the Keycloak ids of the users to remove
+     * @param usersChecked the user mappings that the pass checked: not local-only, not already deactivated
+     * @param groups the Keycloak ids of the groups to remove
+     * @param groupsChecked the group mappings that the pass checked
+     * @param userRemoval {@code delete} or {@code deactivate}
+     */
+    public record Plan(List<String> users, int usersChecked, List<String> groups, int groupsChecked,
+            String userRemoval) {}
+
+    /** A pass that removes this many resources of one type, or fewer, is never stopped by the guard. */
+    public static final int GUARD_FLOOR = 10;
+
+    /**
+     * Why the mass-removal guard stops this plan, or empty when it may run.
+     * The guard stops a pass that would remove more than {@code maxPercent}
+     * percent of the checked users, or of the checked groups, and more than
+     * {@link #GUARD_FLOOR} of them. An LDAP outage or an empty search makes
+     * every user look stale, and this stops the pass that would follow.
+     */
+    public static java.util.Optional<String> guardRefusal(Plan plan, int maxPercent) {
+        var reasons = new ArrayList<String>();
+        check("users", plan.users().size(), plan.usersChecked(), maxPercent).ifPresent(reasons::add);
+        check("groups", plan.groups().size(), plan.groupsChecked(), maxPercent).ifPresent(reasons::add);
+        return reasons.isEmpty() ? java.util.Optional.empty() : java.util.Optional.of(String.join("; ", reasons)
+            + ". " + ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT + " is " + maxPercent
+            + ". Check the LDAP connection and search first, then run with force=true if the removals are right");
+    }
+
+    private static java.util.Optional<String> check(String type, int removals, int checked, int maxPercent) {
+        // Integer math: removals / checked > maxPercent / 100.
+        if (removals <= GUARD_FLOOR || (long) removals * 100 <= (long) maxPercent * checked) {
+            return java.util.Optional.empty();
+        }
+        return java.util.Optional.of("the pass would remove " + removals + " of " + checked + " " + type);
+    }
+
     private final KeycloakSession session;
     private final ComponentModel scimProvider;
     /** Stale-liveness threshold; consumed by the USER phase only (the group phase uses member presence, not timestamps). */
@@ -55,11 +95,8 @@ public class ReconcilerRunner {
         this.staleThreshold = staleThreshold;
     }
 
-    /**
-     * @return the outcome of this pass: users deprovisioned (deleted or
-     *     deactivated, per the reported mode) and groups deleted.
-     */
-    public ReconcileResult run() {
+    /** Finds what this pass would remove, and sends nothing. */
+    public Plan plan() {
         var realm = session.getContext().getRealm();
         var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         List<AbsenceWitness> witnesses = List.of(
@@ -92,6 +129,7 @@ public class ReconcilerRunner {
         // local lookup). For 10k mappings this is ~10s — dwarfed by Phase 2's
         // HTTP cost in the synchronous version.
         List<String> toDelete = new ArrayList<>();
+        int usersChecked = 0;
         for (ScimResource m : mappings) {
             if (skipAlreadyDeactivated(deactivateMode, m.getDeactivatedAt())) {
                 continue;
@@ -109,11 +147,26 @@ public class ReconcilerRunner {
             } else {
                 shouldDelete = ReconciliationDecision.shouldDelete(user, witnesses);
             }
+            usersChecked++;
             if (shouldDelete) {
                 toDelete.add(m.getId());
             }
         }
 
+        var groupScan = scanGroups();
+        return new Plan(List.copyOf(toDelete), usersChecked, groupScan.getKey(), groupScan.getValue(),
+            deactivateMode ? "deactivate" : "delete");
+    }
+
+    /**
+     * Sends the removals of a plan.
+     *
+     * @return the outcome of this pass: users deprovisioned (deleted or
+     *     deactivated, per the reported mode) and groups deleted.
+     */
+    public ReconcileResult execute(Plan plan) {
+        var realm = session.getContext().getRealm();
+        List<String> toDelete = plan.users();
         int usersDeprovisioned;
         if (toDelete.isEmpty()) {
             usersDeprovisioned = 0;
@@ -161,8 +214,8 @@ public class ReconcilerRunner {
             usersDeprovisioned = toDelete.size();
         }
 
-        int groupsDeleted = reconcileGroups();
-        return new ReconcileResult(usersDeprovisioned, groupsDeleted, deactivateMode ? "deactivate" : "delete");
+        int groupsDeleted = removeGroups(plan.groups());
+        return new ReconcileResult(usersDeprovisioned, groupsDeleted, plan.userRemoval());
     }
 
     /** Runs one removal task in the worker pool, in its own session and transaction. */
@@ -223,9 +276,9 @@ public class ReconcilerRunner {
      * delete bucket; Phase 2 dispatches those deletes in parallel over the
      * shared worker pool.
      *
-     * @return the number of group SCIM DELETE calls issued.
+     * @return the ids of the groups to delete, and the count of group mappings checked
      */
-    private int reconcileGroups() {
+    private Map.Entry<List<String>, Integer> scanGroups() {
         var realm = session.getContext().getRealm();
         var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         var mappings = em.createNamedQuery("findByComponentAndType", ScimResource.class)
@@ -243,9 +296,15 @@ public class ReconcilerRunner {
                 toDelete.add(m.getId());
             }
         }
+        return Map.entry(List.copyOf(toDelete), mappings.size());
+    }
+
+    /** Phase 2 of the group phase: the deletes, in parallel over the worker pool. */
+    private int removeGroups(List<String> toDelete) {
         if (toDelete.isEmpty()) {
             return 0;
         }
+        var realm = session.getContext().getRealm();
 
         var sessionFactory = session.getKeycloakSessionFactory();
         var realmId = realm.getId();

@@ -856,6 +856,7 @@ to the SCIM server. It works around Keycloak issue
 | `ldap-reconciler-enabled` | boolean | `false` | When on, a periodic task removes from the server each mapped user who is gone from Keycloak, or whose `ldap-federation-last-seen` attribute is older than the stale time. Most deployments on Keycloak versions without the issue do not need it. `users-removal` decides between deactivate and delete. |
 | `ldap-reconciler-interval-seconds` | integer | `86400` (24 hours) | How often the task runs, in seconds, as Keycloak's federation sync (`fullSyncPeriod`) is set. |
 | `ldap-reconciler-stale-threshold-seconds` | integer | `172800` (48 hours) | A user whose `ldap-federation-last-seen` attribute is older than this counts as gone. |
+| `ldap-reconciler-max-removal-percent` | integer, 1 to 100 | `10` | The most users, or the most groups, that one pass may remove, as a percent of the mapped users or groups that the pass checks. A pass that would remove more, and more than 10, removes nothing. See [The guard against mass removal](#the-guard-against-mass-removal). |
 
 **Checks on save**, when `ldap-reconciler-enabled=true`:
 
@@ -1392,7 +1393,7 @@ The plugin adds routes to Keycloak's admin API, under
 
 | Method | Path | Query | Description |
 | --- | --- | --- | --- |
-| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds` (optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/reconcile` | `staleThresholdSeconds`, `dryRun`, `force` (all optional) | Runs one reconcile pass for the SCIM provider component with this ID. Use it after a known LDAP cleanup, so you do not wait for the timer. |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1416,6 +1417,55 @@ A `200` response has this body:
 
 An error from the plugin has the body `{"error": "..."}`. A component
 ID that is not a SCIM provider component gives `404`.
+
+### The guard against mass removal
+
+A broken LDAP connection or a bad LDAP search can make many users look
+gone. Then one pass could remove most users from the SCIM server. The
+guard stops this.
+
+Before a pass sends a removal, it counts the users and the groups that
+it would remove. It compares each count with the number of mapped users
+or groups that it checked. If a count is more than 10, and more than
+`ldap-reconciler-max-removal-percent` percent of the checked number,
+the pass removes nothing:
+
+- The timed pass logs an `ERROR` line that starts with
+  `Reconciler <componentId> removed nothing:`, and gives the counts.
+- The endpoint logs the same line and returns `409`, with the counts in
+  the `error` text.
+
+The guard always allows 10 removals or fewer, so a small realm can
+still lose a few users.
+
+When the removals are right, for example after a planned LDAP cleanup,
+call the endpoint with `force=true`. The pass then ignores the guard
+and logs a `WARN` line. Before you do this, use `dryRun=true` to see
+the list.
+
+### Dry run
+
+With `dryRun=true`, the endpoint finds what a pass would remove, and
+removes nothing. A `200` response has this body:
+
+```json
+{"dryRun": true, "usersRemoval": "deactivate",
+ "usersToRemove": ["4c1f...", "9a2e..."], "usersChecked": 40,
+ "groupsToRemove": ["d7b0..."], "groupsChecked": 5,
+ "staleThresholdSeconds": 172800, "maxRemovalPercent": 10,
+ "guard": null}
+```
+
+- `usersToRemove` and `groupsToRemove`: the Keycloak IDs of the users
+  and groups that the pass would remove.
+- `usersChecked` and `groupsChecked`: the mapped users and groups that
+  the pass checked.
+- `maxRemovalPercent`: the component's
+  `ldap-reconciler-max-removal-percent`.
+- `guard`: `null` if the guard allows the pass. Otherwise, the reason
+  that a pass without `force=true` would remove nothing.
+
+`dryRun=true` ignores `force`.
 
 ### The old route
 

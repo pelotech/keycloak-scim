@@ -63,7 +63,15 @@ public final class ReconcilerScheduler {
                 return;
             }
             try {
-                var result = new ReconcilerRunner(innerSession, latest, threshold).run();
+                var runner = new ReconcilerRunner(innerSession, latest, threshold);
+                var plan = runner.plan();
+                var refusal = ReconcilerRunner.guardRefusal(plan,
+                    ScimSettings.of(latest).ldapReconcilerMaxRemovalPercent());
+                if (refusal.isPresent()) {
+                    LOGGER.errorf("Reconciler %s removed nothing: %s", taskName, refusal.get());
+                    return;
+                }
+                var result = runner.execute(plan);
                 LOGGER.infof("Reconciler %s: %d user(s) deprovisioned (mode=%s), %d group(s) deleted",
                     taskName, result.usersDeprovisioned(), result.userDeleteMode(), result.groupsDeleted());
             } catch (Exception e) {

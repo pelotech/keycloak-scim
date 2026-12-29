@@ -416,6 +416,7 @@ the reconciler.
 - `ldap-reconciler-enabled` (bool, default `false`)
 - `ldap-reconciler-interval-seconds` (string, default `"86400"`, 24h)
 - `ldap-reconciler-stale-threshold-seconds` (string, default `"172800"`, 48h)
+- `ldap-reconciler-max-removal-percent` (string, default `"10"`, 1 to 100)
 
 Values are in seconds, to match Keycloak's own federation-sync config
 convention, for example `fullSyncPeriod`. The endpoint also accepts a
@@ -455,6 +456,17 @@ replaces it for a single call, useful for operator-forced cleanups. It
 returns the users and groups that the pass removed. The caller needs an
 admin API token that may manage the realm's users. See
 [the endpoint reference](configuration.md#reconcile-endpoint).
+
+### Guard and dry run (shipped in 2.1)
+
+Before a pass removes anything, it counts what it would remove. If the
+users, or the groups, to remove are more than 10, and more than
+`ldap-reconciler-max-removal-percent` of the checked ones, the pass
+removes nothing. The timed pass logs an `ERROR` line. The endpoint
+returns `409`. `force=true` on the endpoint overrides the guard.
+`dryRun=true` returns the list and removes nothing. See
+[the guard](configuration.md#the-guard-against-mass-removal) and
+[the dry run](configuration.md#dry-run).
 
 ### Scheduled trigger (shipped)
 

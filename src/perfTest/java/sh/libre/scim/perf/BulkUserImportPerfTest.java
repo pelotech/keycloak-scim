@@ -207,7 +207,8 @@ class BulkUserImportPerfTest extends PerfTestBase {
             notes,
             () -> {
                 try {
-                    var resp = postReconcileAllStale(r.name(), scimComponentId);
+                    // Every user is stale, so the mass-removal guard would stop the pass.
+                    var resp = postReconcileAllStale(r.name(), scimComponentId, "force=true");
                     if (resp.statusCode() != 200) {
                         throw new RuntimeException("reconcile failed: status " + resp.statusCode()
                             + " body " + resp.body());
