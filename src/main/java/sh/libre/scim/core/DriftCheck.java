@@ -87,9 +87,13 @@ public final class DriftCheck {
             Part groups = null;
             if (settings.groupsEnabled()) {
                 var listed = listAll(client, "Groups", Group.class, sorted, DriftCheck::listedGroup);
+                var groupMappings = mappings(client, realm, model, "Group");
                 boolean hasMembers = listed.stream().anyMatch(l -> l.members() != null);
                 if (!hasMembers && !listed.isEmpty()) {
-                    notes.add("The server's group list has no members attribute, so membership is not compared.");
+                    int reads = readMembers(client, listed, groupMappings);
+                    notes.add("The server's group list has no members attribute, so the check read each mapped "
+                        + "group by id (" + reads + " requests).");
+                    hasMembers = true;
                 }
                 Map<String, String> serverByKcUser = new HashMap<>();
                 userKcByServer.forEach((server, kc) -> serverByKcUser.put(kc, server));
@@ -103,7 +107,7 @@ public final class DriftCheck {
                         .filter(java.util.Objects::nonNull)
                         .collect(Collectors.toSet());
                 } : null;
-                groups = compare(listed, mappings(client, realm, model, "Group"),
+                groups = compare(listed, groupMappings,
                     id -> session.groups().getGroupById(realm, id) != null, expected);
             }
             var report = new Report(true, null, sorted, users, groups, notes, millis(start));
@@ -157,6 +161,38 @@ public final class DriftCheck {
         }
         return new Part(seen.size(), kcByServer.size(), unmappedCount, unmapped, goneCount, gone,
             expectedMembers == null ? null : differCount, expectedMembers == null ? null : differ);
+    }
+
+    /**
+     * Reads each mapped group by id, for a server whose list leaves out
+     * {@code members}, and puts the members into {@code listed}. A group read
+     * by id with no {@code members} attribute has no members. A group that is
+     * gone by now keeps no members value, so it is not compared.
+     *
+     * @return the number of requests sent
+     */
+    private static int readMembers(ScimClient client, List<Listed> listed, Map<String, String> groupMappings) {
+        var retry = client.registry.retry("get");
+        int reads = 0;
+        for (int i = 0; i < listed.size(); i++) {
+            var l = listed.get(i);
+            if (l.serverId() == null || !groupMappings.containsKey(l.serverId())) {
+                continue;
+            }
+            reads++;
+            WireResult<Group> response = client.sendRetried("Group", "get", retry,
+                () -> ScimWire.get("Groups", l.serverId()), Group.class);
+            if (response.status() == 404) {
+                continue;
+            }
+            if (!response.isOk() || response.resource() == null) {
+                throw new InvalidResponseFromScimEndpointException(response.status(),
+                    "get Groups/" + l.serverId() + ": " + response.detail());
+            }
+            var read = listedGroup(response.resource());
+            listed.set(i, new Listed(l.serverId(), l.externalId(), read.members() == null ? Set.of() : read.members()));
+        }
+        return reads;
     }
 
     private static Listed listedGroup(Group g) {
