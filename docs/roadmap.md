@@ -207,11 +207,17 @@ deferred until a concrete identity provider needs it.
   in the POST body. A `put` server also gets the whole list in one PUT.
   Splitting these needs PATCH after the POST, so it applies only to
   `groups-update-method=patch`.
-- **The role refresh is not in the pending work.** _Open, planned for
-  2.1._ `keycloak_scim_async_pending` does not count a running role
-  refresh. A changed sync that starts during a refresh is refused
-  ("holds the lease") and the admin API reports no error. Count the
-  refresh, or report the refusal to the caller.
+- **The role refresh is not in the pending work.** _Done in 2.1._
+  `keycloak_scim_async_pending` now counts a running role refresh. So a
+  sync that starts after the gauge reads zero is not refused. A refused
+  sync is not silent: the admin API returns `ignored: true` with the
+  status "Synchronization ignored as it's already in progress", and the
+  node logs a WARN.
+- **The pending gauge is per node.** _Open._ A role refresh or a sync on
+  another node holds the same lease, and this node's
+  `keycloak_scim_async_pending` does not show it. A refresh that waits
+  for its delay does not count either. A script that starts a sync must
+  still check `ignored` and try again.
 - **Redundant per-sync membership re-assertions (federated re-import
   loop).** _Done/Fixed._ `GroupAdapter.apply(GroupModel)` used to list
   a federated group's members during membership provisioning, through

@@ -46,7 +46,7 @@ class ScimMetricsTest {
     void theGaugesAndCountersAreRegistered() {
         ScimMetrics.register();
 
-        assertThat(registry.get("keycloak.scim.async.pending").gauge().value()).isEqualTo(ScimDispatcher.pendingAsyncWork());
+        assertThat(registry.get("keycloak.scim.async.pending").gauge().value()).isEqualTo(ScimDispatcher.pendingAsyncWork() + RoleRefreshScheduler.runningRefreshes());
         assertThat(registry.get("keycloak.scim.bulk.queue.size").gauge()).isNotNull();
         assertThat(registry.get("keycloak.scim.backpressure.warnings").tag("queue", "dispatch").functionCounter()).isNotNull();
         assertThat(registry.get("keycloak.scim.backpressure.warnings").tag("queue", "bulk").functionCounter()).isNotNull();

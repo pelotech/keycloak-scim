@@ -1425,7 +1425,7 @@ cost almost nothing and show nowhere.
 | Prometheus series | Type | Tags | Meaning |
 | --- | --- | --- | --- |
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
-| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks and bulk lane creates. |
+| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks, bulk lane creates, group lane changes, and running role refreshes. A role refresh that waits for its delay does not count. |
 | `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
 | `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create` or `bulk_replace`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
 | `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |

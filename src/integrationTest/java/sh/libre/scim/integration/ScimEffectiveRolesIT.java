@@ -262,6 +262,54 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
             assertFalse(newestUserPutFor("mover").contains("via-move"), "a move to the top level takes it away"));
     }
 
+    private static int leaseTakenLogLines(String componentId) {
+        var matcher = Pattern.compile("Sync lease for component " + Pattern.quote(componentId) + " taken by run ")
+            .matcher(rolesKeycloak.getLogs());
+        int count = 0;
+        while (matcher.find()) {
+            count++;
+        }
+        return count;
+    }
+
+    /**
+     * A running role refresh holds the sync lease. It counts in
+     * keycloak_scim_async_pending, so a sync that starts after a wait for
+     * zero is not refused.
+     */
+    @Test
+    void aWaitForIdleIncludesARunningRoleRefresh() throws Exception {
+        var realm = newRealm();
+        String componentId = scimComponentId(realm);
+        var scim = realm.components().component(componentId).toRepresentation();
+        scim.getConfig().putSingle("sync-export", "true");
+        realm.components().component(componentId).update(scim);
+        int refreshesBefore = roleRefreshLogLines(componentId);
+        var role = markedRole(realm, "slow-role");
+        await().atMost(30, SECONDS).until(() -> roleRefreshLogLines(componentId) > refreshesBefore);
+        String userId = createAdminUser(realm, "slow-refresh", "slow-refresh@test.local");
+        awaitUserPostFor("slow-refresh");
+        String groupId = createGroup(realm, "slow-group");
+        realm.users().get(userId).joinGroup(groupId);
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.put(urlPathMatching("/Users/.*"))
+            .withRequestBody(containing("slow-role"))
+            .willReturn(com.github.tomakehurst.wiremock.client.WireMock.aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/scim+json")
+                .withBody("{\"id\": \"ext-updated\", \"userName\": \"slow-refresh\","
+                    + " \"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"]}")
+                .withFixedDelay(3000)));
+        int leasesBefore = leaseTakenLogLines(componentId);
+
+        // The grant to the group goes out only through a role refresh.
+        realm.groups().group(groupId).roles().realmLevel().add(List.of(role));
+        await().atMost(30, SECONDS).until(() -> leaseTakenLogLines(componentId) > leasesBefore);
+        awaitScimIdle(rolesKeycloak);
+
+        var result = realm.userStorage().syncUsers(componentId, "triggerChangedUsersSync");
+        assertFalse(result.isIgnored(), "the refresh ended before the wait ended, so the sync takes the lease");
+    }
+
     @Test
     void aManualSyncStillSendsEveryUser() {
         var realm = newRealm();
