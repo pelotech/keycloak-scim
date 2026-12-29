@@ -105,4 +105,17 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-sync-lease-drift-2.3">
+        <!-- The time and summary of the last drift check, for the status
+             endpoint. -->
+        <addColumn tableName="SCIM_SYNC_LEASE">
+            <column name="LAST_DRIFT_AT" type="BIGINT">
+                <constraints nullable="true" />
+            </column>
+            <column name="LAST_DRIFT_RESULT" type="VARCHAR(1000)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
+
 </databaseChangeLog>

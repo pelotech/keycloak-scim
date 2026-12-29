@@ -271,11 +271,18 @@ deferred until a concrete identity provider needs it.
   admin must remove one of the two on the server.
 - **The repair runs inside the admin request.** _Open._ As the check, it
   can take minutes on a large server.
-- **Run the drift check in the background.** _Open._ The check runs
-  inside the admin request and holds the server's ids in memory. On a
-  large server it can take minutes, and a proxy can time out the
-  request. A timed check, with the result in the status endpoint, would
-  remove both limits.
+- **Run the drift check in the background.** _Done_ in 2.3.
+  `drift-check-interval-seconds` (0 or at least 300) runs the check on
+  one node at that interval. The result goes to `lastDriftCheck` in the
+  status endpoint. The endpoint still runs the check inside the request.
+- **The timed drift check holds the server's ids in memory.** _Open._
+  A check of a very large server uses memory in proportion to its size.
+  A check that compares sorted pages with sorted mapping pages would
+  use bounded memory, but needs a sorted list.
+- **The drift interval changes only on the node that saved it.**
+  _Open._ The other nodes keep their old schedule until they restart,
+  as for the LDAP reconciler. The task reads the component again, so a
+  check that is turned off does not run.
 - **Drift when the group list has no members.** _Done_ in 2.3. When
   the group list leaves out `members`, the check reads each mapped group
   by id, one request each.

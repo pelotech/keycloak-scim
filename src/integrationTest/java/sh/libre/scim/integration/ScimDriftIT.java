@@ -72,6 +72,15 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals(bob, users.path("unmappedListed").path(0).path("keycloakId").asText(), "got: " + users);
         assertEquals(1, users.path("gone").asInt(), "got: " + users);
         assertEquals("srv-carol", users.path("goneListed").path(0).path("serverId").asText(), "got: " + users);
+
+        // The status endpoint keeps the counts of the last check.
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        var status = http.send(HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/"
+                + r.name() + "/scim/components/" + componentId + "/status"))
+            .GET().header("Authorization", "Bearer " + reconcileToken(r.name())).build(),
+            HttpResponse.BodyHandlers.ofString());
+        JsonNode lastDrift = JSON.readTree(status.body()).path("lastDriftCheck");
+        assertTrue(lastDrift.path("result").asText().startsWith("users: 1 unmapped, 1 gone"), "got: " + status.body());
     }
 
     @Test

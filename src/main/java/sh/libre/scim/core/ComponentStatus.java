@@ -42,7 +42,8 @@ public final class ComponentStatus {
      */
     public record Node(int pendingAsyncWork, String roleRefresh, Map<String, Object> serviceProviderConfig) {}
 
-    public record Status(String componentId, Lease lease, LastRun lastSync, LastRun lastReconcile, Node node) {}
+    public record Status(String componentId, Lease lease, LastRun lastSync, LastRun lastReconcile,
+                         LastRun lastDriftCheck, Node node) {}
 
     private ComponentStatus() {
     }
@@ -58,7 +59,7 @@ public final class ComponentStatus {
         var node = new Node(ScimDispatcher.pendingAsyncWork(), state == null ? null : state.name(),
             ServerCapabilities.cachedFields(componentId));
         if (row == null) {
-            return new Status(componentId, null, null, null, node);
+            return new Status(componentId, null, null, null, null, node);
         }
         long now = clock.millis();
         Lease lease = null;
@@ -70,7 +71,8 @@ public final class ComponentStatus {
         }
         return new Status(componentId, lease,
             lastRun(row.getLastSyncAt(), row.getLastSyncResult()),
-            lastRun(row.getLastReconcileAt(), row.getLastReconcileResult()), node);
+            lastRun(row.getLastReconcileAt(), row.getLastReconcileResult()),
+            lastRun(row.getLastDriftAt(), row.getLastDriftResult()), node);
     }
 
     /** Stores the end of a sync run. A failure is logged, and never fails the run. */
@@ -81,6 +83,11 @@ public final class ComponentStatus {
     /** Stores the end of a reconcile pass. A failure is logged, and never fails the pass. */
     public static void recordReconcile(KeycloakSessionFactory sessionFactory, String componentId, String result) {
         record(sessionFactory, componentId, "Reconcile", result);
+    }
+
+    /** Stores the end of a drift check. A failure is logged, and never fails the check. */
+    public static void recordDrift(KeycloakSessionFactory sessionFactory, String componentId, String result) {
+        record(sessionFactory, componentId, "Drift", result);
     }
 
     private static void record(KeycloakSessionFactory sessionFactory, String componentId, String kind,

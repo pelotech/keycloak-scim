@@ -35,6 +35,7 @@ import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
 import sh.libre.scim.core.ScimSync;
 import sh.libre.scim.reconcile.ReconcilerConfigValidator;
+import sh.libre.scim.reconcile.DriftScheduler;
 import sh.libre.scim.reconcile.ReconcilerScheduler;
 
 
@@ -364,6 +365,13 @@ public class ScimStorageProviderFactory
                 .helpText("A reconcile pass that would remove more than this percent of the checked users, or of the checked groups, removes nothing and logs an ERROR. An LDAP outage or an empty search makes every user look stale; this stops the pass that would follow. A pass that removes 10 or fewer of a type is never stopped. The admin API can skip the check with force=true. 1 to 100; 100 turns the check off. Default 10.")
                 .defaultValue("10")
                 .add()
+                .property()
+                .name(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS)
+                .type(ProviderConfigProperty.STRING_TYPE)
+                .label("Drift check: interval (seconds)")
+                .helpText("Default 0: no timed drift check. A value of 300 or more: one node of the cluster lists the server's users and groups at this interval, and compares them with the mappings. It changes nothing. The status endpoint and the keycloak_scim_drift_resources gauge show the result. Each check reads the whole server, so use a long interval, for example 86400 (24 hours).")
+                .defaultValue("0")
+                .add()
                 .build();
     }
 
@@ -377,6 +385,7 @@ public class ScimStorageProviderFactory
     public void onCreate(KeycloakSession session, org.keycloak.models.RealmModel realm, ComponentModel model) {
         ReconcilerScheduler.scheduleIfEnabled(
             session.getKeycloakSessionFactory(), session, realm.getId(), model);
+        DriftScheduler.scheduleIfEnabled(session.getKeycloakSessionFactory(), session, realm.getId(), model);
     }
 
     @Override
@@ -385,6 +394,7 @@ public class ScimStorageProviderFactory
         OAuthClientCredentialsTokenSource.invalidate(newModel.getId());
         ReconcilerScheduler.scheduleIfEnabled(
             session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
+        DriftScheduler.scheduleIfEnabled(session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
     }
 
     @Override
@@ -397,6 +407,7 @@ public class ScimStorageProviderFactory
     public void preRemove(KeycloakSession session, org.keycloak.models.RealmModel realm, ComponentModel model) {
         OAuthClientCredentialsTokenSource.invalidate(model.getId());
         ReconcilerScheduler.cancel(session, model);
+        DriftScheduler.cancel(session, model);
     }
 
     @Override
@@ -440,6 +451,13 @@ public class ScimStorageProviderFactory
         if (maxRemoval != null && Integer.parseInt(maxRemoval) > 100) {
             throw new ComponentValidationException(ScimSettings.LDAP_RECONCILER_MAX_REMOVAL_PERCENT
                 + " must be 100 or less (got " + maxRemoval + ")");
+        }
+        String drift = model.get(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS);
+        if (drift != null && !drift.isBlank() && !(drift.matches("\\d{1,9}") && (Long.parseLong(drift) == 0
+                || Long.parseLong(drift) >= ScimSettings.MIN_DRIFT_CHECK_INTERVAL_SECONDS))) {
+            throw new ComponentValidationException(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS
+                + " must be 0 (off) or a whole number of seconds from "
+                + ScimSettings.MIN_DRIFT_CHECK_INTERVAL_SECONDS + " (got '" + forMessage(drift) + "')");
         }
         String coalesce = model.get(ScimSettings.GROUPS_COALESCE_SECONDS);
         if (coalesce != null && !(coalesce.matches("\\d{1,2}")
@@ -754,8 +772,10 @@ public class ScimStorageProviderFactory
                 session.realms().getRealmsStream().forEach(realm ->
                     realm.getComponentsStream()
                         .filter(c -> ID.equals(c.getProviderId()))
-                        .forEach(c -> ReconcilerScheduler.scheduleIfEnabled(
-                            factory, session, realm.getId(), c))
+                        .forEach(c -> {
+                            ReconcilerScheduler.scheduleIfEnabled(factory, session, realm.getId(), c);
+                            DriftScheduler.scheduleIfEnabled(factory, session, realm.getId(), c);
+                        })
                 )
             );
         } catch (RuntimeException e) {

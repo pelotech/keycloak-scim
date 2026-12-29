@@ -239,6 +239,24 @@ class ScimStorageProviderFactoryValidationTest {
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "299", "-300", "x", "600.5"})
+    void aDriftIntervalBelowTheFloor_isRejected(String seconds) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS, seconds);
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining("drift-check-interval-seconds");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "300", "86400"})
+    void aDriftIntervalOfZeroOrAtLeastTheFloor_passes(String seconds) {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS, seconds);
+        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
+    }
+
     /** Old keys are moved first, then checked under their new names. */
     @Test
     void oldRollbackAndBulkKeys_areMovedThenRejected() {
