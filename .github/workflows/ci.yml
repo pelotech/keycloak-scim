@@ -36,7 +36,7 @@ jobs:
       # versions. We compile against 26.5.7 and ship binary
       # compatibility for later 26.x releases; this matrix catches drift.
       matrix:
-        keycloak: ["26.5.7", "26.8.3"]
+        keycloak: ["26.5.7", "26.8.4"]
         # Each version runs its integration tests in two jobs, split by
         # class run time (src/integrationTest/shard-weights.txt).
         shard: [0, 1]
