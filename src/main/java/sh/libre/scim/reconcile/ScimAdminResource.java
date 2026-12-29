@@ -19,6 +19,7 @@ import java.util.Map;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.ComponentStatus;
 import sh.libre.scim.core.ConnectionTest;
+import sh.libre.scim.core.DriftCheck;
 import sh.libre.scim.core.SendNow;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -197,6 +198,28 @@ public class ScimAdminResource {
                 .type(MediaType.APPLICATION_JSON)
                 .build();
         };
+    }
+
+    /**
+     * Pages through the server's users and groups, and compares them with the
+     * mapping table. It sends no write and changes no mapping. A failed list
+     * request gives 502 with the report.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/drift}.
+     */
+    @POST
+    @Path("components/{componentId}/drift")
+    public Response drift(@PathParam("componentId") String componentId) {
+        requireManageUsers.run();
+        var component = realm.getComponent(componentId);
+        if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        var report = DriftCheck.run(session, realm, component);
+        return Response.status(report.complete() ? Response.Status.OK : Response.Status.BAD_GATEWAY)
+            .entity(report)
+            .type(MediaType.APPLICATION_JSON)
+            .build();
     }
 
     /** The query parameter if the caller sent one, else the component setting, as the timed pass reads it. */

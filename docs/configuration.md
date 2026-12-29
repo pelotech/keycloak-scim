@@ -1400,6 +1400,7 @@ The plugin adds routes to Keycloak's admin API, under
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/test-connection` | none | Sends one request to the server's `/ServiceProviderConfig`, and says what failed. See [Test the connection](#test-the-connection). |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/users/{userId}/send` | none | Sends one user to the server now, and returns its mapping. See [Send one user or group now](#send-one-user-or-group-now). |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/groups/{groupId}/send` | none | Sends one group to the server now, and returns its mapping. |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/drift` | none | Lists the server's users and groups, and compares them with the mappings. Sends no write. See [Detect drift](#detect-drift). |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1593,6 +1594,48 @@ A failed send gives `502` with the same body. `sent` is `false`, and
 `detail` has the server's answer. An unknown user or group gives `404`.
 A component that does not send users, or groups, gives `409`.
 
+### Detect drift
+
+`POST .../components/{componentId}/drift` pages through the server's
+`/Users` and `/Groups`, for the types that the component sends, and
+compares them with the component's mappings. It sends no write and
+changes no mapping. The caller needs an admin API token that may manage
+the realm's users.
+
+```json
+{"complete": true, "sorted": true, "millis": 1840,
+ "users": {"onServer": 1200, "mappings": 1201,
+           "unmapped": 1, "unmappedListed": [{"keycloakId": "6e1a...", "serverId": "77b0..."}],
+           "gone": 2, "goneListed": [{"keycloakId": "a3f9...", "serverId": "c1d2..."}]},
+ "groups": {"onServer": 40, "mappings": 40, "unmapped": 0, "unmappedListed": [],
+            "gone": 0, "goneListed": [], "membersDiffer": 1,
+            "membersDifferListed": [{"keycloakId": "0b7e...", "serverId": "5f21..."}]},
+ "notes": []}
+```
+
+For each type:
+
+- `unmapped`: server resources whose `externalId` is the ID of a
+  Keycloak user or group, but which have no mapping. A sync with
+  `sync-import` adopts them, or a create gets `409`.
+- `gone`: mappings whose server resource the server did not list. The
+  next replace re-creates the resource.
+- `membersDiffer` (groups only): mapped groups whose server members are
+  not the mapped Keycloak members. It is left out when the server's
+  group list has no `members` attribute. Then a note says so.
+
+Each `...Listed` array has at most 100 items. The counts are always
+whole. A check that finishes sets the `keycloak_scim_drift_resources`
+gauge on the node.
+
+Without `sort.supported` in the server's `/ServiceProviderConfig`, a
+resource that is added or removed during the check can move a page.
+Then `sorted` is `false`, and a note says to run the check again.
+
+The check holds the server's ids in memory, and it runs inside the
+admin request. On a large server, it can take minutes. A failed list
+request gives `502`, with `complete: false` and the `error`.
+
 ### The old route
 
 Before 2.0, the route was `POST /realms/{realm}/scim-reconcile/{componentId}`,
@@ -1645,6 +1688,7 @@ cost almost nothing and show nowhere.
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
 | `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks, bulk lane creates, group lane changes, and running role refreshes. A role refresh that waits for its delay does not count. |
 | `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
+| `keycloak_scim_drift_resources` | Gauge | `realm`, `component`, `resource`, `kind` | What the last complete drift check on this node found. `kind` is `unmapped`, `gone`, or `members_differ`. See [Detect drift](#detect-drift). |
 | `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create`, `bulk_replace`, `bulk_delete`, or `bulk_deactivate`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
 | `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |
 | `executor_*{name="scim-dispatch"}` | Micrometer executor meters | `name` | The dispatch pool: active threads, queued tasks, completed tasks. They show after the first async task. |

@@ -257,12 +257,22 @@ deferred until a concrete identity provider needs it.
   that the plugin sent last, not only its hash, and send a diff. The
   requests get smaller, and the plugin overwrites less of the server's
   own data.
-- **Detect drift.** _Open, planned for 2.2._ A read-only check pages
-  through the server's `/Users` and `/Groups` and compares them with the
-  mapping table. It reports server resources with a Keycloak
-  `externalId` but no mapping, mappings whose server resource is gone,
-  and members that differ. It gives a report and a metric. A later step
-  can repair what it finds, with the adopt-on-`409` code.
+- **Detect drift.** _Done_ in 2.2. `POST .../components/{id}/drift`
+  pages through the server's `/Users` and `/Groups`, and reports server
+  resources with a Keycloak `externalId` but no mapping, mappings whose
+  server resource is gone, and groups whose members differ. It sets the
+  `keycloak_scim_drift_resources` gauge.
+- **Repair drift.** _Open._ The check only reports. A later step can
+  adopt an unmapped resource with the adopt-on-`409` code, and drop or
+  re-create a gone mapping.
+- **Run the drift check in the background.** _Open._ The check runs
+  inside the admin request and holds the server's ids in memory. On a
+  large server it can take minutes, and a proxy can time out the
+  request. A timed check, with the result in the status endpoint, would
+  remove both limits.
+- **Drift when the group list has no members.** _Open._ Some servers
+  leave `members` out of a group list. Then the check does not compare
+  membership. A later step could read each mapped group by id.
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
