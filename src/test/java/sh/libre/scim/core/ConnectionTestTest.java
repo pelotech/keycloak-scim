@@ -1,6 +1,7 @@
 package sh.libre.scim.core;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -81,5 +82,70 @@ class ConnectionTestTest {
         assertThat(ConnectionTest.transportFailure(URL,
             new WireIOException(WireIOException.Reason.READ_TIMEOUT, "Read timed out", null)).problem())
             .isEqualTo("timeout");
+    }
+
+    private static org.keycloak.component.ComponentModel saved() {
+        var model = new org.keycloak.component.ComponentModel();
+        model.setId("c1");
+        model.put("endpoint", "https://scim.example.test/scim/v2");
+        model.put("auth-method", "bearer");
+        model.put("auth-bearer-token", "saved-token");
+        return model;
+    }
+
+    @Test
+    void overridesUseAnOwnIdAndKeepAMaskedSecret() {
+        var model = ConnectionTest.withOverrides(saved(), java.util.Map.of(
+            "auth-bearer-token", "**********", "users-enabled", "true"));
+
+        assertThat(model.getId()).isEqualTo("c1" + ConnectionTest.TEST_ID_SUFFIX);
+        assertThat(model.get("auth-bearer-token")).isEqualTo("saved-token");
+        assertThat(model.get("users-enabled")).isEqualTo("true");
+    }
+
+    @Test
+    void aNullOverrideRemovesTheSetting() {
+        var overrides = new java.util.HashMap<String, String>();
+        overrides.put("auth-bearer-token", null);
+
+        assertThat(ConnectionTest.withOverrides(saved(), overrides).get("auth-bearer-token")).isNull();
+    }
+
+    @Test
+    void aNewEndpointNeedsTheSecretAgain() {
+        var masked = java.util.Map.of("endpoint", "https://other.example.test", "auth-bearer-token", "**********");
+
+        assertThatThrownBy(() -> ConnectionTest.withOverrides(saved(), masked))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("auth-bearer-token");
+        assertThatThrownBy(() -> ConnectionTest.withOverrides(saved(),
+                java.util.Map.of("endpoint", "https://other.example.test")))
+            .isInstanceOf(IllegalArgumentException.class);
+
+        var given = ConnectionTest.withOverrides(saved(),
+            java.util.Map.of("endpoint", "https://other.example.test", "auth-bearer-token", "new-token"));
+        assertThat(given.get("auth-bearer-token")).isEqualTo("new-token");
+    }
+
+    @Test
+    void theSameEndpointKeepsTheSavedSecret() {
+        var model = ConnectionTest.withOverrides(saved(), java.util.Map.of("endpoint", "https://scim.example.test/scim/v2"));
+
+        assertThat(model.get("auth-bearer-token")).isEqualTo("saved-token");
+    }
+
+    @Test
+    void noOverridesTestTheSavedModel() {
+        var saved = saved();
+
+        assertThat(ConnectionTest.withOverrides(saved, java.util.Map.of())).isSameAs(saved);
+    }
+
+    @Test
+    void aRefusedUserReadIsAnAuthProblem() {
+        var test = ConnectionTest.classifyUsers(URL, new WireResult.Rejected<>(403, null, "insufficient scope"));
+
+        assertThat(test.problem()).isEqualTo("auth");
+        assertThat(test.detail()).contains("/Users").contains("insufficient scope");
+        assertThat(ConnectionTest.classifyUsers(URL, new WireResult.Ok<>(200, null))).isNull();
     }
 }

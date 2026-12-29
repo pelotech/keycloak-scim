@@ -334,14 +334,16 @@ deferred until a concrete identity provider needs it.
   auth to `/ServiceProviderConfig`. It says what failed (`config`,
   `url`, `connect`, `tls`, `timeout`, `auth`, `server`, `content`) and
   shows the fields that the plugin reads.
-- **Test the connection before a save.** _Open._ The test uses the
-  saved component. To test new settings, an admin must save them first.
-  The admin console has a "Test connection" button for LDAP; a SCIM
-  version needs a console extension.
-- **The test does not check the write path.** _Open._ A server can
-  allow a read of `/ServiceProviderConfig` and refuse writes, for
-  example with a token that lacks a scope. A later test could do a
-  `GET /Users?count=1`, which some servers also limit.
+- **Test the connection before a save.** _Done_ in 2.3 for the admin
+  API: a body with `config` replaces saved settings for one test. It
+  needs `manage-realm`. A new URL needs the secrets again.
+- **A "Test connection" button in the admin console.** _Open._ The
+  console shows no button for a SCIM component. This needs a console
+  extension.
+- **The test does not check the write path.** _Partly done_ in 2.3: the
+  test also sends `GET /Users?count=1`, so a credential that may not
+  read users fails. A server can still allow reads and refuse writes.
+  The test does not write, because a write would change the server.
 - **Send one user or group now.** _Done_ in 2.2.
   `POST .../components/{id}/users/{userId}/send` and
   `.../groups/{groupId}/send` send a create or a replace at once, and

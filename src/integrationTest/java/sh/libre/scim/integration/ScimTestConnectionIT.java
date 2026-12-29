@@ -21,32 +21,97 @@ class ScimTestConnectionIT extends IntegrationTestBase {
 
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    private JsonNode testConnection(String realmName, String componentId) throws Exception {
+    private HttpResponse<String> post(String realmName, String componentId, String token, String body)
+            throws Exception {
         var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
         var request = HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/"
                 + realmName + "/scim/components/" + componentId + "/test-connection"))
-            .POST(HttpRequest.BodyPublishers.noBody())
-            .header("Authorization", "Bearer " + reconcileToken(realmName))
+            .POST(body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body))
+            .header("Content-Type", "application/json")
+            .header("Authorization", "Bearer " + token)
             .build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode testConnection(String realmName, String componentId) throws Exception {
+        var response = post(realmName, componentId, reconcileToken(realmName), null);
         assertEquals(200, response.statusCode(), "test-connection body was: " + response.body());
         return JSON.readTree(response.body());
     }
 
-    @Test
-    void aServerThatAnswersIsOk() throws Exception {
+    private static void stubServiceProviderConfig() {
         wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
             .withStatus(200)
             .withHeader("Content-Type", "application/scim+json")
             .withBody("""
                 {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
                  "patch": {"supported": true}, "filter": {"supported": true, "maxResults": 100}}""")));
+    }
+
+    private static void stubUserList(int status) {
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(status)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(status == 200
+                ? "{\"schemas\": [\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"], \"totalResults\": 0, "
+                    + "\"startIndex\": 1, \"itemsPerPage\": 0, \"Resources\": []}"
+                : "{\"detail\": \"insufficient scope\"}")));
+    }
+
+    @Test
+    void aServerThatAnswersIsOk() throws Exception {
+        stubServiceProviderConfig();
+        stubUserList(200);
         var r = newRealmWithScimAndLdap();
 
         var test = testConnection(r.name(), scimComponent(r.realm()).getId());
 
         assertTrue(test.path("ok").asBoolean(), "got: " + test);
         assertEquals(100, test.path("serviceProviderConfig").path("filter.maxResults").asInt(), "got: " + test);
+        assertEquals(2, test.path("checked").size(), "the test reads /Users too, got: " + test);
+    }
+
+    @Test
+    void aRefusedUserReadIsAnAuthProblem() throws Exception {
+        stubServiceProviderConfig();
+        stubUserList(403);
+        var r = newRealmWithScimAndLdap();
+
+        var test = testConnection(r.name(), scimComponent(r.realm()).getId());
+
+        assertEquals("auth", test.path("problem").asText(), "got: " + test);
+        assertEquals(403, test.path("status").asInt(), "got: " + test);
+        assertTrue(test.path("detail").asText().contains("/Users"), "got: " + test);
+    }
+
+    @Test
+    void unsavedSettingsNeedManageRealmAndTheSecretForANewUrl() throws Exception {
+        stubServiceProviderConfig();
+        stubUserList(200);
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle("endpoint", "http://host.testcontainers.internal:1");
+            cfg.putSingle("auth-method", "bearer");
+            cfg.putSingle("auth-bearer-token", "saved-token");
+        });
+        String componentId = scimComponent(r.realm()).getId();
+        String wireMockUrl = "http://host.testcontainers.internal:" + wireMock.port();
+        String masked = "{\"config\": {\"endpoint\": \"" + wireMockUrl + "\", \"auth-bearer-token\": \"**********\"}}";
+        String given = "{\"config\": {\"endpoint\": \"" + wireMockUrl + "\", \"auth-bearer-token\": \"new-token\"}}";
+
+        assertEquals(403, post(r.name(), componentId, reconcileToken(r.name()), given).statusCode(),
+            "manage-users alone cannot test unsaved settings");
+        String adminToken = admin().tokenManager().getAccessTokenString();
+        var refused = post(r.name(), componentId, adminToken, masked);
+        assertEquals(400, refused.statusCode(), "a saved secret must not go to a new URL, got: " + refused.body());
+
+        var response = post(r.name(), componentId, adminToken, given);
+        assertEquals(200, response.statusCode(), "body was: " + response.body());
+        var test = JSON.readTree(response.body());
+        assertTrue(test.path("ok").asBoolean(), "got: " + test);
+        assertEquals("[\"auth-bearer-token\",\"endpoint\"]", test.path("overridden").toString(), "got: " + test);
+        wireMock.verify(com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor(
+                urlPathEqualTo("/ServiceProviderConfig"))
+            .withHeader("Authorization", com.github.tomakehurst.wiremock.client.WireMock.equalTo("Bearer new-token")));
     }
 
     @Test

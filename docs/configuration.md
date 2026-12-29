@@ -1525,10 +1525,13 @@ A component ID that is not a SCIM provider component gives `404`.
 ### Test the connection
 
 `POST /admin/realms/{realm}/scim/components/{componentId}/test-connection`
-sends one `GET /ServiceProviderConfig` to the SCIM server, with the
-component's auth. It has no retry, and it changes nothing. The caller
-needs an admin API token that may manage the realm's users, because the
-request sends the component's credentials.
+sends `GET /ServiceProviderConfig` to the SCIM server, with the
+component's auth. For a component that sends users, it then sends
+`GET /Users?startIndex=1&count=1`, so a credential that may read the
+document but not the users fails the test. It has no retry, and it
+changes nothing. The caller needs an admin API token that may manage
+the realm's users, because the requests send the component's
+credentials.
 
 The answer is `200` also when the test fails. The body says what
 failed:
@@ -1555,7 +1558,28 @@ failed:
 When `ok` is `true`, `serviceProviderConfig` has the fields that the
 plugin reads from the document, after the node option
 `service-provider-config-ignore`. The test does not change the node's
-cached copy.
+cached copy. `checked` lists the requests that the test sent.
+
+#### Test settings before you save them
+
+A body replaces saved settings for this one test:
+
+```json
+{"config": {"endpoint": "https://new-scim.example.test/scim/v2",
+            "auth-bearer-token": "the-new-token"}}
+```
+
+- A value can be a string, or a one-item list, as the admin API writes
+  a component config. `null` removes the setting for the test.
+- The value `**********`, the admin API's mask for a secret, keeps the
+  saved secret.
+- If the body changes `endpoint`, `auth-oauth-token-url` or
+  `auth-oauth-issuer-url`, it must give each saved secret again. Else
+  the answer is `400`. A saved secret never goes to a URL that the
+  saved settings do not name.
+- A test with a body needs `manage-realm`, as a save does.
+- `overridden` lists the keys that the body replaced. The test uses its
+  own token cache entry, and drops it at the end.
 
 A component ID that is not a SCIM provider component gives `404`.
 

@@ -1,5 +1,7 @@
 package sh.libre.scim.reconcile;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.ws.rs.GET;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
@@ -35,6 +37,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
 public class ScimAdminResource {
 
     private static final Logger LOGGER = Logger.getLogger(ScimAdminResource.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** The response of a reconcile pass. Jackson writes it as JSON. */
     public record ReconcileResponse(
@@ -54,13 +57,15 @@ public class ScimAdminResource {
     private final RealmModel realm;
     private final Runnable requireManageUsers;
     private final Runnable requireViewUsers;
+    private final Runnable requireManageRealm;
 
     ScimAdminResource(KeycloakSession session, RealmModel realm, Runnable requireManageUsers,
-                      Runnable requireViewUsers) {
+                      Runnable requireViewUsers, Runnable requireManageRealm) {
         this.session = session;
         this.realm = realm;
         this.requireManageUsers = requireManageUsers;
         this.requireViewUsers = requireViewUsers;
+        this.requireManageRealm = requireManageRealm;
     }
 
     /**
@@ -148,13 +153,62 @@ public class ScimAdminResource {
      */
     @POST
     @Path("components/{componentId}/test-connection")
-    public Response testConnection(@PathParam("componentId") String componentId) {
+    public Response testConnection(@PathParam("componentId") String componentId, String body) {
         requireManageUsers.run();
         var component = realm.getComponent(componentId);
         if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
-        return Response.ok(ConnectionTest.run(component, session)).type(MediaType.APPLICATION_JSON).build();
+        try {
+            var overrides = overrides(body);
+            if (!overrides.isEmpty()) {
+                // Testing unsaved settings is part of editing the component.
+                requireManageRealm.run();
+            }
+            return Response.ok(ConnectionTest.run(component, session, overrides))
+                .type(MediaType.APPLICATION_JSON).build();
+        } catch (IllegalArgumentException e) {
+            return error(Response.Status.BAD_REQUEST, e.getMessage());
+        }
+    }
+
+    /**
+     * Reads the optional test body {@code {"config": {"key": "value", ...}}}. A
+     * value can be a string, a one-item list (as the admin API writes a
+     * component config), or null.
+     */
+    // package-private for tests
+    static Map<String, String> overrides(String body) {
+        if (body == null || body.isBlank()) {
+            return Map.of();
+        }
+        JsonNode config;
+        try {
+            config = JSON.readTree(body).path("config");
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("the body is not JSON: " + e.getMessage());
+        }
+        if (config.isMissingNode()) {
+            return Map.of();
+        }
+        if (!config.isObject()) {
+            throw new IllegalArgumentException("config must be an object of setting keys and values");
+        }
+        var out = new java.util.HashMap<String, String>();
+        for (var field : config.properties()) {
+            JsonNode v = field.getValue();
+            if (v.isArray()) {
+                if (v.size() > 1) {
+                    throw new IllegalArgumentException(field.getKey() + " must have one value");
+                }
+                v = v.isEmpty() ? com.fasterxml.jackson.databind.node.NullNode.getInstance() : v.get(0);
+            }
+            if (!v.isNull() && !v.isValueNode()) {
+                throw new IllegalArgumentException(field.getKey() + " must be a string");
+            }
+            out.put(field.getKey(), v.isNull() ? null : v.asText());
+        }
+        return out;
     }
 
     /**

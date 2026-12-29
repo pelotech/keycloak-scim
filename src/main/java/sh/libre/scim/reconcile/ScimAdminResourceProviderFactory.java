@@ -30,7 +30,7 @@ public class ScimAdminResourceProviderFactory implements AdminRealmResourceProvi
                     AdminEventBuilder adminEvent) {
                 // Each throws a 403 error when the caller cannot manage, or view, the realm's users.
                 return new ScimAdminResource(session, realm, () -> auth.users().requireManage(),
-                    () -> auth.users().requireView());
+                    () -> auth.users().requireView(), () -> auth.realm().requireManageRealm());
             }
 
             @Override

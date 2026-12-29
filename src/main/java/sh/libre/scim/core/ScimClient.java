@@ -1518,6 +1518,12 @@ public class ScimClient {
             () -> ScimWire.parse(request, transport().send(request, timeouts), ObjectNode.class));
     }
 
+    /** For the connection test: one page of one user, with auth and the token refresh, but no retry. */
+    WireResult<ListResponse<User>> readOneUser() {
+        var request = ScimWire.list("Users", 1, 1);
+        return timed("User", "list", () -> ScimWire.parseList(request, transport().send(request, timeouts), User.class));
+    }
+
     /** Logs, once per read of the document, each setting that the document overrides. */
     private void warnOnOverrides(ServerCapabilities capabilities) {
         if (!capabilities.allowsPatch()) {
