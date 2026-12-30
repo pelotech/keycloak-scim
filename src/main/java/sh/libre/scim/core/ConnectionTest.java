@@ -1,11 +1,16 @@
 package sh.libre.scim.core;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.TreeSet;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
+import org.keycloak.representations.idm.ComponentRepresentation;
 import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.wire.WireIOException;
@@ -23,21 +28,62 @@ import sh.libre.scim.wire.WireResult;
  * @param detail text for a person: what failed and what to check
  * @param millis how long the test took
  * @param serviceProviderConfig the fields that the plugin reads from the document, when ok
+ * @param checked the requests that the test sent, in order
+ * @param overridden the setting keys that the request body replaced for this test; empty for the saved settings
  */
 public record ConnectionTest(boolean ok, String endpoint, String problem, int status, String detail,
-                             long millis, Map<String, Object> serviceProviderConfig) {
+                             long millis, Map<String, Object> serviceProviderConfig, List<String> checked,
+                             List<String> overridden) {
+
+    static final String SPC_REQUEST = "GET /ServiceProviderConfig";
+    static final String USERS_REQUEST = "GET /Users?startIndex=1&count=1";
+    /** The suffix of the component id that a test with unsaved settings uses, so it shares no cache entry. */
+    static final String TEST_ID_SUFFIX = "~test";
+    /** The settings that name where the credentials go. */
+    static final List<String> TARGET_KEYS = List.of(ScimSettings.ENDPOINT, ScimSettings.AUTH_OAUTH_TOKEN_URL,
+        ScimSettings.AUTH_OAUTH_ISSUER_URL);
+    static final List<String> SECRET_KEYS = List.of(ScimSettings.AUTH_BASIC_PASSWORD, ScimSettings.AUTH_BEARER_TOKEN,
+        ScimSettings.AUTH_OAUTH_CLIENT_SECRET);
 
     static final String SPC_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig";
     /** The longest server body that the result repeats. */
     static final int MAX_BODY = 300;
 
-    /** Sends one request. A failure is the result, never an exception. */
+    /** Tests the saved settings. */
     public static ConnectionTest run(ComponentModel model, KeycloakSession session) {
+        return run(model, session, Map.of());
+    }
+
+    /**
+     * Sends {@code GET /ServiceProviderConfig}, and then, for a component that
+     * sends users, {@code GET /Users?count=1}. A failure is the result, never
+     * an exception.
+     *
+     * @param overrides setting keys and values that replace the saved ones for this test only. A
+     *     value of {@code **********} (the admin API's mask for a secret) keeps the saved secret. A
+     *     null value removes the setting.
+     * @throws IllegalArgumentException if the overrides change a URL that receives the credentials,
+     *     and do not give a saved secret again
+     */
+    public static ConnectionTest run(ComponentModel saved, KeycloakSession session, Map<String, String> overrides) {
         long start = System.nanoTime();
-        String endpoint = ScimSettings.of(model).endpoint();
+        var model = withOverrides(saved, overrides);
+        var overridden = new ArrayList<>(new TreeSet<>(overrides.keySet()));
+        var checked = new ArrayList<String>();
         ConnectionTest result;
+        String endpoint = null;
         try {
-            result = classify(endpoint, ScimClient.forInteractive(model, session).readServiceProviderConfig());
+            endpoint = ScimSettings.of(model).endpoint();
+            var client = ScimClient.forInteractive(model, session);
+            checked.add(SPC_REQUEST);
+            result = classify(endpoint, client.readServiceProviderConfig());
+            if (result.ok() && ScimSettings.of(model).usersEnabled()) {
+                checked.add(USERS_REQUEST);
+                var users = classifyUsers(endpoint, client.readOneUser());
+                if (users != null) {
+                    result = users.withConfig(result.serviceProviderConfig());
+                }
+            }
         } catch (WireIOException e) {
             result = transportFailure(endpoint, e);
         } catch (OAuthClientCredentialsTokenSource.TokenEndpointException e) {
@@ -47,7 +93,67 @@ public record ConnectionTest(boolean ok, String endpoint, String problem, int st
         } catch (RuntimeException e) {
             result = fail(endpoint, "config", 0, "The plugin cannot send the request: " + e.getMessage());
         }
-        return result.withMillis((System.nanoTime() - start) / 1_000_000L);
+        finally {
+            if (!overrides.isEmpty()) {
+                OAuthClientCredentialsTokenSource.invalidate(model.getId());
+            }
+        }
+        return result.with((System.nanoTime() - start) / 1_000_000L, checked, overridden);
+    }
+
+    // package-private for tests
+    static ComponentModel withOverrides(ComponentModel saved, Map<String, String> overrides) {
+        if (overrides.isEmpty()) {
+            return saved;
+        }
+        var model = new ComponentModel(saved);
+        model.setId(saved.getId() + TEST_ID_SUFFIX);
+        model.setConfig(new MultivaluedHashMap<>(saved.getConfig()));
+        // A saved secret must never go to a host that the saved settings do not name.
+        boolean newTarget = TARGET_KEYS.stream().anyMatch(key -> overrides.containsKey(key)
+            && !java.util.Objects.equals(overrides.get(key), saved.getConfig().getFirst(key)));
+        overrides.forEach((key, value) -> {
+            if (value == null) {
+                model.getConfig().remove(key);
+            } else if (!ComponentRepresentation.SECRET_VALUE.equals(value)) {
+                model.getConfig().putSingle(key, value);
+            }
+        });
+        if (newTarget) {
+            for (String secret : SECRET_KEYS) {
+                String given = overrides.get(secret);
+                if (saved.getConfig().getFirst(secret) != null
+                        && (given == null || ComponentRepresentation.SECRET_VALUE.equals(given))) {
+                    throw new IllegalArgumentException("the test sends the credentials to a new URL, so give "
+                        + secret + " again in the body");
+                }
+            }
+        }
+        return model;
+    }
+
+    /** @return null when the user read is fine, else the failure */
+    // package-private for tests
+    static ConnectionTest classifyUsers(String endpoint, WireResult<?> result) {
+        int status = result.status();
+        if (status == 401 || status == 403) {
+            return fail(endpoint, "auth", status, "The server answers /ServiceProviderConfig, but refuses "
+                + USERS_REQUEST + " (HTTP " + status + "). Check the roles or scopes of the credentials."
+                + body(result));
+        }
+        if (status == 404) {
+            return fail(endpoint, "url", status, "The server has no /Users under " + endpoint + " (HTTP 404)."
+                + body(result));
+        }
+        if (result instanceof WireResult.Invalid<?> invalid) {
+            return fail(endpoint, "content", status, "The answer to " + USERS_REQUEST + " is not a list."
+                + snippet(invalid.body()));
+        }
+        if (!result.isOk()) {
+            return fail(endpoint, "server", status, "The server answered HTTP " + status + " to " + USERS_REQUEST
+                + "." + body(result));
+        }
+        return null;
     }
 
     // package-private for tests
@@ -75,7 +181,7 @@ public record ConnectionTest(boolean ok, String endpoint, String problem, int st
         }
         var capabilities = ServerCapabilities.parse(document, NodeSettings.ignoredServiceProviderConfigFields());
         return new ConnectionTest(true, endpoint, null, status, "The server answered with its ServiceProviderConfig.",
-            0, capabilities.fields());
+            0, capabilities.fields(), null, null);
     }
 
     // package-private for tests
@@ -115,10 +221,15 @@ public record ConnectionTest(boolean ok, String endpoint, String problem, int st
     }
 
     private static ConnectionTest fail(String endpoint, String problem, int status, String detail) {
-        return new ConnectionTest(false, endpoint, problem, status, detail, 0, null);
+        return new ConnectionTest(false, endpoint, problem, status, detail, 0, null, null, null);
     }
 
-    private ConnectionTest withMillis(long ms) {
-        return new ConnectionTest(ok, endpoint, problem, status, detail, ms, serviceProviderConfig);
+    private ConnectionTest with(long ms, List<String> checkedRequests, List<String> overriddenKeys) {
+        return new ConnectionTest(ok, endpoint, problem, status, detail, ms, serviceProviderConfig, checkedRequests,
+            overriddenKeys);
+    }
+
+    private ConnectionTest withConfig(Map<String, Object> fields) {
+        return new ConnectionTest(ok, endpoint, problem, status, detail, millis, fields, checked, overridden);
     }
 }

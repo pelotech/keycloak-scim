@@ -71,4 +71,25 @@ class ScimAdminResourceTest {
 
         assertThatThrownBy(() -> resource.status("c1")).hasMessage("forbidden");
     }
+
+    @Test
+    void theTestBodyReadsStringsListsAndNulls() {
+        var overrides = ScimAdminResource.overrides(
+            "{\"config\": {\"endpoint\": \"https://x.test\", \"users-enabled\": [\"true\"], \"auth-bearer-token\": null}}");
+
+        assertThat(overrides).containsEntry("endpoint", "https://x.test").containsEntry("users-enabled", "true")
+            .containsKey("auth-bearer-token");
+        assertThat(overrides.get("auth-bearer-token")).isNull();
+        assertThat(ScimAdminResource.overrides("")).isEmpty();
+        assertThat(ScimAdminResource.overrides("{}")).isEmpty();
+    }
+
+    @Test
+    void aBadTestBodyIsRefused() {
+        assertThatThrownBy(() -> ScimAdminResource.overrides("not json")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ScimAdminResource.overrides("{\"config\": [1]}"))
+            .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> ScimAdminResource.overrides("{\"config\": {\"a\": [\"1\", \"2\"]}}"))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
 }

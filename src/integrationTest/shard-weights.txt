@@ -45,6 +45,6 @@ ScimShutdownDrainIT 116
 ScimSyncLeaseIT 61
 ScimSyncLeaseStaleIT 20
 ScimSyncStopOnErrorIT 4
-ScimTestConnectionIT 8
+ScimTestConnectionIT 14
 ScimVaultIT 2
 ShadedJarContentsIT 0
