@@ -268,10 +268,10 @@ deferred until a concrete identity provider needs it.
   `users-patch-changed-only=true` stores a hash of each attribute of
   the last PATCH (no values), sends only the changed attributes, and
   removes the gone ones. A save that turns it on clears the old states.
-- **A full sync that sends all attributes again.** _Open._ With
-  `users-patch-changed-only`, a sync also sends only the changes, so an
-  edit on the server to an attribute that did not change in Keycloak
-  stays. A full sync could ignore the state.
+- **A full sync that sends all attributes again.** _Done_ in 2.5. With
+  `users-patch-changed-only`, a full sync clears the stored states of
+  the component first, so each of its PATCHes is full and overwrites a
+  server edit. A changed-users sync still sends only the changes.
 - **Detect drift.** _Done_ in 2.2. `POST .../components/{id}/drift`
   pages through the server's `/Users` and `/Groups`, and reports server
   resources with a Keycloak `externalId` but no mapping, mappings whose

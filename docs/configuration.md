@@ -519,9 +519,10 @@ With `users-patch-changed-only=true`:
 Limits:
 
 - An attribute that does not change in Keycloak is not sent again. A
-  change made on the server to it stays until Keycloak changes it. To
-  send all attributes again, save the component with the setting off
-  and then on.
+  change made on the server to it stays until Keycloak changes it, or
+  until the next full sync. A full sync clears the stored states of the
+  component first, so each of its PATCHes sends all attributes. A
+  changed-users sync sends only the changes.
 - A component with many extension attributes can have a state longer
   than 4,000 characters. The plugin then stores no state, and each PATCH
   of that user is full.

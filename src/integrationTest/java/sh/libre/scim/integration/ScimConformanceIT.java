@@ -264,10 +264,11 @@ class ScimConformanceIT extends IntegrationTestBase {
     }
 
     @Test
-    void aChangedOnlyPatchKeepsAServerEditAndRemovesAGoneEmail() throws Exception {
+    void aChangedOnlyPatchKeepsAServerEditUntilAFullSyncAndRemovesAGoneEmail() throws Exception {
         var t = newTenant(cfg -> {
             cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch");
             cfg.putSingle(ScimSettings.USERS_PATCH_CHANGED_ONLY, "true");
+            cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
         });
         String id = createAdminUser(t.realm(), "conf-fay", "conf-fay@test.local");
         String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
@@ -292,6 +293,13 @@ class ScimConformanceIT extends IntegrationTestBase {
         awaitEmail(t, id, "conf-fay-2@test.local");
         assertEquals("Edited", awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"")
             .path("name").path("givenName").asText(), "the server edit stays");
+
+        // A full sync sends all attributes again, so the server edit is overwritten.
+        awaitScimIdle();
+        var result = t.realm().userStorage().syncUsers(t.componentId(), "triggerFullSync");
+        assertEquals(0, result.getFailed(), "sync: " + result.getStatus());
+        assertEquals("Fay", awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"")
+            .path("name").path("givenName").asText(), "the full sync sent the Keycloak value back");
 
         // A gone email is removed on the server.
         rep = user.toRepresentation();
