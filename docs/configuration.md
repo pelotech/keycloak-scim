@@ -1532,13 +1532,23 @@ removes nothing. A `200` response has this body:
 
 ```json
 {"dryRun": true, "usersRemoval": "deactivate",
+ "usersToRemoveCount": 2,
+ "users": [{"id": "4c1f...", "name": "alice"}, {"id": "9a2e...", "name": null}],
  "usersToRemove": ["4c1f...", "9a2e..."], "usersChecked": 40,
+ "groupsToRemoveCount": 1, "groups": [{"id": "d7b0...", "name": "old-team"}],
  "groupsToRemove": ["d7b0..."], "groupsChecked": 5,
  "staleThresholdSeconds": 172800, "maxRemovalPercent": 10}
 ```
 
-- `usersToRemove` and `groupsToRemove`: the Keycloak IDs of the users
-  and groups that the pass would remove.
+- `usersToRemoveCount` and `groupsToRemoveCount`: how many users and
+  groups the pass would remove.
+- `users` and `groups`: the first 100 of them, with the Keycloak ID and
+  the username or group name. `name` is `null` when the Keycloak user
+  or group is gone.
+- `usersToRemove` and `groupsToRemove`: the Keycloak IDs of all the
+  users and groups that the pass would remove. After an LDAP outage,
+  these lists can hold many thousands of IDs. They are deprecated, and
+  release 3.0 removes them. Use the counts and `users` and `groups`.
 - `usersChecked` and `groupsChecked`: the mapped users and groups that
   the pass checked.
 - `maxRemovalPercent`: the component's

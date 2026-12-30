@@ -160,17 +160,21 @@ deferred until a concrete identity provider needs it.
   The floor of 10 lets a small realm lose a few users.
 - **A dry run for reconcile.** _Done_ in 2.1. `dryRun=true` returns the
   users and groups that the pass would remove, and sends nothing.
-- **Show names in the dry run.** _Open._ The dry run lists Keycloak IDs.
-  An operator must look up each ID to see the user. Add the username
-  and the group name.
-- **Bound the dry run response.** _Open._ The dry run returns the full
-  list. For a large directory after an LDAP outage, the body can hold
-  many thousands of IDs. Return the counts and the first N IDs.
-- **The guard ignores users already deactivated.** _Open._ In
-  `deactivate` mode, the pass skips users that it deactivated before,
-  so they do not count as checked. After many passes, the checked
-  number gets smaller, and the guard gets stricter. This is safe, but
-  it can refuse a pass that is right. Then use `force=true`.
+- **Show names in the dry run.** _Done_ in 2.4. `users` and `groups`
+  list the first 100, with the username or group name.
+- **Bound the dry run response.** _Partly done_ in 2.4. The answer has
+  `usersToRemoveCount`, `groupsToRemoveCount`, and the first 100 named
+  items. The full ID lists `usersToRemove` and `groupsToRemove` stay
+  in 2.x for compatibility, and are deprecated. _Planned for 3.0:_
+  remove them.
+- **The guard ignores users already deactivated.** _Kept, by design._
+  In `deactivate` mode, the pass skips users that it deactivated
+  before, so they do not count as checked. After many passes, the guard
+  gets stricter, and can refuse a pass that is right (then use
+  `force=true`). Counting them would make the guard looser: with 90 of
+  100 users deactivated, an LDAP outage that makes the last 10 look
+  gone is 100% of the active users, but only 10% of all of them. The
+  guard is there to stop that pass.
 
 ## Resilience
 

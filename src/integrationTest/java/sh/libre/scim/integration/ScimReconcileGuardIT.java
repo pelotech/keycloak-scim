@@ -49,6 +49,10 @@ class ScimReconcileGuardIT extends IntegrationTestBase {
             var dryRun = JSON.readTree(postReconcileAllStale(r.name(), componentId, "dryRun=true").body());
             assertTrue(dryRun.get("dryRun").asBoolean());
             assertEquals(mapped, dryRun.get("usersToRemove").size());
+            assertEquals(mapped, dryRun.get("usersToRemoveCount").asInt());
+            var names = new java.util.ArrayList<String>();
+            dryRun.get("users").forEach(u -> names.add(u.get("name").asText()));
+            assertTrue(names.containsAll(seeded), "the dry run names the users: " + names);
             assertEquals(mapped, dryRun.get("usersChecked").asInt());
             assertEquals(10, dryRun.get("maxRemovalPercent").asInt());
             assertTrue(dryRun.get("guard").asText().contains("users"), dryRun.toString());
