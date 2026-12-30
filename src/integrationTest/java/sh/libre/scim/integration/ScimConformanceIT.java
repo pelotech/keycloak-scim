@@ -333,6 +333,106 @@ class ScimConformanceIT extends IntegrationTestBase {
         assertEquals(2.0, scimMetrics().get(patches), "in " + scimMetrics());
     }
 
+    private static HttpResponse<String> serverPatch(String tenant, String path, String operation) throws Exception {
+        var response = serverRequest("PATCH", tenant, path, """
+            {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [%s]}""".formatted(operation));
+        assertTrue(response.statusCode() == 200 || response.statusCode() == 204, "server edit: " + response.body());
+        return response;
+    }
+
+    @Test
+    void aFullSyncWithBulkReplacesSendsTheKeycloakValuesBack() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
+            cfg.putSingle(ScimSettings.USERS_BULK_REPLACE, "true");
+        });
+        var ids = new ArrayList<String>();
+        for (int i = 0; i < 3; i++) {
+            String id = createAdminUser(t.realm(), "conf-sync" + i, "conf-sync" + i + "@test.local");
+            ids.add(id);
+            String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
+            // Someone changes the email on the server.
+            serverPatch(t.name(), "/Users/" + serverId,
+                "{\"op\": \"replace\", \"path\": \"emails\", \"value\": [{\"value\": \"edited@test.local\"}]}");
+        }
+        awaitScimIdle();
+
+        var result = t.realm().userStorage().syncUsers(t.componentId(), "triggerFullSync");
+
+        assertEquals(0, result.getFailed(), "sync: " + result.getStatus());
+        for (int i = 0; i < 3; i++) {
+            var user = awaitOne(t.name(), "Users", "externalId eq \"" + ids.get(i) + "\"");
+            assertEquals("conf-sync" + i + "@test.local", user.path("emails").path(0).path("value").asText(),
+                "the /Bulk replace sent the Keycloak email back: " + user);
+        }
+    }
+
+    @Test
+    void aFullSyncSendsAnEmptyMemberListAsARemove() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
+            cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
+        });
+        String userId = createAdminUser(t.realm(), "conf-stray", "conf-stray@test.local");
+        String serverUserId = awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"").path("id").asText();
+        String groupId = createGroup(t.realm(), "conf-empty");
+        String serverGroupId = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"").path("id").asText();
+        // The server group gets a member that Keycloak does not have.
+        serverPatch(t.name(), "/Groups/" + serverGroupId,
+            "{\"op\": \"add\", \"path\": \"members\", \"value\": [{\"value\": \"" + serverUserId + "\"}]}");
+        awaitScimIdle();
+
+        var result = t.realm().userStorage().syncUsers(t.componentId(), "triggerFullSync");
+
+        assertEquals(0, result.getFailed(), "sync: " + result.getStatus());
+        var group = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+        assertEquals(0, group.path("members").size(), "the sync removed the stray member: " + group);
+    }
+
+    @Test
+    void aReconcileWithBulkDeletesRemovesStaleUsersAndGroupsFromTheServer() throws Exception {
+        var uids = seedLdapUsers("conf-gone", 3);
+        String tenant = "conf-" + UUID.randomUUID().toString().substring(0, 8);
+        try {
+            var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+                cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + tenant);
+                cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
+                cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
+                cfg.putSingle(ScimSettings.USERS_REMOVAL, "delete");
+                cfg.putSingle(ScimSettings.USERS_BULK_DELETE, "true");
+                cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
+                cfg.putSingle(ScimSettings.GROUPS_BULK_DELETE, "true");
+            });
+            enableScimEventListener(r.realm());
+            triggerFullSync(r);
+            for (String uid : uids) {
+                awaitOne(tenant, "Users", "userName eq \"" + uid + "\"");
+            }
+            // A group with no members is stale for the reconciler.
+            String groupId = createGroup(r.realm(), "conf-stale-group");
+            awaitOne(tenant, "Groups", "externalId eq \"" + groupId + "\"");
+            awaitScimIdle();
+
+            var response = postReconcileAllStale(r.name(), scimComponent(r.realm()).getId());
+
+            assertEquals(200, response.statusCode(), "reconcile: " + response.body());
+            await().atMost(30, SECONDS).untilAsserted(() -> {
+                for (String uid : uids) {
+                    assertEquals(List.of(), find(tenant, "Users", "userName eq \"" + uid + "\""), uid);
+                }
+                assertEquals(List.of(), find(tenant, "Groups", "externalId eq \"" + groupId + "\""));
+            });
+        } finally {
+            for (String uid : uids) {
+                try {
+                    deleteLdapEntry(ldapUserDn(uid));
+                } catch (javax.naming.NamingException ignored) {
+                    // already gone
+                }
+            }
+        }
+    }
+
     private static void updateEmail(Tenant t, String userId, String email) {
         var user = t.realm().users().get(userId);
         var rep = user.toRepresentation();
