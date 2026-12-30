@@ -1400,6 +1400,8 @@ The plugin adds routes to Keycloak's admin API, under
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/test-connection` | none | Sends one request to the server's `/ServiceProviderConfig`, and says what failed. See [Test the connection](#test-the-connection). |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/users/{userId}/send` | none | Sends one user to the server now, and returns its mapping. See [Send one user or group now](#send-one-user-or-group-now). |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/groups/{groupId}/send` | none | Sends one group to the server now, and returns its mapping. |
+| `POST` | `/admin/realms/{realm}/scim/users/{userId}/send` | none | Sends one user to each SCIM component of the realm now. |
+| `POST` | `/admin/realms/{realm}/scim/groups/{groupId}/send` | none | Sends one group to each SCIM component of the realm now. |
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/drift` | none | Lists the server's users and groups, and compares them with the mappings. Sends no write. See [Detect drift](#detect-drift). |
 
 Without `staleThresholdSeconds`, the pass uses the component's
@@ -1617,6 +1619,23 @@ The answer has the mapping after the send:
 A failed send gives `502` with the same body. `sent` is `false`, and
 `detail` has the server's answer. An unknown user or group gives `404`.
 A component that does not send users, or groups, gives `409`.
+
+To send to every SCIM component of the realm at once, use
+`POST .../scim/users/{userId}/send` or `POST .../scim/groups/{groupId}/send`.
+The answer has one entry for each component:
+
+```json
+{"type": "User", "id": "6e1a...", "components": [
+  {"componentId": "8f3c...", "componentName": "scim-a",
+   "send": {"type": "User", "id": "6e1a...", "sent": true, "action": "create", "remoteId": "2c94...", "deactivated": false}},
+  {"componentId": "91d0...", "componentName": "scim-b",
+   "skipped": "the component does not send users"}]}
+```
+
+A component that is disabled, or that does not send the type, has a
+`skipped` reason and no `send`. If a send fails on any component, the
+answer is `502`, and the body still has every result. A realm with no
+SCIM component gives `404`.
 
 ### Detect drift
 

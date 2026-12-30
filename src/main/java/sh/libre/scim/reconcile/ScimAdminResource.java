@@ -255,6 +255,80 @@ public class ScimAdminResource {
     }
 
     /**
+     * One component's part of a send to every component.
+     *
+     * @param skipped why the route did not send to this component, or null
+     * @param send the send result, or null when skipped
+     */
+    public record ComponentSend(String componentId, String componentName, String skipped, SendNow send) {}
+
+    /** The answer of a send to every component. */
+    public record SendAllResponse(String type, String id, List<ComponentSend> components) {}
+
+    /**
+     * Sends one user to each enabled SCIM component of the realm that sends
+     * users. A failed send on any component gives 502; the body has each result.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/users/{userId}/send}.
+     */
+    @POST
+    @Path("users/{userId}/send")
+    public Response sendUserToAll(@PathParam("userId") String userId) {
+        return sendToAll("User", userId);
+    }
+
+    /**
+     * Sends one group to each enabled SCIM component of the realm that sends groups.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/groups/{groupId}/send}.
+     */
+    @POST
+    @Path("groups/{groupId}/send")
+    public Response sendGroupToAll(@PathParam("groupId") String groupId) {
+        return sendToAll("Group", groupId);
+    }
+
+    private Response sendToAll(String type, String id) {
+        requireManageUsers.run();
+        boolean exists = "User".equals(type)
+            ? session.users().getUserById(realm, id) != null
+            : session.groups().getGroupById(realm, id) != null;
+        if (!exists) {
+            return error(Response.Status.NOT_FOUND, "no " + type.toLowerCase() + " with id " + id);
+        }
+        var components = realm.getComponentsStream()
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+            .toList();
+        if (components.isEmpty()) {
+            return error(Response.Status.NOT_FOUND, "the realm has no SCIM provider component");
+        }
+        var results = new java.util.ArrayList<ComponentSend>();
+        boolean failed = false;
+        for (var component : components) {
+            if (!ScimSettings.of(component).enabled()) {
+                results.add(new ComponentSend(component.getId(), component.getName(), "the component is disabled", null));
+                continue;
+            }
+            var result = SendNow.run(session, realm, component, type, id);
+            switch (result.outcome()) {
+                case NOT_ENABLED -> results.add(new ComponentSend(component.getId(), component.getName(),
+                    "the component does not send " + type.toLowerCase() + "s", null));
+                case NOT_FOUND -> results.add(new ComponentSend(component.getId(), component.getName(),
+                    "no " + type.toLowerCase() + " with id " + id, null));
+                case DONE -> {
+                    var send = result.send();
+                    failed |= !send.sent() && !"none".equals(send.action());
+                    results.add(new ComponentSend(component.getId(), component.getName(), null, send));
+                }
+            }
+        }
+        return Response.status(failed ? Response.Status.BAD_GATEWAY : Response.Status.OK)
+            .entity(new SendAllResponse(type, id, results))
+            .type(MediaType.APPLICATION_JSON)
+            .build();
+    }
+
+    /**
      * Pages through the server's users and groups, and compares them with the
      * mapping table. It sends no write and changes no mapping. A failed list
      * request gives 502 with the report.
