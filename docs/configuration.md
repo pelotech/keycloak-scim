@@ -567,7 +567,7 @@ Limits:
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
 | `drift-check-interval-seconds` | string | `0` | `0` runs no timed drift check. A whole number of `300` or more runs the check at that interval, on one node. The check changes nothing. See [Run the check in the background](#run-the-check-in-the-background). |
-| `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0) and to a sync that sends a whole group. Used only with `groups-update-method=patch`. A whole number greater than zero. |
+| `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0), to a sync that sends a whole group, and to a group create: the POST holds at most this many members, and PATCHes add the rest. Used only with `groups-update-method=patch`. A whole number greater than zero. |
 
 With `groups-update-method=patch` (the default), a group update sends a
 PATCH, and a membership change sends a PATCH for one member when both
