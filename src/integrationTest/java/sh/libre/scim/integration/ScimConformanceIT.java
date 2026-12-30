@@ -1,0 +1,238 @@
+package sh.libre.scim.integration;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.keycloak.admin.client.resource.RealmResource;
+import org.keycloak.representations.idm.RealmRepresentation;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
+import sh.libre.scim.config.ScimSettings;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import org.keycloak.common.util.MultivaluedHashMap;
+
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Runs the plugin against a real SCIM server, not a stub. The server
+ * (scim2-server, Apache-2.0) validates each request against RFC 7643 and
+ * RFC 7644, so a bad schema URN, attribute, filter or PATCH path fails here.
+ * Each test reads the result back through the server's own API.
+ *
+ * <p>The server makes one tenant, with its own resources, for each URL
+ * prefix. Each test uses its realm name as the prefix, so each test starts
+ * with an empty server.
+ */
+class ScimConformanceIT extends IntegrationTestBase {
+
+    private static final String IMAGE = "ghcr.io/python-scim/scim2-server:0.11.0";
+    private static final String TOKEN = "conformance-token";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+
+    private static GenericContainer<?> server;
+
+    @BeforeAll
+    static void startServer() {
+        server = new GenericContainer<>(IMAGE)
+            .withNetwork(network)
+            .withNetworkAliases("scim2")
+            .withExposedPorts(8080)
+            .withCommand("--port", "8080", "--bearer-token", TOKEN, "--dynamic-tenants")
+            .waitingFor(Wait.forListeningPort());
+        server.start();
+    }
+
+    @AfterAll
+    static void stopServer() {
+        if (server != null) {
+            server.stop();
+        }
+    }
+
+    private record Tenant(String name, RealmResource realm, String componentId) {}
+
+    /** A realm without LDAP, whose SCIM component sends to its own tenant. */
+    private Tenant newTenant(Consumer<MultivaluedHashMap<String, String>> customizer) {
+        String name = "conf-" + UUID.randomUUID().toString().substring(0, 8);
+        var rep = new RealmRepresentation();
+        rep.setRealm(name);
+        rep.setEnabled(true);
+        admin().realms().create(rep);
+        RealmResource realm = admin().realm(name);
+        addScimStorageProvider(realm, cfg -> {
+            cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + name);
+            cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
+            cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
+            customizer.accept(cfg);
+        });
+        enableScimEventListener(realm);
+        return new Tenant(name, realm, scimComponent(realm).getId());
+    }
+
+    // ---------- the server's own API ----------
+
+    private static HttpResponse<String> serverRequest(String method, String tenant, String path, String body)
+            throws Exception {
+        var builder = HttpRequest.newBuilder(URI.create("http://" + server.getHost() + ":"
+                + server.getMappedPort(8080) + "/" + tenant + path))
+            .header("Authorization", "Bearer " + TOKEN)
+            .header("Content-Type", "application/scim+json")
+            .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofString(body));
+        return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** The server resources of a type that match a filter. */
+    private static List<JsonNode> find(String tenant, String type, String filter) throws Exception {
+        var response = serverRequest("GET", tenant,
+            "/" + type + "?filter=" + URLEncoder.encode(filter, StandardCharsets.UTF_8), null);
+        assertEquals(200, response.statusCode(), "server list: " + response.body());
+        var found = new ArrayList<JsonNode>();
+        JSON.readTree(response.body()).path("Resources").forEach(found::add);
+        return found;
+    }
+
+    private static JsonNode awaitOne(String tenant, String type, String filter) {
+        var holder = new JsonNode[1];
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var found = find(tenant, type, filter);
+            assertEquals(1, found.size(), "server " + type + " for " + filter + ": " + found);
+            holder[0] = found.get(0);
+        });
+        return holder[0];
+    }
+
+    private HttpResponse<String> adminPost(String realmName, String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/"
+                + realmName + "/scim/" + path))
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .header("Authorization", "Bearer " + reconcileToken(realmName))
+            .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    // ---------- tests ----------
+
+    @Test
+    void aUserIsCreatedReplacedAndDeactivated() throws Exception {
+        var t = newTenant(cfg -> {});
+
+        String id = createAdminUser(t.realm(), "conf-alice", "conf-alice@test.local");
+        var created = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+        assertEquals("conf-alice", created.path("userName").asText(), "got: " + created);
+
+        var user = t.realm().users().get(id);
+        var rep = user.toRepresentation();
+        rep.setEmail("conf-alice-2@test.local");
+        user.update(rep);
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var replaced = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+            assertEquals("conf-alice-2@test.local", replaced.path("emails").path(0).path("value").asText(),
+                "got: " + replaced);
+        });
+
+        user.remove();
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var removed = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+            assertEquals(false, removed.path("active").asBoolean(true), "got: " + removed);
+        });
+    }
+
+    @Test
+    void aDeletedUserIsDeletedOnTheServer() throws Exception {
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.USERS_REMOVAL, "delete"));
+
+        String id = createAdminUser(t.realm(), "conf-dan", "conf-dan@test.local");
+        awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+
+        t.realm().users().get(id).remove();
+        await().atMost(30, SECONDS).untilAsserted(() ->
+            assertEquals(List.of(), find(t.name(), "Users", "externalId eq \"" + id + "\"")));
+    }
+
+    @Test
+    void groupMembersArePatched() throws Exception {
+        // PATCH is the default group method. This server answers a PATCH with 204 and no body.
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true"));
+
+        String userId = createAdminUser(t.realm(), "conf-bob", "conf-bob@test.local");
+        String serverUserId = awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"").path("id").asText();
+        String groupId = createGroup(t.realm(), "conf-group");
+        awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+
+        t.realm().users().get(userId).joinGroup(groupId);
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var group = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+            assertEquals(serverUserId, group.path("members").path(0).path("value").asText(), "got: " + group);
+        });
+
+        t.realm().users().get(userId).leaveGroup(groupId);
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var group = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+            assertEquals(0, group.path("members").size(), "got: " + group);
+        });
+
+        t.realm().groups().group(groupId).remove();
+        await().atMost(30, SECONDS).untilAsserted(() ->
+            assertEquals(List.of(), find(t.name(), "Groups", "externalId eq \"" + groupId + "\"")));
+    }
+
+    @Test
+    void aCreateThatGets409AdoptsTheServerUserByUserName() throws Exception {
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.USERS_ADOPT_ON_CONFLICT, "external-id-or-username"));
+        var existing = serverRequest("POST", t.name(), "/Users", """
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "userName": "conf-carol"}""");
+        assertEquals(201, existing.statusCode(), "server create: " + existing.body());
+        String serverId = JSON.readTree(existing.body()).path("id").asText();
+
+        String id = createAdminUser(t.realm(), "conf-carol", "conf-carol@test.local");
+
+        var adopted = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+        assertEquals(serverId, adopted.path("id").asText(), "the plugin adopts the server user, got: " + adopted);
+        assertEquals(1, find(t.name(), "Users", "userName eq \"conf-carol\"").size());
+    }
+
+    @Test
+    void aBulkCreateFromAnLdapSyncReachesTheServerAndTheDriftCheckIsClean() throws Exception {
+        var uids = seedLdapUsers("conf-bulk", 3);
+        String realmName = "conf-" + UUID.randomUUID().toString().substring(0, 8);
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            // The tenant name only has to be unique; the LDAP helper picks the realm name.
+            cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + realmName);
+            cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
+            cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
+            cfg.putSingle(ScimSettings.USERS_BULK_CREATE, "true");
+        });
+
+        r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
+
+        for (String uid : uids) {
+            var user = awaitOne(realmName, "Users", "userName eq \"" + uid + "\"");
+            assertTrue(!user.path("externalId").asText().isEmpty(), "got: " + user);
+        }
+        awaitScimIdle();
+
+        var drift = adminPost(r.name(), "components/" + scimComponent(r.realm()).getId() + "/drift");
+        assertEquals(200, drift.statusCode(), "drift body was: " + drift.body());
+        JsonNode users = JSON.readTree(drift.body()).path("users");
+        assertEquals(0, users.path("unmapped").asInt(), "got: " + users);
+        assertEquals(0, users.path("gone").asInt(), "got: " + users);
+    }
+}

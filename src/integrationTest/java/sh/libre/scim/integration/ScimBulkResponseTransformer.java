@@ -14,7 +14,7 @@ import java.util.UUID;
  * a conformant {@code BulkResponse}. For every {@code Operations[]} entry in the
  * request body it emits a response op that echoes the request's {@code bulkId}
  * (the Keycloak-generated user id) with {@code status:201} and a freshly minted
- * resource {@code id} + {@code location}. A {@code PUT} or {@code PATCH} op gets
+ * {@code location}, as RFC 7644 section 3.7 gives it. A {@code PUT} or {@code PATCH} op gets
  * {@code status:200} and keeps the id of its path. An op whose user name starts
  * with {@value #FAIL_PREFIX} gets {@code status:400}, so a test can fail one op.
  *
@@ -22,10 +22,8 @@ import java.util.UUID;
  * cannot be a static stub body — it must be derived from the request, which is why
  * a transformer (rather than plain templating) is used here.
  *
- * <p>The {@code "id"} field is load-bearing: the SCIM SDK's
- * {@code BulkResponseOperation.getResourceId()} reads the RFC7643 {@code id}
- * attribute (not {@code location}), and the plugin only persists a SCIM mapping
- * when {@code getResourceId()} is present. {@code status} is emitted as a numeric
+ * <p>The ops have no {@code "id"} field, as in the RFC, so the plugin must
+ * read the server id from {@code location}. {@code status} is emitted as a numeric
  * JSON integer to match the bulk-response schema (where {@code status} is typed
  * {@code integer}).
  */
@@ -73,12 +71,11 @@ public class ScimBulkResponseTransformer implements ResponseDefinitionTransforme
                     }
                     ops.append("""
                         {"method":"%s","bulkId":%s,"status":%d,\
-                        "id":"%s","location":"https://scim.example/Users/%s"}\
+                        "location":"https://scim.example/Users/%s"}\
                         """.formatted(
                             method,
                             bulkId == null ? "null" : MAPPER.writeValueAsString(bulkId),
                             status,
-                            resourceId,
                             resourceId));
                 }
             }

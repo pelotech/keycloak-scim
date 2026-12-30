@@ -500,7 +500,8 @@ final class ScimBulkOps {
             var rop = maybe.get();
             Integer status = rop.getStatus();
             recordBulkOperation("bulk_create", status);
-            var extId = rop.getResourceId();
+            // RFC 7644 3.7 gives a create's result only as its location; some servers add an id.
+            var extId = rop.getResourceId().or(() -> rop.getLocation().flatMap(ScimBulkOps::idFromLocation));
             if (status != null && status >= 200 && status < 300 && extId.isPresent()) {
                 adapter.setExternalId(extId.get());
                 adapter.saveMapping();
@@ -514,6 +515,13 @@ final class ScimBulkOps {
             }
         }
         return new ScimClient.BulkResult(created, 0, failed);
+    }
+
+    /** The last path segment of a resource location, or empty when there is none. */
+    static java.util.Optional<String> idFromLocation(String location) {
+        String path = location.replaceFirst("[?#].*$", "").replaceFirst("/+$", "");
+        String id = path.substring(path.lastIndexOf('/') + 1);
+        return id.isEmpty() || path.indexOf('/') < 0 ? java.util.Optional.empty() : java.util.Optional.of(id);
     }
 
     /** A 409 operation in a /Bulk create: adopt the server user, as on the single path. */

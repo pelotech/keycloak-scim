@@ -216,6 +216,9 @@ public abstract class IntegrationTestBase {
             if (keycloak == null) {
                 keycloak = newKeycloak()
                     .withEnabledMetrics()
+                    // Each class starts a new directory under the same name. Without this, the
+                    // shared Keycloak can keep the old address, which another container may now have.
+                    .withEnv("JAVA_OPTS_APPEND", "-Dsun.net.inetaddr.ttl=0")
                     .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_ROLE_REFRESH_DELAY_SECONDS", String.valueOf(ROLE_REFRESH_DELAY_SECONDS));
                 keycloak.start();
             }
