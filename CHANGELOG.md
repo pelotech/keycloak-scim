@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.3.0](https://github.com/pelotech/keycloak-scim/compare/v2.2.0...v2.3.0) (2026-12-30)
+
+
+### Features
+
+* read each mapped group when the server's list has no members ([#154](https://github.com/pelotech/keycloak-scim/issues/154)) ([a1022e3](https://github.com/pelotech/keycloak-scim/commit/a1022e3d118591fd8b5e7c5d0a52d7e2bda3b6a3))
+* repair drift with repair=true on the drift route ([#155](https://github.com/pelotech/keycloak-scim/issues/155)) ([d05f067](https://github.com/pelotech/keycloak-scim/commit/d05f067515fc979ec299865eb55571e1b9a3925b))
+* run the drift check in the background at an interval ([#156](https://github.com/pelotech/keycloak-scim/issues/156)) ([79ff384](https://github.com/pelotech/keycloak-scim/commit/79ff384bba95761096faea7c2c290b8311ad7d53))
+* send one user or group to every SCIM component of the realm ([#153](https://github.com/pelotech/keycloak-scim/issues/153)) ([265edb3](https://github.com/pelotech/keycloak-scim/commit/265edb38a85024562b2a852c8781884136e55a8d))
+* test unsaved settings and the user read in test-connection ([#152](https://github.com/pelotech/keycloak-scim/issues/152)) ([0913e3e](https://github.com/pelotech/keycloak-scim/commit/0913e3e735d6bf4aa9f4878d705e9a5a21ac4a7d))
+
+
+### Bug fixes
+
+* read the id of a /Bulk create from its location ([#158](https://github.com/pelotech/keycloak-scim/issues/158)) ([d74caa8](https://github.com/pelotech/keycloak-scim/commit/d74caa851355e9236f63722b9aa565438f94c687))
+
 ## [2.2.0](https://github.com/pelotech/keycloak-scim/compare/v2.1.0...v2.2.0) (2026-12-29)
 
 
