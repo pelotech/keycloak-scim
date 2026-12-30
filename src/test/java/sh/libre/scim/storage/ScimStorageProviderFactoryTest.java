@@ -261,4 +261,36 @@ class ScimStorageProviderFactoryTest {
                 factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), basic))
             .doesNotThrowAnyException();
     }
+
+    // --- users-patch-changed-only: when the stored PATCH states are cleared ---
+
+    private static ComponentModel diffModel(boolean changedOnly, String method, String endpoint) {
+        var m = new ComponentModel();
+        m.put(ScimSettings.ENDPOINT, endpoint);
+        m.put(ScimSettings.USERS_PATCH_CHANGED_ONLY, String.valueOf(changedOnly));
+        m.put(ScimSettings.USERS_UPDATE_METHOD, method);
+        return m;
+    }
+
+    @Test
+    void turningTheDiffOnClearsTheStates() {
+        assertThat(ScimStorageProviderFactory.patchStatesAreStale(
+            diffModel(false, "patch", "https://a"), diffModel(true, "patch", "https://a"))).isTrue();
+        assertThat(ScimStorageProviderFactory.patchStatesAreStale(
+            diffModel(true, "put", "https://a"), diffModel(true, "patch", "https://a"))).isTrue();
+    }
+
+    @Test
+    void aNewEndpointClearsTheStates() {
+        assertThat(ScimStorageProviderFactory.patchStatesAreStale(
+            diffModel(true, "patch", "https://a"), diffModel(true, "patch", "https://b"))).isTrue();
+    }
+
+    @Test
+    void anotherSaveKeepsTheStates() {
+        assertThat(ScimStorageProviderFactory.patchStatesAreStale(
+            diffModel(true, "patch", "https://a"), diffModel(true, "patch", "https://a"))).isFalse();
+        assertThat(ScimStorageProviderFactory.patchStatesAreStale(
+            diffModel(true, "patch", "https://a"), diffModel(false, "patch", "https://a"))).isFalse();
+    }
 }

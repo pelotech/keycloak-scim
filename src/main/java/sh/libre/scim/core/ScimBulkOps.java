@@ -200,6 +200,10 @@ final class ScimBulkOps {
                 // The bulk PUT has no If-Match, but its answer gives the new version.
                 var version = op.get().path("version");
                 client.writeVersion(p.mapping(), version.isTextual() ? version.asText() : null);
+                if (client.usesPatch("User")) {
+                    // A bulk PATCH is always full, so it is the state of the next diff.
+                    client.writePatchState(p.mapping(), p.adapter().toPatch());
+                }
                 return true;
             }, syncRes, policy);
         });

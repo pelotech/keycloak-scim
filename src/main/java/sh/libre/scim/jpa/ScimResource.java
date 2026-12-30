@@ -23,6 +23,8 @@ import org.hibernate.annotations.DynamicUpdate;
                 @NamedQuery(name = "findByComponentAndType", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type"),
                 @NamedQuery(name = "deleteDeactivatedByExternalId", query = "delete from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id and deactivatedAt is not null"),
                 @NamedQuery(name = "clearBodyHashInAllComponents", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and type = :type and id = :id"),
+                @NamedQuery(name = "clearPatchStates", query = "update ScimResource set patchState = null where realmId = :realmId and componentId = :componentId and patchState is not null"),
+                @NamedQuery(name = "updatePatchState", query = "update ScimResource set patchState = :state where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId"),
                 @NamedQuery(name = "updateVersion", query = "update ScimResource set version = :version where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId"),
                 @NamedQuery(name = "updateBodyHashIfNull", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash is null"),
                 @NamedQuery(name = "updateBodyHashIfEquals", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash = :expected")})
@@ -70,6 +72,23 @@ public class ScimResource {
          */
         @Column(name = "VERSION", length = 255)
         private String version;
+
+        /**
+         * The attributes of the last user PATCH: a JSON map from each path to
+         * a short hash of its value, with no values. Null when unknown; the
+         * next PATCH is then full. Only used with
+         * {@code users-patch-changed-only}.
+         */
+        @Column(name = "PATCH_STATE", length = 4000)
+        private String patchState;
+
+        public String getPatchState() {
+                return patchState;
+        }
+
+        public void setPatchState(String patchState) {
+                this.patchState = patchState;
+        }
 
         public String getVersion() {
                 return version;

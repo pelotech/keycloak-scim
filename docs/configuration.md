@@ -200,6 +200,7 @@ there is a concrete need:
 | `users-required-role` | string | — | Optional. Leave empty to send all users. When set, the plugin sends only users who have this realm role, on events and on sync. The role can come directly, from a group, or from a composite role. The role must exist when you save. If someone deletes the role later, the plugin sends no users and logs a warning. To leave out one user or group, set its `scim-skip` attribute to `true`. |
 | `users-username-source` | list | `username` | The Keycloak field that becomes the SCIM `userName`. Options: `username`, `email`. With `email`, a user who has no email gets the username. |
 | `users-update-method` | list | `put` | How the plugin updates a user that exists on the server. Options: `put`, `patch`. `put` sends the whole user. `patch` sends a PATCH that replaces `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension attributes. An attribute with no value is left out. A PATCH does not send `roles`, so a component that sends [SCIM roles](#scim-roles) must use `put`. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
+| `users-patch-changed-only` | boolean | `false` | With `users-update-method=patch`: a PATCH sends only the attributes that changed since the last PATCH, and a `remove` for each attribute that is gone. See [PATCH only changed attributes](#patch-only-changed-attributes). |
 | `users-create-on-update` | boolean | `false` | When on, an eligible interactive update of a user with no mapping sends `POST /Users`. This includes a disabled user, with `active: false`. When off, a missing mapping is an error (`InconsistentScimMappingException`). The server can already have this user, so check how it treats a repeated create first. See [recovery scenarios](missing-user-mappings.md#which-operations-can-provision-a-user). |
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
 | `users-adopt-on-conflict` | list | `external-id` | What the plugin does when a user create gets HTTP `409`, because the server already has the user. Options: `external-id`, `external-id-or-username`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
@@ -484,6 +485,41 @@ The document wins over the component settings:
 - A server whose document is wrong: name the field in the node option
   `service-provider-config-ignore` (see [Node settings](#node-settings)).
   The plugin then ignores that field on this node.
+
+### PATCH only changed attributes
+
+With `users-update-method=patch`, a PATCH replaces each user attribute
+that has a value, also the ones that did not change. So it overwrites
+server edits to those attributes, and an attribute that Keycloak no
+longer has (for example a removed email) stays on the server.
+
+With `users-patch-changed-only=true`:
+
+- The plugin stores, for each user, a short hash of each attribute that
+  the last PATCH sent, in `SCIM_RESOURCE.PATCH_STATE`. It stores no
+  values.
+- The next PATCH sends a `replace` only for an attribute whose value
+  changed, and a `remove` for an attribute that the last PATCH sent and
+  Keycloak no longer has.
+- When nothing changed, the plugin sends no request.
+- The first PATCH of each user is full: after a create, after a
+  deactivate, or for a user that the plugin has no state for yet.
+- A `/Bulk` replace (`users-bulk-replace`) sends a full PATCH, and
+  stores its state.
+- A save that turns the setting on, sets `users-update-method=patch`
+  with it on, or changes `endpoint`, clears the stored states of the
+  component. The states are not kept while the setting is off, so they
+  can be old.
+
+Limits:
+
+- An attribute that does not change in Keycloak is not sent again. A
+  change made on the server to it stays until Keycloak changes it. To
+  send all attributes again, save the component with the setting off
+  and then on.
+- A component with many extension attributes can have a state longer
+  than 4,000 characters. The plugin then stores no state, and each PATCH
+  of that user is full.
 
 ### Changes made on the server
 

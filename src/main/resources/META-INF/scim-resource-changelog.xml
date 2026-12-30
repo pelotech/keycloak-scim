@@ -127,4 +127,13 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-resource-patch-state-2.4">
+        <!-- A hash of each attribute of the last user PATCH, with no values. -->
+        <addColumn tableName="SCIM_RESOURCE">
+            <column name="PATCH_STATE" type="VARCHAR(4000)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
+
 </databaseChangeLog>
