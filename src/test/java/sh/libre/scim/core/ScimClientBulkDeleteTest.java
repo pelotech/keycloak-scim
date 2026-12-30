@@ -244,4 +244,38 @@ class ScimClientBulkDeleteTest {
 
         assertThat(sent).extracting(WireRequest::path).doesNotContain("/Bulk");
     }
+
+    @Test
+    void aDeactivateWithPutGoesInBulkWhenTheServerSaysItHasPatch() throws Exception {
+        model.getConfig().putSingle("users-removal", "deactivate");
+        model.getConfig().putSingle("users-update-method", "put");
+        serviceProviderConfig = new WireResponse(200, """
+            {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+             "patch": {"supported": true}, "bulk": {"supported": true, "maxOperations": 100}}""");
+        var u1 = row("u1");
+
+        client(answers(Map.of(), true)).removeUsersInBulk(List.of("u1"), 20);
+
+        assertThat(sent).extracting(WireRequest::path).containsExactly("/Bulk");
+        assertThat(operations(0).get(0).get("method").asText()).isEqualTo("PATCH");
+        assertThat(u1.getDeactivatedAt()).isNotNull();
+    }
+
+    @Test
+    void groupRemovalsGoInBulkAndAGoneGroupLosesItsMapping() throws Exception {
+        var g1 = row("g1");
+        g1.setType("Group");
+        var g2 = row("g2");
+        g2.setType("Group");
+
+        client(answers(Map.of("g2", 404), true)).removeGroupsInBulk(List.of("g1", "g2"), 20);
+
+        assertThat(sent).hasSize(1);
+        var ops = operations(0);
+        assertThat(ops).hasSize(2);
+        assertThat(ops.get(0).get("method").asText()).isEqualTo("DELETE");
+        assertThat(ops.get(0).get("path").asText()).isEqualTo("/Groups/ext-g1");
+        verify(em).remove(g1);
+        verify(em).remove(g2);
+    }
 }

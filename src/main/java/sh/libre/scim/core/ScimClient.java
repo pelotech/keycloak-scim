@@ -1730,9 +1730,14 @@ public class ScimClient {
         return new ScimBulkOps(this).flushUserReplaces(syncRes, policy);
     }
 
-    /** See {@link ScimBulkOps#removeUsersInBulk}. */
+    /** See {@link ScimBulkOps#removeInBulk}. */
     public void removeUsersInBulk(List<String> userIds, int batchSize) {
-        new ScimBulkOps(this).removeUsersInBulk(userIds, batchSize);
+        new ScimBulkOps(this).removeInBulk("User", userIds, batchSize);
+    }
+
+    /** See {@link ScimBulkOps#removeInBulk}. */
+    public void removeGroupsInBulk(List<String> groupIds, int batchSize) {
+        new ScimBulkOps(this).removeInBulk("Group", groupIds, batchSize);
     }
 
     /**

@@ -170,6 +170,11 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
     }
 
     /** False only when the server says it has no filter. */
+    /** Only an explicit {@code patch.supported=true}. {@link #allowsPatch} also allows an unknown value. */
+    boolean supportsPatch() {
+        return Boolean.TRUE.equals(patch);
+    }
+
     /** Only an explicit {@code etag.supported=true}: an If-Match to a server without ETags fails each PUT. */
     boolean supportsEtag() {
         return Boolean.TRUE.equals(etag);
