@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.4.0](https://github.com/pelotech/keycloak-scim/compare/v2.3.0...v2.4.0) (2026-12-30)
+
+
+### Features
+
+* name the users and groups in the reconcile dry run, and count them ([#163](https://github.com/pelotech/keycloak-scim/issues/163)) ([f33aa96](https://github.com/pelotech/keycloak-scim/commit/f33aa96361ac3f0026dadcabbfa599be562f3e7b))
+* PATCH only the user attributes that changed ([#161](https://github.com/pelotech/keycloak-scim/issues/161)) ([4f43f2c](https://github.com/pelotech/keycloak-scim/commit/4f43f2ca66945248ef943134c709e66f805afc0e))
+* remove stale groups in bulk, and deactivate in bulk with put ([#164](https://github.com/pelotech/keycloak-scim/issues/164)) ([9f5e1a9](https://github.com/pelotech/keycloak-scim/commit/9f5e1a973a7167d550c090ee18791f78535f65f7))
+* send If-Match on replaces, and count changes made on the server ([#159](https://github.com/pelotech/keycloak-scim/issues/159)) ([017a304](https://github.com/pelotech/keycloak-scim/commit/017a304754562bd88cd00ab7b3eaec7daeee232b))
+* send the members of a large group create in batches ([#162](https://github.com/pelotech/keycloak-scim/issues/162)) ([9744051](https://github.com/pelotech/keycloak-scim/commit/97440510cb70a4fc90d41c823a129013fe0942a6))
+
+
+### Tests
+
+* check bulk replaces, bulk deletes and an empty member list against a real server ([#165](https://github.com/pelotech/keycloak-scim/issues/165)) ([5426e0c](https://github.com/pelotech/keycloak-scim/commit/5426e0cbe4ce0c0e16687b4d78d1e7db8821bf12))
+
 ## [2.3.0](https://github.com/pelotech/keycloak-scim/compare/v2.2.0...v2.3.0) (2026-12-30)
 
 
