@@ -270,9 +270,9 @@ deferred until a concrete identity provider needs it.
   large server it can take minutes, and a proxy can time out the
   request. A timed check, with the result in the status endpoint, would
   remove both limits.
-- **Drift when the group list has no members.** _Open._ Some servers
-  leave `members` out of a group list. Then the check does not compare
-  membership. A later step could read each mapped group by id.
+- **Drift when the group list has no members.** _Done_ in 2.3. When
+  the group list leaves out `members`, the check reads each mapped group
+  by id, one request each.
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the

@@ -1664,8 +1664,9 @@ For each type:
 - `gone`: mappings whose server resource the server did not list. The
   next replace re-creates the resource.
 - `membersDiffer` (groups only): mapped groups whose server members are
-  not the mapped Keycloak members. It is left out when the server's
-  group list has no `members` attribute. Then a note says so.
+  not the mapped Keycloak members. If the server's group list has no
+  `members` attribute, the check reads each mapped group by id, one
+  request each, and a note says how many.
 
 Each `...Listed` array has at most 100 items. The counts are always
 whole. A check that finishes sets the `keycloak_scim_drift_resources`

@@ -87,4 +87,53 @@ class ScimDriftIT extends IntegrationTestBase {
         assertTrue(!body.path("complete").asBoolean() && body.path("error").asText().contains("403"),
             "got: " + body);
     }
+
+    @Test
+    void aGroupListWithoutMembersIsReadByIdAndComparesMembers() throws Exception {
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("groups-enabled", "true"));
+        String componentId = scimComponent(r.realm()).getId();
+        String alice = createAdminUser(r.realm(), "drift-member", "drift-member@test.local");
+        String groupId = createGroup(r.realm(), "drift-team");
+        r.realm().users().get(alice).joinGroup(groupId);
+        sendWithRemoteId(r.name(), componentId, alice, "srv-member");
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.post(urlPathEqualTo("/Groups"))
+            .willReturn(aResponse().withStatus(201)
+                .withHeader("Content-Type", "application/scim+json")
+                .withBody("""
+                    {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "id": "srv-team",
+                     "displayName": "drift-team"}""")));
+        var sent = post(r.name(), "components/" + componentId + "/groups/" + groupId + "/send");
+        assertEquals(200, sent.statusCode(), "group send body was: " + sent.body());
+
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+                 "totalResults": 1, "startIndex": 1, "itemsPerPage": 1,
+                 "Resources": [{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"], "id": "srv-member",
+                                "externalId": "%s", "userName": "drift-member"}]}""".formatted(alice))));
+        // The list leaves out members. The group read by id has none: Keycloak has one.
+        wireMock.stubFor(get(urlPathEqualTo("/Groups")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:api:messages:2.0:ListResponse"],
+                 "totalResults": 1, "startIndex": 1, "itemsPerPage": 1,
+                 "Resources": [{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "id": "srv-team",
+                                "externalId": "%s", "displayName": "drift-team"}]}""".formatted(groupId))));
+        wireMock.stubFor(get(urlPathEqualTo("/Groups/srv-team")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "id": "srv-team",
+                 "externalId": "%s", "displayName": "drift-team", "members": []}""".formatted(groupId))));
+
+        var response = post(r.name(), "components/" + componentId + "/drift");
+
+        assertEquals(200, response.statusCode(), "drift body was: " + response.body());
+        var report = JSON.readTree(response.body());
+        assertEquals(1, report.path("groups").path("membersDiffer").asInt(), "got: " + report);
+        assertTrue(report.path("notes").toString().contains("read each mapped group by id"), "got: " + report);
+    }
 }
