@@ -469,11 +469,16 @@ add:
 - LDAP-side auth failures
 - TLS certificate validation paths
 - Long usernames / special-character payloads
-- **Tests against real SCIM servers.** _Open._ Run part of the IT suite
-  each night against an open-source SCIM server in a container, not
-  only WireMock. This tests what the plugin assumes about the protocol:
-  `bulkId` in a `DELETE` response, PATCH filter paths, and an empty
-  `replace members`.
+- **Tests against real SCIM servers.** _Partly done_ in 2.3.
+  `ScimConformanceIT` runs on each CI run against scim2-server, an
+  open-source server that checks each request against RFC 7643 and
+  RFC 7644. It covers user create, replace, deactivate and delete, group
+  member PATCH (which this server answers with `204` and no body),
+  adopt on `409` by `userName`, a `/Bulk` create from an LDAP sync, and
+  a clean drift check. It found that a `/Bulk` create saved no mapping
+  when the server gave the result only as `location`, as the RFC does.
+  Open: `/Bulk` replace and delete, an empty `replace members`, and
+  other open-source servers.
 
 ## Code quality
 

@@ -52,8 +52,10 @@ You need Java 21. The integration tests also need Docker.
 ./gradlew build                                 # everything, and the plugin JAR
 ```
 
-The integration tests start real Keycloak, directory, and SCIM server
-containers. First they build one Keycloak test image, with the plugin JAR
+The integration tests start real Keycloak and directory containers. Most
+tests use a WireMock SCIM stub. `ScimConformanceIT` uses a real SCIM
+server container (scim2-server), which checks each request against the
+RFCs. First they build one Keycloak test image, with the plugin JAR
 in it, from `src/integrationTest/docker/Dockerfile`. They run several test forks at the same time. If Docker has
 little CPU or memory, for example Docker Desktop on a laptop or on Windows,
 run one fork:
