@@ -957,12 +957,28 @@ public class ScimClient {
                 boolean usePatch = usesPatch(adapter.getType());
                 boolean patched = usePatch;
                 String ifMatch = !usePatch && sendsIfMatch() ? resource.getVersion() : null;
+                // A user PATCH with users-patch-changed-only sends only what changed since the last one.
+                PatchOpRequest userPatch = usePatch && patches == null ? adapter.toPatch() : null;
+                String patchState = null;
+                if (userPatch != null && ScimSettings.of(model).usersPatchChangedOnly()) {
+                    patchState = PatchDiff.encode(PatchDiff.stateOf(userPatch));
+                    var old = PatchDiff.decode(resource.getPatchState());
+                    if (old != null) {
+                        userPatch = PatchDiff.diff(userPatch, old);
+                        if (userPatch.getOperations().isEmpty()) {
+                            LOGGER.debugf("No attribute of %s %s changed since the last PATCH; sent nothing",
+                                adapter.getType(), adapter.getId());
+                            return true;
+                        }
+                    }
+                }
+                PatchOpRequest firstPatch = userPatch != null ? userPatch : patches == null ? null : patches.get(0);
                 WireResult<S> response;
                 boolean recreated = false;
                 try {
                     response = sendRetried(adapter.getType(), "replace", retry,
                         () -> usePatch
-                            ? ScimWire.patch(endpoint, externalId, patches == null ? adapter.toPatch() : patches.get(0))
+                            ? ScimWire.patch(endpoint, externalId, firstPatch)
                             : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(ifMatch),
                         type);
                     if (ifMatch != null && response.status() == 412) {
@@ -1014,6 +1030,9 @@ public class ScimClient {
                                 "replace " + adapter.getId() + " (more members): " + more.detail());
                         }
                     }
+                }
+                if (patchState != null && patched && !recreated) {
+                    resource.setPatchState(patchState);
                 }
                 if (!recreated && ScimSettings.of(model).replaceIfMatch()) {
                     // After more PATCHes, or a PATCH with no body, the version is unknown.
@@ -1097,6 +1116,32 @@ public class ScimClient {
     private void storeVersion(ScimResource mapping, com.fasterxml.jackson.databind.JsonNode resource) {
         if (mapping != null && ScimSettings.of(model).replaceIfMatch()) {
             mapping.setVersion(versionOf(resource));
+        }
+    }
+
+    /**
+     * Stores the state of a full user PATCH that a /Bulk replace sent, in a
+     * transaction of its own. A failure only logs: the stored state is then
+     * older, and the next PATCH sends more than it needs.
+     */
+    void writePatchState(ScimResource mapping, PatchOpRequest fullPatch) {
+        if (!ScimSettings.of(model).usersPatchChangedOnly()) {
+            return;
+        }
+        String state = PatchDiff.encode(PatchDiff.stateOf(fullPatch));
+        try {
+            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), s ->
+                s.getProvider(JpaConnectionProvider.class).getEntityManager()
+                    .createNamedQuery("updatePatchState")
+                    .setParameter("state", state)
+                    .setParameter("realmId", mapping.getRealmId())
+                    .setParameter("componentId", mapping.getComponentId())
+                    .setParameter("type", mapping.getType())
+                    .setParameter("id", mapping.getId())
+                    .setParameter("externalId", mapping.getExternalId())
+                    .executeUpdate());
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Could not store the PATCH state of %s %s", mapping.getType(), mapping.getId());
         }
     }
 
@@ -1338,6 +1383,8 @@ public class ScimClient {
         mapping.setDeactivatedAt(System.currentTimeMillis());
         // The deactivate changed the server resource, and its answer is not read.
         mapping.setVersion(null);
+        // So the next PATCH is full, and sends active=true again.
+        mapping.setPatchState(null);
         LOGGER.infof("SCIM user %s deactivated (%s); mapping retained", kcId, reason);
     }
 

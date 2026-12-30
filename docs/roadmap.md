@@ -260,10 +260,14 @@ deferred until a concrete identity provider needs it.
   Keycloak state always wins. A mode that keeps the server's change
   would need a way to tell an admin which resources differ, for example
   through the drift check.
-- **PATCH only the changed user attributes.** _Open._ Keep the body
-  that the plugin sent last, not only its hash, and send a diff. The
-  requests get smaller, and the plugin overwrites less of the server's
-  own data.
+- **PATCH only the changed user attributes.** _Done_ in 2.4.
+  `users-patch-changed-only=true` stores a hash of each attribute of
+  the last PATCH (no values), sends only the changed attributes, and
+  removes the gone ones. A save that turns it on clears the old states.
+- **A full sync that sends all attributes again.** _Open._ With
+  `users-patch-changed-only`, a sync also sends only the changes, so an
+  edit on the server to an attribute that did not change in Keycloak
+  stays. A full sync could ignore the state.
 - **Detect drift.** _Done_ in 2.2. `POST .../components/{id}/drift`
   pages through the server's `/Users` and `/Groups`, and reports server
   resources with a Keycloak `externalId` but no mapping, mappings whose

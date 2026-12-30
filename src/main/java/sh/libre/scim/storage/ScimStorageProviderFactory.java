@@ -174,6 +174,13 @@ public class ScimStorageProviderFactory
                 .defaultValue("put")
                 .add()
                 .property()
+                .name(ScimSettings.USERS_PATCH_CHANGED_ONLY)
+                .type(ProviderConfigProperty.BOOLEAN_TYPE)
+                .label("Users: PATCH only changed attributes")
+                .helpText("With users-update-method=patch: when on, a user PATCH sends only the attributes that changed since the last PATCH, and a remove for each attribute that is gone. The plugin stores a short hash of each attribute, not its value. The first PATCH of each user is full. Default off.")
+                .defaultValue("false")
+                .add()
+                .property()
                 .name(ScimSettings.USERS_CREATE_ON_UPDATE)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Users: create a missing user on update")
@@ -402,6 +409,33 @@ public class ScimStorageProviderFactory
         ReconcilerScheduler.scheduleIfEnabled(
             session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
         DriftScheduler.scheduleIfEnabled(session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
+        if (patchStatesAreStale(oldModel, newModel)) {
+            int cleared = session.getProvider(org.keycloak.connections.jpa.JpaConnectionProvider.class)
+                .getEntityManager().createNamedQuery("clearPatchStates")
+                .setParameter("realmId", realm.getId())
+                .setParameter("componentId", newModel.getId())
+                .executeUpdate();
+            LOGGER.infof("Component %s: cleared the PATCH state of %d resources; their next PATCH is full",
+                newModel.getId(), cleared);
+        }
+    }
+
+    /**
+     * Whether the stored PATCH states may not match the server. They are kept
+     * only while the diff is on, so a state from before it was turned off, or
+     * from another server, can be old.
+     */
+    static boolean patchStatesAreStale(ComponentModel oldModel, ComponentModel newModel) {
+        if (!diffsPatches(newModel)) {
+            return false;
+        }
+        return !diffsPatches(oldModel) || !java.util.Objects.equals(
+            ScimSettings.of(oldModel).endpoint(), ScimSettings.of(newModel).endpoint());
+    }
+
+    private static boolean diffsPatches(ComponentModel model) {
+        var settings = ScimSettings.of(model);
+        return settings.usersPatchChangedOnly() && settings.usersUpdateMethod() == ScimSettings.UpdateMethod.PATCH;
     }
 
     @Override

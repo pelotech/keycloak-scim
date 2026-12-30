@@ -29,6 +29,7 @@ public final class ScimSettings {
     public static final String USERS_REQUIRED_ROLE = "users-required-role";
     public static final String USERS_USERNAME_SOURCE = "users-username-source";
     public static final String USERS_UPDATE_METHOD = "users-update-method";
+    public static final String USERS_PATCH_CHANGED_ONLY = "users-patch-changed-only";
     public static final String USERS_CREATE_ON_UPDATE = "users-create-on-update";
     public static final String USERS_REMOVAL = "users-removal";
     public static final String USERS_ADOPT_ON_CONFLICT = "users-adopt-on-conflict";
@@ -160,6 +161,7 @@ public final class ScimSettings {
     public boolean usersEnabled() { return bool(USERS_ENABLED, false); }
     public String usersRequiredRole() { return raw(USERS_REQUIRED_ROLE); }
     public String usernameSource() { return raw(USERS_USERNAME_SOURCE); }
+    public boolean usersPatchChangedOnly() { return bool(USERS_PATCH_CHANGED_ONLY, false); }
     public UpdateMethod usersUpdateMethod() { return choice(USERS_UPDATE_METHOD, UpdateMethod.class, UpdateMethod.PUT); }
     public boolean usersCreateOnUpdate() { return bool(USERS_CREATE_ON_UPDATE, false); }
     public AdoptOnConflict usersAdoptOnConflict() {

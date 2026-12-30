@@ -263,6 +263,46 @@ class ScimConformanceIT extends IntegrationTestBase {
         assertEquals(1.0, scimMetrics().get(series), "still one conflict, in " + scimMetrics());
     }
 
+    @Test
+    void aChangedOnlyPatchKeepsAServerEditAndRemovesAGoneEmail() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch");
+            cfg.putSingle(ScimSettings.USERS_PATCH_CHANGED_ONLY, "true");
+        });
+        String id = createAdminUser(t.realm(), "conf-fay", "conf-fay@test.local");
+        String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
+
+        // The first PATCH is full, and stores the state.
+        var user = t.realm().users().get(id);
+        var rep = user.toRepresentation();
+        rep.setFirstName("Fay");
+        user.update(rep);
+        await().atMost(30, SECONDS).untilAsserted(() -> assertEquals("Fay",
+            awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("name").path("givenName").asText()));
+        awaitScimIdle();
+
+        // Someone edits the given name on the server.
+        var edit = serverRequest("PATCH", t.name(), "/Users/" + serverId, """
+            {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations": [{"op": "replace", "path": "name.givenName", "value": "Edited"}]}""");
+        assertTrue(edit.statusCode() == 200 || edit.statusCode() == 204, "server edit: " + edit.body());
+
+        // Only the email changes in Keycloak, so only the email is sent.
+        updateEmail(t, id, "conf-fay-2@test.local");
+        awaitEmail(t, id, "conf-fay-2@test.local");
+        assertEquals("Edited", awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"")
+            .path("name").path("givenName").asText(), "the server edit stays");
+
+        // A gone email is removed on the server.
+        rep = user.toRepresentation();
+        rep.setEmail("");
+        user.update(rep);
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var now = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+            assertEquals(0, now.path("emails").size(), "got: " + now);
+        });
+    }
+
     private static void updateEmail(Tenant t, String userId, String email) {
         var user = t.realm().users().get(userId);
         var rep = user.toRepresentation();

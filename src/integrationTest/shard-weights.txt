@@ -12,7 +12,7 @@ ScimBulkUserCreateIT 41
 ScimChangedSyncIT 12
 ScimComponentStatusIT 10
 ScimConfigKeysIT 8
-ScimConformanceIT 40
+ScimConformanceIT 46
 ScimConnectionReuseIT 3
 ScimCriticalPathRollbackIT 28
 ScimDeactivateReconcileIT 19
