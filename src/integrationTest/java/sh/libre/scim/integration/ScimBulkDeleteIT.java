@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -96,5 +97,41 @@ class ScimBulkDeleteIT extends IntegrationTestBase {
         awaitScimIdle();
         assertEquals(requests.size(), bulkRequests().size(),
             "the removed users lost or flagged their mappings, so the next reconcile sends nothing");
+    }
+
+    @Test
+    void aReconcileRemovesTheStaleGroupsInBulkRequests() throws Exception {
+        stubScimGroupCreateOk();
+        stubScimBulkOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> {
+            cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
+            cfg.putSingle(ScimSettings.GROUPS_BULK_DELETE, "true");
+            cfg.putSingle(ScimSettings.USERS_BULK_BATCH_SIZE, String.valueOf(BATCH));
+        });
+        enableScimEventListener(r.realm());
+        String componentId = scimComponent(r.realm()).getId();
+        // A group with no members is stale for the reconciler.
+        for (String name : List.of("bulk-g1", "bulk-g2", "bulk-g3")) {
+            createGroup(r.realm(), name);
+            awaitGroupPostFor(name);
+        }
+        awaitScimIdle();
+
+        var response = postReconcileAllStale(r.name(), componentId);
+        assertEquals(200, response.statusCode(), "reconcile failed: " + response.body());
+        awaitScimIdle();
+
+        int operations = 0;
+        for (var ops : bulkRequests()) {
+            assertTrue(ops.size() <= BATCH, "a request has at most the batch size: " + ops.size());
+            for (var op : ops) {
+                assertEquals("DELETE", op.get("method").asText());
+                assertTrue(op.get("path").asText().startsWith("/Groups/"), op.toString());
+                operations++;
+            }
+        }
+        assertEquals(3, operations, "each stale group is removed once, in a /Bulk request");
+        assertEquals(0, wireMock.findAll(anyRequestedFor(urlPathMatching("/Groups/.*"))).stream()
+            .filter(e -> "DELETE".equals(e.getMethod().getName())).count(), "no single group DELETE");
     }
 }

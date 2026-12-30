@@ -431,10 +431,13 @@ SCIM `/Bulk` requests of at most `users-bulk-batch-size` operations,
 instead of one request for each user.
 
 - With `users-removal=delete`, each operation is a `DELETE`. With
-  `users-removal=deactivate` and `users-update-method=patch`, each
-  operation is a `PATCH` that sets `active` to `false`.
-- A deactivate with `users-update-method=put` needs a `GET` of each
-  user first, so it still goes one user at a time.
+  `users-removal=deactivate`, each operation is a `PATCH` that sets
+  `active` to `false`.
+- The deactivate `PATCH` changes only `active`, so it goes in `/Bulk`
+  also with `users-update-method=put`, when the server's
+  `/ServiceProviderConfig` says `patch.supported: true`. Without that,
+  a deactivate with `put` needs a `GET` of each user first, so it still
+  goes one user at a time.
 - Each batch runs in one worker task and one transaction. The batches
   run in parallel in the dispatch pool, as the single removals do.
 - A `2xx` or a `404` for one operation removes the mapping (delete), or
@@ -446,7 +449,9 @@ instead of one request for each user.
   time. After a `404`, `405` or `501`, the next batches skip `/Bulk`
   for one hour. A server that says it has no `/Bulk` gets one request
   per user. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
-- Group removals do not use `/Bulk`.
+- With `groups-bulk-delete` on, the reconciler sends its group
+  `DELETE`s in `/Bulk` requests in the same way, with the same batch
+  size. Without it, each group gets one `DELETE`.
 - A single `DELETE` that gets `404` also removes the mapping, with or
   without this setting. Before 2.1, the mapping stayed, and each
   reconcile sent the `DELETE` again.
@@ -564,6 +569,7 @@ Limits:
 | `groups-name-regex` | string | — | Optional Java regular expression. It must match the whole group name. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-under` | string | — | Optional group name, or a full path that starts with `/`, for example `/customers`. The plugin sends only groups below this group, not the group itself. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
+| `groups-bulk-delete` | boolean | `false` | When on, the reconciler sends its group `DELETE`s in SCIM `/Bulk` requests, with the batch size `users-bulk-batch-size`. See [Bulk removals](#bulk-removals). |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
 | `drift-check-interval-seconds` | string | `0` | `0` runs no timed drift check. A whole number of `300` or more runs the check at that interval, on one node. The check changes nothing. See [Run the check in the background](#run-the-check-in-the-background). |

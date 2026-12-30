@@ -215,12 +215,12 @@ public class ReconcilerRunner {
                 int size = settings.usersBulkBatchSize();
                 for (int from = 0; from < toDelete.size(); from += size) {
                     var batch = List.copyOf(toDelete.subList(from, Math.min(toDelete.size(), from + size)));
-                    futures.add(dispatchUserRemoval(sessionFactory, realmId, componentId,
+                    futures.add(dispatchRemoval(sessionFactory, realmId, componentId,
                         client -> client.removeUsersInBulk(batch, size)));
                 }
             } else {
                 for (String userId : toDelete) {
-                    futures.add(dispatchUserRemoval(sessionFactory, realmId, componentId,
+                    futures.add(dispatchRemoval(sessionFactory, realmId, componentId,
                         client -> client.delete(UserAdapter::new, userId)));
                 }
             }
@@ -243,7 +243,7 @@ public class ReconcilerRunner {
     }
 
     /** Runs one removal task in the worker pool, in its own session and transaction. */
-    private static CompletableFuture<Void> dispatchUserRemoval(KeycloakSessionFactory sessionFactory,
+    private static CompletableFuture<Void> dispatchRemoval(KeycloakSessionFactory sessionFactory,
             String realmId, String componentId, java.util.function.Consumer<ScimClient> removal) {
         return ScimDispatcher.dispatchAsync(() -> {
             KeycloakModelUtils.runJobInTransaction(sessionFactory, workerSession -> {
@@ -339,8 +339,19 @@ public class ReconcilerRunner {
         // Worker scaffolding mirrors the user phase intentionally; with only two call sites a
         // shared abstraction would trade readable locality for indirection.
         List<CompletableFuture<Void>> futures = new ArrayList<>(toDelete.size());
-        for (String id : toDelete) {
-            futures.add(dispatchGroupOp(sessionFactory, realmId, componentId, id));
+        var settings = ScimSettings.of(scimProvider);
+        if (settings.groupsBulkDelete()) {
+            // As for users: one task, one transaction and one /Bulk request for each batch.
+            int size = settings.usersBulkBatchSize();
+            for (int from = 0; from < toDelete.size(); from += size) {
+                var batch = List.copyOf(toDelete.subList(from, Math.min(toDelete.size(), from + size)));
+                futures.add(dispatchRemoval(sessionFactory, realmId, componentId,
+                    client -> client.removeGroupsInBulk(batch, size)));
+            }
+        } else {
+            for (String id : toDelete) {
+                futures.add(dispatchGroupOp(sessionFactory, realmId, componentId, id));
+            }
         }
         try {
             CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).join();

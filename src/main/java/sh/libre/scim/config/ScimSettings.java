@@ -40,6 +40,7 @@ public final class ScimSettings {
     public static final String USERS_BULK_DELETE = "users-bulk-delete";
     public static final String USERS_BULK_BATCH_SIZE = "users-bulk-batch-size";
     public static final String GROUPS_ENABLED = "groups-enabled";
+    public static final String GROUPS_BULK_DELETE = "groups-bulk-delete";
     public static final String GROUPS_NAME_REGEX = "groups-name-regex";
     public static final String GROUPS_UNDER = "groups-under";
     public static final String GROUPS_UPDATE_METHOD = "groups-update-method";
@@ -172,6 +173,7 @@ public final class ScimSettings {
     public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, false); }
     public boolean replaceIfMatch() { return bool(REPLACE_IF_MATCH, false); }
     public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, false); }
+    public boolean groupsBulkDelete() { return bool(GROUPS_BULK_DELETE, false); }
     /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
     public int usersBulkBatchSize() {
         return positiveInt(USERS_BULK_BATCH_SIZE,

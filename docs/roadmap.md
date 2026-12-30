@@ -142,13 +142,13 @@ deferred until a concrete identity provider needs it.
   the reconciler sends its user removals in `/Bulk` requests, with the
   same capability check and fall-back as the replaces. See
   [Bulk removals](configuration.md#bulk-removals).
-- **Bulk deactivate with `users-update-method=put`.** _Open._ A PUT
-  deactivate reads each user with a `GET` first, so it still goes one
-  user at a time. A `/Bulk` PUT without the read would overwrite the
-  attributes that the server keeps.
-- **Bulk group removals.** _Open._ The reconciler still deletes stale
-  groups with one `DELETE` each. Few groups go stale at once, so this
-  waits for a need.
+- **Bulk deactivate with `users-update-method=put`.** _Done_ in 2.4 for
+  a server that says `patch.supported: true`: the deactivate is a
+  `PATCH` of `active` only, so it goes in `/Bulk` and sends no other
+  attribute. A server that does not say so still gets a `GET` and a
+  `PUT` for each user.
+- **Bulk group removals.** _Done_ in 2.4. `groups-bulk-delete` (off by
+  default) sends the reconciler's group `DELETE`s in `/Bulk` requests.
 - **A DELETE that got 404 kept the mapping.** _Fixed in 2.1._
   Each reconcile sent the `DELETE` again. Now a `404` removes the
   mapping, as a deactivate already did.
