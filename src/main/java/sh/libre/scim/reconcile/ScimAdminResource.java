@@ -22,6 +22,7 @@ import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.ComponentStatus;
 import sh.libre.scim.core.ConnectionTest;
 import sh.libre.scim.core.DriftCheck;
+import sh.libre.scim.core.DriftRepair;
 import sh.libre.scim.core.SendNow;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -334,14 +335,27 @@ public class ScimAdminResource {
      * request gives 502 with the report.
      *
      * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/drift}.
+     * With {@code repair=true}, it then repairs what it found; see {@link DriftRepair}.
+     * A repair that the guard stops gives 409 and changes nothing; {@code force=true}
+     * skips the guard.
      */
     @POST
     @Path("components/{componentId}/drift")
-    public Response drift(@PathParam("componentId") String componentId) {
+    public Response drift(@PathParam("componentId") String componentId, @QueryParam("repair") boolean repair,
+                          @QueryParam("force") boolean force) {
         requireManageUsers.run();
         var component = realm.getComponent(componentId);
         if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        if (repair) {
+            var fixed = DriftRepair.run(session, realm, component, force);
+            Response.Status status = !fixed.check().complete() ? Response.Status.BAD_GATEWAY
+                : fixed.refused() != null ? Response.Status.CONFLICT : Response.Status.OK;
+            if (fixed.refused() != null) {
+                LOGGER.errorf("Drift repair of component %s changed nothing: %s", componentId, fixed.refused());
+            }
+            return Response.status(status).entity(fixed).type(MediaType.APPLICATION_JSON).build();
         }
         var report = DriftCheck.run(session, realm, component);
         return Response.status(report.complete() ? Response.Status.OK : Response.Status.BAD_GATEWAY)

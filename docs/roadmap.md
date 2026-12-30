@@ -262,9 +262,15 @@ deferred until a concrete identity provider needs it.
   resources with a Keycloak `externalId` but no mapping, mappings whose
   server resource is gone, and groups whose members differ. It sets the
   `keycloak_scim_drift_resources` gauge.
-- **Repair drift.** _Open._ The check only reports. A later step can
-  adopt an unmapped resource with the adopt-on-`409` code, and drop or
-  re-create a gone mapping.
+- **Repair drift.** _Done_ in 2.3. `?repair=true` adopts unmapped
+  resources, re-creates gone ones (only with a sorted list), drops gone
+  mappings of removed resources, and sends groups whose members differ.
+  The reconcile guard applies; `force=true` skips it.
+- **Repair a server duplicate.** _Open._ The repair leaves an unmapped
+  server resource whose Keycloak resource is mapped to another one. An
+  admin must remove one of the two on the server.
+- **The repair runs inside the admin request.** _Open._ As the check, it
+  can take minutes on a large server.
 - **Run the drift check in the background.** _Open._ The check runs
   inside the admin request and holds the server's ids in memory. On a
   large server it can take minutes, and a proxy can time out the
