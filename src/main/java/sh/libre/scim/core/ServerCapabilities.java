@@ -25,7 +25,7 @@ import com.fasterxml.jackson.databind.JsonNode;
  * @param patch {@code patch.supported}, or null
  * @param filter {@code filter.supported}, or null
  * @param filterMaxResults {@code filter.maxResults}, or 0
- * @param etag {@code etag.supported}, or null. Read for a later If-Match.
+ * @param etag {@code etag.supported}, or null
  * @param sort {@code sort.supported}, or null
  */
 record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize,
@@ -170,6 +170,11 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
     }
 
     /** False only when the server says it has no filter. */
+    /** Only an explicit {@code etag.supported=true}: an If-Match to a server without ETags fails each PUT. */
+    boolean supportsEtag() {
+        return Boolean.TRUE.equals(etag);
+    }
+
     boolean allowsFilter() {
         return !Boolean.FALSE.equals(filter);
     }

@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
@@ -102,6 +103,18 @@ class KeycloakWireTransportTest {
         server.verify(postRequestedFor(urlEqualTo("/Users"))
             .withHeader("Authorization", equalTo("Bearer new"))
             .withHeader("Content-Type", equalTo("application/scim+json")));
+    }
+
+    @Test
+    void anIfMatchVersionIsSentAsAHeaderAndNoneIsSentWithout() {
+        server.stubFor(any(urlPathEqualTo("/Users/r1")).willReturn(aResponse().withStatus(200)));
+        var transport = transport(Map.of(), new Semaphore(1));
+
+        transport.send(new WireRequest(WireOp.REPLACE, "/Users/r1", "{}").ifMatch("W/\"3\""), TIMEOUTS);
+        transport.send(new WireRequest(WireOp.REPLACE, "/Users/r1", "{}").ifMatch(null), TIMEOUTS);
+
+        server.verify(1, putRequestedFor(urlEqualTo("/Users/r1")).withHeader("If-Match", equalTo("W/\"3\"")));
+        server.verify(1, putRequestedFor(urlEqualTo("/Users/r1")).withoutHeader("If-Match"));
     }
 
     @Test

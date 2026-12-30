@@ -197,6 +197,9 @@ final class ScimBulkOps {
                 if (p.hash() != null) {
                     client.writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.hashBefore(), p.hash());
                 }
+                // The bulk PUT has no If-Match, but its answer gives the new version.
+                var version = op.get().path("version");
+                client.writeVersion(p.mapping(), version.isTextual() ? version.asText() : null);
                 return true;
             }, syncRes, policy);
         });
