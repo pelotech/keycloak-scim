@@ -59,9 +59,20 @@ public class ReconcilerRunner {
      * @param groups the Keycloak ids of the groups to remove
      * @param groupsChecked the group mappings that the pass checked
      * @param userRemoval {@code delete} or {@code deactivate}
+     * @param userNames the username of each of the first {@link #MAX_NAMED} users, by id; null for a user that is gone
+     * @param groupNames the name of each of the first {@link #MAX_NAMED} groups, by id; null for a group that is gone
      */
     public record Plan(List<String> users, int usersChecked, List<String> groups, int groupsChecked,
-            String userRemoval) {}
+            String userRemoval, Map<String, String> userNames, Map<String, String> groupNames) {
+
+        public Plan(List<String> users, int usersChecked, List<String> groups, int groupsChecked,
+                String userRemoval) {
+            this(users, usersChecked, groups, groupsChecked, userRemoval, Map.of(), Map.of());
+        }
+    }
+
+    /** The most users, and the most groups, that a plan names. It bounds the dry-run answer. */
+    public static final int MAX_NAMED = 100;
 
     /** A pass that removes this many resources of one type, or fewer, is never stopped by the guard. */
     public static final int GUARD_FLOOR = 10;
@@ -136,6 +147,7 @@ public class ReconcilerRunner {
         // local lookup). For 10k mappings this is ~10s — dwarfed by Phase 2's
         // HTTP cost in the synchronous version.
         List<String> toDelete = new ArrayList<>();
+        var userNames = new java.util.LinkedHashMap<String, String>();
         int usersChecked = 0;
         for (ScimResource m : mappings) {
             if (skipAlreadyDeactivated(deactivateMode, m.getDeactivatedAt())) {
@@ -157,12 +169,17 @@ public class ReconcilerRunner {
             usersChecked++;
             if (shouldDelete) {
                 toDelete.add(m.getId());
+                if (userNames.size() < MAX_NAMED) {
+                    userNames.put(m.getId(), user == null ? null : user.getUsername());
+                }
             }
         }
 
-        var groupScan = scanGroups();
+        var groupNames = new java.util.LinkedHashMap<String, String>();
+        var groupScan = scanGroups(groupNames);
         return new Plan(List.copyOf(toDelete), usersChecked, groupScan.getKey(), groupScan.getValue(),
-            deactivateMode ? "deactivate" : "delete");
+            deactivateMode ? "deactivate" : "delete",
+            java.util.Collections.unmodifiableMap(userNames), java.util.Collections.unmodifiableMap(groupNames));
     }
 
     /**
@@ -285,7 +302,7 @@ public class ReconcilerRunner {
      *
      * @return the ids of the groups to delete, and the count of group mappings checked
      */
-    private Map.Entry<List<String>, Integer> scanGroups() {
+    private Map.Entry<List<String>, Integer> scanGroups(Map<String, String> names) {
         var realm = session.getContext().getRealm();
         var em = session.getProvider(JpaConnectionProvider.class).getEntityManager();
         var mappings = em.createNamedQuery("findByComponentAndType", ScimResource.class)
@@ -301,6 +318,9 @@ public class ReconcilerRunner {
                 && session.users().getGroupMembersStream(realm, group).findAny().isPresent();
             if (classifyGroup(group, hasMembers) == GroupAction.DELETE) {
                 toDelete.add(m.getId());
+                if (names.size() < MAX_NAMED) {
+                    names.put(m.getId(), group == null ? null : group.getName());
+                }
             }
         }
         return Map.entry(List.copyOf(toDelete), mappings.size());
