@@ -303,6 +303,36 @@ class ScimConformanceIT extends IntegrationTestBase {
         });
     }
 
+    @Test
+    void aLargeGroupCreateSendsItsMembersInBatches() throws Exception {
+        // Groups are off at first, so the group is first sent with all its members.
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.GROUPS_PATCH_BATCH_SIZE, "2"));
+        var serverIds = new ArrayList<String>();
+        String groupId = createGroup(t.realm(), "conf-big");
+        for (int i = 0; i < 5; i++) {
+            String userId = createAdminUser(t.realm(), "conf-member" + i, "conf-member" + i + "@test.local");
+            serverIds.add(awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"").path("id").asText());
+            t.realm().users().get(userId).joinGroup(groupId);
+        }
+        var component = t.realm().components().component(t.componentId());
+        var rep = component.toRepresentation();
+        rep.getConfig().putSingle(ScimSettings.GROUPS_ENABLED, "true");
+        component.update(rep);
+
+        var send = adminPost(t.name(), "components/" + t.componentId() + "/groups/" + groupId + "/send");
+
+        assertEquals(200, send.statusCode(), "send body was: " + send.body());
+        var group = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+        var members = new ArrayList<String>();
+        group.path("members").forEach(m -> members.add(m.path("value").asText()));
+        assertEquals(serverIds.stream().sorted().toList(), members.stream().sorted().toList(), "got: " + group);
+        // 5 members at 2 for each request: the POST holds 2, and two PATCHes add 2 and 1.
+        String patches = "keycloak_scim_requests_seconds_count{component=\"" + t.componentId()
+            + "\",operation=\"group_member_batch\",outcome=\"success\",realm=\"" + t.name()
+            + "\",resource=\"Group\"}";
+        assertEquals(2.0, scimMetrics().get(patches), "in " + scimMetrics());
+    }
+
     private static void updateEmail(Tenant t, String userId, String email) {
         var user = t.realm().users().get(userId);
         var rep = user.toRepresentation();

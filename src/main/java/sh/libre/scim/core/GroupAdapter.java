@@ -284,6 +284,31 @@ public class GroupAdapter extends Adapter<GroupModel, Group> {
         return group;
     }
 
+    /**
+     * The body of a create with at most {@code batchSize} members. With
+     * {@code groups-update-method=patch}, {@link #remainingMemberPatches}
+     * adds the other members after the create.
+     */
+    Group toCreate(int batchSize) {
+        var group = toSCIM(false);
+        if (memberExternalIds.size() > batchSize) {
+            group.setMembers(memberExternalIds.subList(0, batchSize).stream()
+                .map(value -> Member.builder().value(value).ref("Users/" + value).build())
+                .toList());
+        }
+        return group;
+    }
+
+    /** The PATCH adds for the members that {@link #toCreate} left out, with at most {@code batchSize} in each. */
+    List<PatchOpRequest> remainingMemberPatches(int batchSize) {
+        var patches = new ArrayList<PatchOpRequest>();
+        for (int from = batchSize; from < memberExternalIds.size(); from += batchSize) {
+            patches.add(membershipPatch(
+                memberExternalIds.subList(from, Math.min(memberExternalIds.size(), from + batchSize)), List.of()));
+        }
+        return patches;
+    }
+
     @Override
     public Boolean entityExists() {
         if (this.id == null) {

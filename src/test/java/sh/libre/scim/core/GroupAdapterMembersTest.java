@@ -185,6 +185,31 @@ class GroupAdapterMembersTest {
     }
 
     @Test
+    void aLargeCreateHoldsTheFirstMembersAndPatchesAddTheRest() throws Exception {
+        var adapter = applied(new GroupAdapter(session, "comp-1"), List.of("a", "b", "c", "d", "e"));
+
+        var create = adapter.toCreate(2);
+        var rest = adapter.remainingMemberPatches(2);
+
+        assertThat(create.getMembers()).extracting(m -> m.getValue().orElseThrow()).containsExactly("a", "b");
+        var mapper = new ObjectMapper();
+        assertThat(rest).hasSize(2);
+        var second = mapper.readTree(rest.get(0).toString()).get("Operations");
+        assertThat(second.get(0).get("op").asText()).isEqualToIgnoringCase("add");
+        assertThat(second.get(0).get("value").findValuesAsText("value")).containsExactly("c", "d");
+        assertThat(mapper.readTree(rest.get(1).toString()).get("Operations").get(0).get("value")
+            .findValuesAsText("value")).containsExactly("e");
+    }
+
+    @Test
+    void aCreateWithinTheBatchSizeHoldsAllMembersAndNeedsNoPatch() {
+        var adapter = applied(new GroupAdapter(session, "comp-1"), List.of("a", "b"));
+
+        assertThat(adapter.toCreate(2).getMembers()).hasSize(2);
+        assertThat(adapter.remainingMemberPatches(2)).isEmpty();
+    }
+
+    @Test
     void anEventPatchSendsNoMembers() throws Exception {
         var adapter = applied(new GroupAdapter(session, "comp-1"), List.of("x"));
 

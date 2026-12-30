@@ -322,11 +322,13 @@ deferred until a concrete identity provider needs it.
   PATCH, the server has only part of the members. A failed PATCH leaves
   the group hash unchanged, so the next sync sends the group again. See
   [Large group migration](performance.md#large-group-migration-20).
-- **A group create sends all members in one POST.** _Open._ The first
-  send of a group, and a re-create after a 404, still put every member
-  in the POST body. A `put` server also gets the whole list in one PUT.
-  Splitting these needs PATCH after the POST, so it applies only to
-  `groups-update-method=patch`.
+- **A group create sends all members in one POST.** _Done_ in 2.4 for
+  `groups-update-method=patch`: the POST of a create or a re-create
+  holds at most `groups-patch-batch-size` members, and PATCH `add`
+  requests send the rest.
+- **A `put` server gets the whole member list in one request.** _Open._
+  With `groups-update-method=put`, a create and a replace still send
+  every member at once. Splitting needs PATCH.
 - **The role refresh is not in the pending work.** _Done in 2.1._
   `keycloak_scim_async_pending` now counts a running role refresh. So a
   sync that starts after the gauge reads zero is not refused. A refused

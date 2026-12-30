@@ -416,6 +416,7 @@ public class ScimClient {
             return new ProvisioningOutcome(false, mapping);
         }
         handleCreateResponse(adapter, postResource(adapter));
+        sendRemainingMembers(adapter);
         return new ProvisioningOutcome(true, null);
     }
 
@@ -436,7 +437,7 @@ public class ScimClient {
             WireResult<S> response;
             try {
                 response = sendRetried(adapter.getType(), "create", retry,
-                    () -> ScimWire.create(adapter.getSCIMEndpoint(), adapter.toSCIM(false)),
+                    () -> ScimWire.create(adapter.getSCIMEndpoint(), createBody(adapter)),
                     adapter.getResourceClass());
             } catch (RuntimeException e) {
                 span.recordError(e);
@@ -444,6 +445,46 @@ public class ScimClient {
             }
             span.setHttpStatus(response.status());
             return response;
+        }
+    }
+
+    /**
+     * The body of a create. With {@code groups-update-method=patch}, a group
+     * create holds at most one batch of members ({@code groups-patch-batch-size}),
+     * so a large group does not go out in one request.
+     */
+    private de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode createBody(Adapter<?, ?> adapter) {
+        if (adapter instanceof GroupAdapter group && usesPatch("Group")) {
+            return group.toCreate(ScimSettings.of(model).groupsPatchBatchSize());
+        }
+        return adapter.toSCIM(false);
+    }
+
+    /**
+     * After a group create: adds the members that {@link #createBody} left
+     * out, in PATCHes of at most {@code groups-patch-batch-size}. The mapping
+     * is saved before this runs. A failed PATCH throws, and the next sync
+     * sends the group with all its members.
+     */
+    void sendRemainingMembers(Adapter<?, ?> adapter) {
+        if (!(adapter instanceof GroupAdapter group) || !usesPatch("Group")) {
+            return;
+        }
+        String endpoint = adapter.getSCIMEndpoint();
+        String externalId = adapter.getExternalId();
+        var retry = registry.retry("replace");
+        for (var patch : group.remainingMemberPatches(ScimSettings.of(model).groupsPatchBatchSize())) {
+            WireResult<Group> response;
+            try {
+                response = sendRetried("Group", "group_member_batch", retry,
+                    () -> ScimWire.patch(endpoint, externalId, patch), Group.class);
+            } catch (RuntimeException e) {
+                throw classifyCrudFailure("create " + adapter.getId() + " (more members)", e);
+            }
+            if (!response.isOk()) {
+                throw new InvalidResponseFromScimEndpointException(response.status(),
+                    "create " + adapter.getId() + " (more members): " + response.detail());
+            }
         }
     }
 
@@ -1000,10 +1041,11 @@ public class ScimClient {
                         if (recreatesAfterFailedReplace(currentStatus)) {
                             LOGGER.infof("Remote resource %s not found (%d), re-creating", adapter.getId(), currentStatus);
                             WireResult<S> createResponse =
-                                send(ScimWire.create(endpoint, adapter.toSCIM(false)), type);
+                                send(ScimWire.create(endpoint, createBody(adapter)), type);
                             if (createResponse.isOk()) {
                                 applyRecreate(adapter, resource, createResponse);
                                 recreated = true;
+                                sendRemainingMembers(adapter);
                             }
                             response = createResponse;
                         }
@@ -1014,7 +1056,7 @@ public class ScimClient {
                             "replace " + adapter.getId() + ": " + response.detail());
                     }
                 }
-                // A re-create sent all members in its POST.
+                // A re-create sent its members in its POST and in sendRemainingMembers.
                 if (patches != null && patched && !recreated) {
                     for (var patch : patches.subList(1, patches.size())) {
                         WireResult<S> more;
