@@ -494,8 +494,10 @@ add:
   adopt on `409` by `userName`, a `/Bulk` create from an LDAP sync, and
   a clean drift check. It found that a `/Bulk` create saved no mapping
   when the server gave the result only as `location`, as the RFC does.
-  Open: `/Bulk` replace and delete, an empty `replace members`, and
-  other open-source servers.
+  2.4 adds `If-Match` and `412`, a PATCH of only the changed attributes,
+  a group create in batches, a full sync with `/Bulk` replaces, a
+  reconcile with `/Bulk` user and group deletes, and a sync that sends
+  an empty member list as a `remove`. Open: other open-source servers.
 
 ## Code quality
 
