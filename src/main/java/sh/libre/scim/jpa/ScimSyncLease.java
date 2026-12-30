@@ -51,6 +51,14 @@ public class ScimSyncLease {
     @Column(name = "LAST_RECONCILE_RESULT", length = 1000)
     private String lastReconcileResult;
 
+    /** Epoch milliseconds when the last drift check ended, or null. */
+    @Column(name = "LAST_DRIFT_AT")
+    private Long lastDriftAt;
+
+    /** The summary of the last drift check, or null. */
+    @Column(name = "LAST_DRIFT_RESULT", length = 1000)
+    private String lastDriftResult;
+
     public String getComponentId() {
         return componentId;
     }
@@ -113,5 +121,21 @@ public class ScimSyncLease {
 
     public void setLastReconcileResult(String lastReconcileResult) {
         this.lastReconcileResult = lastReconcileResult;
+    }
+
+    public Long getLastDriftAt() {
+        return lastDriftAt;
+    }
+
+    public void setLastDriftAt(Long lastDriftAt) {
+        this.lastDriftAt = lastDriftAt;
+    }
+
+    public String getLastDriftResult() {
+        return lastDriftResult;
+    }
+
+    public void setLastDriftResult(String lastDriftResult) {
+        this.lastDriftResult = lastDriftResult;
     }
 }

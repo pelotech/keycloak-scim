@@ -140,10 +140,30 @@ public final class DriftCheck {
             }
             var report = new Report(true, null, sorted, users, groups, notes, millis(start));
             ScimMetrics.recordDrift(realm.getName(), model.getId(), report);
+            ComponentStatus.recordDrift(session.getKeycloakSessionFactory(), model.getId(), summary(report));
             return report;
         } catch (InvalidResponseFromScimEndpointException | WireIOException e) {
-            return new Report(false, e.getMessage(), sorted, null, null, notes, millis(start));
+            var report = new Report(false, e.getMessage(), sorted, null, null, notes, millis(start));
+            ComponentStatus.recordDrift(session.getKeycloakSessionFactory(), model.getId(), summary(report));
+            return report;
         }
+    }
+
+    /** One line for a log and the status endpoint: the counts, or the failure. */
+    public static String summary(Report report) {
+        if (!report.complete()) {
+            return "failed: " + report.error();
+        }
+        var parts = new ArrayList<String>();
+        if (report.users() != null) {
+            parts.add("users: " + report.users().unmapped() + " unmapped, " + report.users().gone() + " gone");
+        }
+        if (report.groups() != null) {
+            var g = report.groups();
+            parts.add("groups: " + g.unmapped() + " unmapped, " + g.gone() + " gone"
+                + (g.membersDiffer() == null ? "" : ", " + g.membersDiffer() + " with other members"));
+        }
+        return parts.isEmpty() ? "nothing to check" : String.join("; ", parts);
     }
 
     /**

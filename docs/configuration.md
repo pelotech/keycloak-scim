@@ -494,6 +494,7 @@ The document wins over the component settings:
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
+| `drift-check-interval-seconds` | string | `0` | `0` runs no timed drift check. A whole number of `300` or more runs the check at that interval, on one node. The check changes nothing. See [Run the check in the background](#run-the-check-in-the-background). |
 | `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0) and to a sync that sends a whole group. Used only with `groups-update-method=patch`. A whole number greater than zero. |
 
 With `groups-update-method=patch` (the default), a group update sends a
@@ -1490,6 +1491,8 @@ The caller needs an admin API token that may view the realm's users.
               "result": "0 imported users, 120 updated users, 0 removed users, 0 users failed sync"},
  "lastReconcile": {"at": "2026-01-01T03:00:05Z",
                    "result": "timed pass removed 2 users (deactivate) and 0 groups"},
+ "lastDriftCheck": {"at": "2026-01-01T04:00:20Z",
+                    "result": "users: 0 unmapped, 1 gone; groups: 0 unmapped, 0 gone, 0 with other members"},
  "node": {"pendingAsyncWork": 0,
           "serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
             "bulk.maxPayloadSize": 1048576, "patch.supported": true,
@@ -1507,6 +1510,9 @@ these parts, so each node gives the same answer:
 - `lastReconcile`: the end time and the result of the last reconcile
   pass, timed or from the endpoint. A refused pass is stored
   with its reason. A dry run is not stored.
+- `lastDriftCheck`: the end time and the counts of the last drift
+  check, timed or from the endpoint. A failed check shows
+  `failed: <reason>`. See [Detect drift](#detect-drift).
 
 The `node` part is the memory of the node that answers:
 
@@ -1679,6 +1685,26 @@ Then `sorted` is `false`, and a note says to run the check again.
 The check holds the server's ids in memory, and it runs inside the
 admin request. On a large server, it can take minutes. A failed list
 request gives `502`, with `complete: false` and the `error`.
+
+#### Run the check in the background
+
+Set `drift-check-interval-seconds` to run the check at an interval.
+`0`, the default, turns the timed check off. The lowest interval is
+`300` (5 minutes), because each check lists the whole server.
+
+- One node of the cluster runs each check. Keycloak's cluster-aware
+  task runner makes sure of this.
+- The timed check changes nothing on the server. To repair, call the
+  endpoint with `repair=true`.
+- The result goes to `lastDriftCheck` in the
+  [status endpoint](#status-endpoint), and to a log line at INFO.
+- The `keycloak_scim_drift_resources` gauge is set only on the node
+  that ran the check. Read it as the maximum over the nodes.
+- A save of the component reschedules the check on the node that
+  handled the save. The other nodes keep their old interval until they
+  restart, as for the LDAP reconciler. The node that runs the check
+  reads the component again, so a check that is turned off does not
+  run.
 
 #### Repair drift
 

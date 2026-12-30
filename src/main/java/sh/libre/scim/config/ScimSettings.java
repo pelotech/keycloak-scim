@@ -42,6 +42,9 @@ public final class ScimSettings {
     public static final String GROUPS_UNDER = "groups-under";
     public static final String GROUPS_UPDATE_METHOD = "groups-update-method";
     public static final String GROUPS_COALESCE_SECONDS = "groups-coalesce-seconds";
+    public static final String DRIFT_CHECK_INTERVAL_SECONDS = "drift-check-interval-seconds";
+    /** The shortest interval of the timed drift check. Each check lists the whole server. */
+    public static final int MIN_DRIFT_CHECK_INTERVAL_SECONDS = 300;
     public static final String GROUPS_PATCH_BATCH_SIZE = "groups-patch-batch-size";
     public static final String GROUPS_ADOPT_ON_CONFLICT = "groups-adopt-on-conflict";
     public static final String ADMIN_ON_FAILURE = "admin-on-failure";
@@ -184,6 +187,25 @@ public final class ScimSettings {
      * default, sends each change at once. A stored value that the save checks
      * reject reads as 0.
      */
+    /** The interval of the timed drift check, or 0 when it is off. A value that the save check would reject reads as 0. */
+    public long driftCheckIntervalSeconds() {
+        String value = raw(DRIFT_CHECK_INTERVAL_SECONDS);
+        if (value == null) {
+            return 0;
+        }
+        try {
+            long parsed = Long.parseLong(value);
+            if (parsed == 0 || parsed >= MIN_DRIFT_CHECK_INTERVAL_SECONDS) {
+                return parsed;
+            }
+        } catch (NumberFormatException e) {
+            // The warning below reports it; the cause adds nothing.
+        }
+        LOGGER.warnf("Component %s has an unusable %s of '%s'; the timed drift check is off",
+            model.getId(), DRIFT_CHECK_INTERVAL_SECONDS, forMessage(value));
+        return 0;
+    }
+
     public int groupsCoalesceSeconds() {
         String value = raw(GROUPS_COALESCE_SECONDS);
         if (value == null) {
