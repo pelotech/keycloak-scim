@@ -118,4 +118,13 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-resource-version-2.4">
+        <!-- The server's version (ETag) of each resource, for If-Match. -->
+        <addColumn tableName="SCIM_RESOURCE">
+            <column name="VERSION" type="VARCHAR(255)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
+
 </databaseChangeLog>

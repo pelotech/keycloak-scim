@@ -249,10 +249,17 @@ deferred until a concrete identity provider needs it.
   plugin never sends a password: Keycloak keeps the credentials, and a
   SCIM server cannot use its hashes. Read the field only if password
   sync becomes a feature.
-- **`ETag` and `If-Match` on replaces.** _Open._ When people also edit
-  the server, a PUT can overwrite their change without a sign. With
-  `etag.supported`, send `If-Match`, read the resource again on `412`,
-  and count the conflicts.
+- **`ETag` and `If-Match` on replaces.** _Done_ in 2.4.
+  `replace-if-match=true` sends `If-Match` on each user and group PUT
+  when the server has ETags. A `412` reads the resource, logs and counts
+  the conflict (`keycloak_scim_conflicts_total`), and sends the PUT again.
+- **`If-Match` on PATCH and `/Bulk`.** _Open._ A PATCH and a `/Bulk`
+  replace send no `If-Match`. A chain of member PATCHes would need the
+  version of each answer.
+- **A choice to keep the server's change.** _Open._ On `412`, the
+  Keycloak state always wins. A mode that keeps the server's change
+  would need a way to tell an admin which resources differ, for example
+  through the drift check.
 - **PATCH only the changed user attributes.** _Open._ Keep the body
   that the plugin sent last, not only its hash, and send a diff. The
   requests get smaller, and the plugin overwrites less of the server's

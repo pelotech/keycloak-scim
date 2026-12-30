@@ -75,6 +75,15 @@ public final class ScimMetrics {
             .record(nanos, TimeUnit.NANOSECONDS);
     }
 
+    /** Counts one replace that got 412, because the resource changed on the server. */
+    static void recordConflict(String realm, String component, String resource) {
+        Counter.builder("keycloak.scim.conflicts")
+            .description("Replaces that got 412 because the resource changed on the SCIM server")
+            .tags("realm", realm, "component", component, "resource", resource)
+            .register(Metrics.globalRegistry)
+            .increment();
+    }
+
     /** Counts one operation of a /Bulk response, by the status of that operation. */
     static void recordBulkOperation(String realm, String component, String resource, String operation,
                                     String outcome) {

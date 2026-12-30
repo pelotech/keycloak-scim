@@ -23,6 +23,7 @@ import org.hibernate.annotations.DynamicUpdate;
                 @NamedQuery(name = "findByComponentAndType", query = "from ScimResource where realmId = :realmId and componentId = :componentId and type = :type"),
                 @NamedQuery(name = "deleteDeactivatedByExternalId", query = "delete from ScimResource where realmId = :realmId and componentId = :componentId and type = :type and externalId = :id and deactivatedAt is not null"),
                 @NamedQuery(name = "clearBodyHashInAllComponents", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and type = :type and id = :id"),
+                @NamedQuery(name = "updateVersion", query = "update ScimResource set version = :version where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId"),
                 @NamedQuery(name = "updateBodyHashIfNull", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash is null"),
                 @NamedQuery(name = "updateBodyHashIfEquals", query = "update ScimResource set bodyHash = :hash where realmId = :realmId and componentId = :componentId and type = :type and id = :id and externalId = :externalId and bodyHash = :expected")})
 public class ScimResource {
@@ -61,6 +62,22 @@ public class ScimResource {
          */
         @Column(name = "BODY_HASH", length = 64)
         private String bodyHash;
+
+        /**
+         * The server's version of the resource ({@code meta.version}, an
+         * ETag), from the last create, replace or read. Null when the server
+         * gave none. Only used with {@code replace-if-match}.
+         */
+        @Column(name = "VERSION", length = 255)
+        private String version;
+
+        public String getVersion() {
+                return version;
+        }
+
+        public void setVersion(String version) {
+                this.version = version;
+        }
 
         public String getBodyHash() {
                 return bodyHash;

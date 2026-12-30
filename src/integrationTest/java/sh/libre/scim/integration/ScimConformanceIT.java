@@ -235,4 +235,45 @@ class ScimConformanceIT extends IntegrationTestBase {
         assertEquals(0, users.path("unmapped").asInt(), "got: " + users);
         assertEquals(0, users.path("gone").asInt(), "got: " + users);
     }
+
+    @Test
+    void anEditOnTheServerGives412AndThePluginSendsTheKeycloakStateAgain() throws Exception {
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.REPLACE_IF_MATCH, "true"));
+        String series = "keycloak_scim_conflicts_total{component=\"" + t.componentId()
+            + "\",realm=\"" + t.name() + "\",resource=\"User\"}";
+
+        String id = createAdminUser(t.realm(), "conf-erin", "conf-erin@test.local");
+        String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
+
+        // Someone edits the user on the server, so its version changes.
+        var edit = serverRequest("PATCH", t.name(), "/Users/" + serverId, """
+            {"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+             "Operations": [{"op": "replace", "path": "nickName", "value": "edited-on-server"}]}""");
+        assertTrue(edit.statusCode() == 200 || edit.statusCode() == 204, "server edit: " + edit.body());
+
+        updateEmail(t, id, "conf-erin-2@test.local");
+        awaitEmail(t, id, "conf-erin-2@test.local");
+        awaitScimIdle();
+        assertEquals(1.0, scimMetrics().get(series), "one conflict, in " + scimMetrics());
+
+        // The plugin stored the version of its own PUT, so the next change has no conflict.
+        updateEmail(t, id, "conf-erin-3@test.local");
+        awaitEmail(t, id, "conf-erin-3@test.local");
+        awaitScimIdle();
+        assertEquals(1.0, scimMetrics().get(series), "still one conflict, in " + scimMetrics());
+    }
+
+    private static void updateEmail(Tenant t, String userId, String email) {
+        var user = t.realm().users().get(userId);
+        var rep = user.toRepresentation();
+        rep.setEmail(email);
+        user.update(rep);
+    }
+
+    private static void awaitEmail(Tenant t, String userId, String email) {
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var user = awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"");
+            assertEquals(email, user.path("emails").path(0).path("value").asText(), "got: " + user);
+        });
+    }
 }

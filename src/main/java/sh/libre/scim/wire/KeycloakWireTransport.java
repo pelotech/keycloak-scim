@@ -124,6 +124,9 @@ public final class KeycloakWireTransport implements WireTransport {
                 builder.setHeader(name, value);
             }
         });
+        if (request.ifMatch() != null) {
+            builder.setHeader("If-Match", request.ifMatch());
+        }
         if (request.body() != null) {
             builder.setEntity(new StringEntity(request.body(), StandardCharsets.UTF_8));
         }
