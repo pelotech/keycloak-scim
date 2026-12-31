@@ -1588,7 +1588,9 @@ The caller needs an admin API token that may view the realm's users.
                    "result": "timed pass removed 2 users (deactivate) and 0 groups"},
  "lastDriftCheck": {"at": "2026-01-01T04:00:20Z",
                     "result": "users: 0 unmapped, 1 gone; groups: 0 unmapped, 0 gone, 0 with other members"},
- "node": {"pendingAsyncWork": 0,
+ "lastRoleRefresh": {"at": "2026-01-01T09:30:41Z",
+                     "result": "finished: 0 imported users, 120 updated users, 0 removed users, 0 users failed sync"},
+ "node": {"pendingAsyncWork": 0, "pendingComponentWork": 0,
           "serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
             "bulk.maxPayloadSize": 1048576, "patch.supported": true,
             "filter.supported": true, "filter.maxResults": 200,
@@ -1608,12 +1610,20 @@ these parts, so each node gives the same answer:
 - `lastDriftCheck`: the end time and the counts of the last drift
   check, timed or from the endpoint. A failed check shows
   `failed: <reason>`. See [Detect drift](#detect-drift).
+- `lastRoleRefresh`: the end time and the result of the last role
+  refresh, from any node. The result starts with `finished:` when the
+  refresh visited every user, or `stopped:` when it stopped early, for
+  example at a node stop. A refresh that another run refused is not
+  stored.
 
 The `node` part is the memory of the node that answers:
 
 - `pendingAsyncWork`: the SCIM sends that wait on this node, for all
   components. It is the same value as the `keycloak_scim_async_pending`
   gauge, without the running role refreshes.
+- `pendingComponentWork`: the part of `pendingAsyncWork` that is for
+  this component. A reconcile pass from the endpoint is not in it: the
+  request waits for its sends.
 - `roleRefresh`: the role refresh state of this component on this node:
   `SCHEDULED`, `RUNNING` or `RUNNING_AGAIN`. It is left out when idle.
 - `serviceProviderConfig`: the fields that this node read from the

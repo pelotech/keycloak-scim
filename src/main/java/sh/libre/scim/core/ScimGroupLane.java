@@ -66,6 +66,7 @@ final class ScimGroupLane {
     private final AtomicLong blockedWarnings = new AtomicLong();
     /** Changes submitted and not yet sent, queued or in a batch in progress. */
     private final AtomicInteger pending = new AtomicInteger();
+    private final ComponentCounter pendingByComponent = new ComponentCounter();
     /** Sends the changes to one group. */
     private final Consumer<List<Item>> groupSink;
 
@@ -98,6 +99,12 @@ final class ScimGroupLane {
         return local == null ? 0 : local.pending.get();
     }
 
+    /** Changes of one component not yet sent in the production lane, or 0 before its first use. */
+    static int pendingOps(String componentId) {
+        var local = instance;
+        return local == null ? 0 : local.pendingByComponent.get(componentId);
+    }
+
     int pending() {
         return pending.get();
     }
@@ -119,15 +126,18 @@ final class ScimGroupLane {
             return;
         }
         pending.incrementAndGet();
+        pendingByComponent.increment(item.componentId());
         try {
             BackpressureSupport.blockingPut(queues.get(workerOf(item)), item, blockWarnMs, capacity,
                 blockedWarnings, () -> false);
         } catch (InterruptedException e) {
             pending.decrementAndGet();
+            pendingByComponent.decrement(item.componentId());
             Thread.currentThread().interrupt();
             throw new RejectedExecutionException("interrupted submitting to the SCIM group lane", e);
         } catch (RuntimeException e) {
             pending.decrementAndGet();
+            pendingByComponent.decrement(item.componentId());
             throw e;
         }
     }
@@ -148,6 +158,7 @@ final class ScimGroupLane {
                 sendBatch(batch);
             } finally {
                 pending.addAndGet(-batch.size());
+                pendingByComponent.decrementAll(batch, Item::componentId);
             }
         }
     }

@@ -77,6 +77,8 @@ public class ScimDispatcher implements AutoCloseable {
 
     /** Tasks submitted to the pool and not yet finished, queued or running. */
     private static final AtomicInteger PENDING = new AtomicInteger();
+    /** The part of PENDING that {@link #submit} counts for each component. */
+    private static final ComponentCounter PENDING_BY_COMPONENT = new ComponentCounter();
 
     /** True once the node stops. A new task then runs on the caller's thread, not in a queue. */
     private static volatile boolean draining;
@@ -148,6 +150,29 @@ public class ScimDispatcher implements AutoCloseable {
      */
     public static int pendingAsyncWork() {
         return PENDING.get() + ScimBulkLane.pendingOps() + ScimGroupLane.pendingOps();
+    }
+
+    /** The part of {@link #pendingAsyncWork()} that is for one component. */
+    public static int pendingAsyncWork(String componentId) {
+        return PENDING_BY_COMPONENT.get(componentId) + ScimBulkLane.pendingOps(componentId)
+            + ScimGroupLane.pendingOps(componentId);
+    }
+
+    /** Submits the work of one component to the pool, and counts it for that component. */
+    private static void submit(String componentId, Runnable task) {
+        PENDING_BY_COMPONENT.increment(componentId);
+        try {
+            executor().submit(() -> {
+                try {
+                    task.run();
+                } finally {
+                    PENDING_BY_COMPONENT.decrement(componentId);
+                }
+            });
+        } catch (RuntimeException e) {
+            PENDING_BY_COMPONENT.decrement(componentId);
+            throw e;
+        }
     }
 
     /** Whether the node drains its queues because it stops. */
@@ -405,7 +430,7 @@ public class ScimDispatcher implements AutoCloseable {
     static void submitToComponents(KeycloakSessionFactory factory, String realmId,
             List<String> componentIds, BiConsumer<ScimClient, KeycloakSession> op) {
         for (String componentId : componentIds) {
-            executor().submit(() -> {
+            submit(componentId, () -> {
                 try {
                     KeycloakModelUtils.runJobInTransaction(factory, workerSession -> {
                         var workerRealm = workerSession.realms().getRealm(realmId);
@@ -481,7 +506,7 @@ public class ScimDispatcher implements AutoCloseable {
                     laneRef.submit(op);
                 }
                 for (var componentId : perOpComponentIds) {
-                    executor().submit(() -> {
+                    submit(componentId, () -> {
                         try {
                             KeycloakModelUtils.runJobInTransaction(factory, ws -> {
                                 var wr = ws.realms().getRealm(realmId);

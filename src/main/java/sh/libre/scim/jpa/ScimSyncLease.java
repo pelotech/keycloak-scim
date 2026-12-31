@@ -59,6 +59,14 @@ public class ScimSyncLease {
     @Column(name = "LAST_DRIFT_RESULT", length = 1000)
     private String lastDriftResult;
 
+    /** Epoch milliseconds when the last role refresh ended, or null. */
+    @Column(name = "LAST_ROLE_REFRESH_AT")
+    private Long lastRoleRefreshAt;
+
+    /** The result of the last role refresh, or null. */
+    @Column(name = "LAST_ROLE_REFRESH_RESULT", length = 1000)
+    private String lastRoleRefreshResult;
+
     public String getComponentId() {
         return componentId;
     }
@@ -137,5 +145,21 @@ public class ScimSyncLease {
 
     public void setLastDriftResult(String lastDriftResult) {
         this.lastDriftResult = lastDriftResult;
+    }
+
+    public Long getLastRoleRefreshAt() {
+        return lastRoleRefreshAt;
+    }
+
+    public void setLastRoleRefreshAt(Long lastRoleRefreshAt) {
+        this.lastRoleRefreshAt = lastRoleRefreshAt;
+    }
+
+    public String getLastRoleRefreshResult() {
+        return lastRoleRefreshResult;
+    }
+
+    public void setLastRoleRefreshResult(String lastRoleRefreshResult) {
+        this.lastRoleRefreshResult = lastRoleRefreshResult;
     }
 }

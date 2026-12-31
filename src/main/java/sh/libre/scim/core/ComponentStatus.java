@@ -37,13 +37,14 @@ public final class ComponentStatus {
 
     /**
      * @param pendingAsyncWork the SCIM sends that wait on this node, for all components
+     * @param pendingComponentWork the SCIM sends that wait on this node, for this component
      * @param roleRefresh the role refresh state of this component on this node, or null when idle
      * @param serviceProviderConfig what this node read from {@code /ServiceProviderConfig}, or null
      */
-    public record Node(int pendingAsyncWork, String roleRefresh, Map<String, Object> serviceProviderConfig) {}
+    public record Node(int pendingAsyncWork, int pendingComponentWork, String roleRefresh, Map<String, Object> serviceProviderConfig) {}
 
     public record Status(String componentId, Lease lease, LastRun lastSync, LastRun lastReconcile,
-                         LastRun lastDriftCheck, Node node) {}
+                         LastRun lastDriftCheck, LastRun lastRoleRefresh, Node node) {}
 
     private ComponentStatus() {
     }
@@ -56,10 +57,11 @@ public final class ComponentStatus {
     // package-private for tests
     static Status read(ScimSyncLease row, String componentId, Clock clock) {
         var state = RoleRefreshScheduler.stateOf(componentId);
-        var node = new Node(ScimDispatcher.pendingAsyncWork(), state == null ? null : state.name(),
+        var node = new Node(ScimDispatcher.pendingAsyncWork(), ScimDispatcher.pendingAsyncWork(componentId),
+            state == null ? null : state.name(),
             ServerCapabilities.cachedFields(componentId));
         if (row == null) {
-            return new Status(componentId, null, null, null, null, node);
+            return new Status(componentId, null, null, null, null, null, node);
         }
         long now = clock.millis();
         Lease lease = null;
@@ -72,7 +74,8 @@ public final class ComponentStatus {
         return new Status(componentId, lease,
             lastRun(row.getLastSyncAt(), row.getLastSyncResult()),
             lastRun(row.getLastReconcileAt(), row.getLastReconcileResult()),
-            lastRun(row.getLastDriftAt(), row.getLastDriftResult()), node);
+            lastRun(row.getLastDriftAt(), row.getLastDriftResult()),
+            lastRun(row.getLastRoleRefreshAt(), row.getLastRoleRefreshResult()), node);
     }
 
     /** Stores the end of a sync run. A failure is logged, and never fails the run. */
@@ -88,6 +91,11 @@ public final class ComponentStatus {
     /** Stores the end of a drift check. A failure is logged, and never fails the check. */
     public static void recordDrift(KeycloakSessionFactory sessionFactory, String componentId, String result) {
         record(sessionFactory, componentId, "Drift", result);
+    }
+
+    /** Stores the end of a role refresh. A failure is logged, and never fails the refresh. */
+    public static void recordRoleRefresh(KeycloakSessionFactory sessionFactory, String componentId, String result) {
+        record(sessionFactory, componentId, "RoleRefresh", result);
     }
 
     private static void record(KeycloakSessionFactory sessionFactory, String componentId, String kind,

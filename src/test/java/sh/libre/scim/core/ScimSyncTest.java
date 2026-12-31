@@ -409,7 +409,6 @@ class ScimSyncTest {
             () -> true, store, Clock.systemUTC());
 
         assertThat(result).isEqualTo(RoleRefreshResult.STOPPED);
-        verifyNoInteractions(sessionFactory);
         assertThat(store.rows.get("comp-1").holder).isNull();
     }
 }

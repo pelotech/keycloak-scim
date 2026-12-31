@@ -356,16 +356,16 @@ deferred until a concrete identity provider needs it.
   result of the last sync and reconcile (from the database), and, for
   the node that answers, the pending work, the role refresh state, and
   the `/ServiceProviderConfig` fields it read.
-- **Pending work for each component.** _Open._ The status shows the
-  pending sends of the whole node, not of the component. The queues do
-  not count by component today.
+- **Pending work for each component.** _Done_ in 2.5. The status shows
+  `pendingComponentWork` next to the node total. It is still the work
+  of the node that answers.
 - **The status shows one node's `/ServiceProviderConfig`.** _Open._
   Each node reads the document on its own, at its own time. Two nodes
   can show different values for up to one hour after the server
-  changes it.
-- **The status does not store the last role refresh.** _Open._ It shows
-  only the state on the node that answers. Store its last result as
-  the sync result is stored.
+  changes it. Planned with the drift interval on all nodes, which adds
+  a cluster event that can clear the cache on each node.
+- **The status does not store the last role refresh.** _Done_ in 2.5.
+  `lastRoleRefresh` comes from the database, as `lastSync` does.
 - **Test the connection.** _Done_ in 2.2.
   `POST .../components/{id}/test-connection` sends one request with
   auth to `/ServiceProviderConfig`. It says what failed (`config`,

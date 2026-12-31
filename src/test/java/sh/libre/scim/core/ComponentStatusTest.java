@@ -28,6 +28,7 @@ class ComponentStatusTest {
         assertThat(status.lastSync()).isNull();
         assertThat(status.lastReconcile()).isNull();
         assertThat(status.lastDriftCheck()).isNull();
+        assertThat(status.lastRoleRefresh()).isNull();
         assertThat(status.node()).isNotNull();
     }
 
@@ -65,6 +66,8 @@ class ComponentStatusTest {
         row.setLastReconcileResult("removed nothing");
         row.setLastDriftAt(NOW.toEpochMilli());
         row.setLastDriftResult("users: 0 unmapped, 1 gone");
+        row.setLastRoleRefreshAt(NOW.toEpochMilli());
+        row.setLastRoleRefreshResult("finished: 2 updated users");
 
         var status = ComponentStatus.read(row, "c1", CLOCK);
 
@@ -72,6 +75,7 @@ class ComponentStatusTest {
         assertThat(status.lastSync()).isEqualTo(new ComponentStatus.LastRun("2026-01-01T00:09:00Z", "1 imported users"));
         assertThat(status.lastReconcile().result()).isEqualTo("removed nothing");
         assertThat(status.lastDriftCheck().result()).isEqualTo("users: 0 unmapped, 1 gone");
+        assertThat(status.lastRoleRefresh().result()).isEqualTo("finished: 2 updated users");
     }
 
     @Test

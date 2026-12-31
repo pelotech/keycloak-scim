@@ -136,4 +136,17 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-sync-lease-role-refresh-2.5">
+        <!-- The time and result of the last role refresh, for the status
+             endpoint. -->
+        <addColumn tableName="SCIM_SYNC_LEASE">
+            <column name="LAST_ROLE_REFRESH_AT" type="BIGINT">
+                <constraints nullable="true" />
+            </column>
+            <column name="LAST_ROLE_REFRESH_RESULT" type="VARCHAR(1000)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
+
 </databaseChangeLog>
