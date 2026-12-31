@@ -1805,11 +1805,12 @@ Set `drift-check-interval-seconds` to run the check at an interval.
   [status endpoint](#status-endpoint), and to a log line at INFO.
 - The `keycloak_scim_drift_resources` gauge is set only on the node
   that ran the check. Read it as the maximum over the nodes.
-- A save of the component reschedules the check on the node that
-  handled the save. The other nodes keep their old interval until they
-  restart, as for the LDAP reconciler. The node that runs the check
-  reads the component again, so a check that is turned off does not
-  run.
+- A save of the component reschedules the check at once on the node
+  that handled the save. Each other node reschedules it within one
+  minute: each node checks the SCIM components once a minute, and
+  schedules again a component whose schedule settings changed. This is
+  also true for the LDAP reconciler. The node that runs the check reads
+  the component again, so a check that is turned off does not run.
 
 #### Repair drift
 

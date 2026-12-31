@@ -302,9 +302,12 @@ deferred until a concrete identity provider needs it.
   A check that compares sorted pages with sorted mapping pages would
   use bounded memory, but needs a sorted list.
 - **The drift interval changes only on the node that saved it.**
-  _Open._ The other nodes keep their old schedule until they restart,
-  as for the LDAP reconciler. The task reads the component again, so a
-  check that is turned off does not run.
+  _Done_ in 2.5, for the drift check and the LDAP reconciler. Each
+  node checks the SCIM components once a minute and schedules again a
+  component whose schedule settings changed. A component that another
+  node creates or removes is scheduled or stopped in the same way. It
+  uses no cluster event: Keycloak already clears the realm cache on
+  each node when a component changes.
 - **Drift when the group list has no members.** _Done_ in 2.3. When
   the group list leaves out `members`, the check reads each mapped group
   by id, one request each.
@@ -362,8 +365,9 @@ deferred until a concrete identity provider needs it.
 - **The status shows one node's `/ServiceProviderConfig`.** _Open._
   Each node reads the document on its own, at its own time. Two nodes
   can show different values for up to one hour after the server
-  changes it. Planned with the drift interval on all nodes, which adds
-  a cluster event that can clear the cache on each node.
+  changes it. A fix needs a way to tell each node to read the document
+  again, for example a stored time that each node compares with its
+  own read.
 - **The status does not store the last role refresh.** _Done_ in 2.5.
   `lastRoleRefresh` comes from the database, as `lastSync` does.
 - **Test the connection.** _Done_ in 2.2.

@@ -35,8 +35,7 @@ import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
 import sh.libre.scim.core.ScimSync;
 import sh.libre.scim.reconcile.ReconcilerConfigValidator;
-import sh.libre.scim.reconcile.DriftScheduler;
-import sh.libre.scim.reconcile.ReconcilerScheduler;
+import sh.libre.scim.reconcile.ScheduleWatcher;
 
 
 public class ScimStorageProviderFactory
@@ -404,18 +403,14 @@ public class ScimStorageProviderFactory
 
     @Override
     public void onCreate(KeycloakSession session, org.keycloak.models.RealmModel realm, ComponentModel model) {
-        ReconcilerScheduler.scheduleIfEnabled(
-            session.getKeycloakSessionFactory(), session, realm.getId(), model);
-        DriftScheduler.scheduleIfEnabled(session.getKeycloakSessionFactory(), session, realm.getId(), model);
+        ScheduleWatcher.apply(session.getKeycloakSessionFactory(), session, realm.getId(), model);
     }
 
     @Override
     public void onUpdate(KeycloakSession session, org.keycloak.models.RealmModel realm,
                          ComponentModel oldModel, ComponentModel newModel) {
         OAuthClientCredentialsTokenSource.invalidate(newModel.getId());
-        ReconcilerScheduler.scheduleIfEnabled(
-            session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
-        DriftScheduler.scheduleIfEnabled(session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
+        ScheduleWatcher.apply(session.getKeycloakSessionFactory(), session, realm.getId(), newModel);
         if (patchStatesAreStale(oldModel, newModel)) {
             int cleared = session.getProvider(org.keycloak.connections.jpa.JpaConnectionProvider.class)
                 .getEntityManager().createNamedQuery("clearPatchStates")
@@ -454,8 +449,7 @@ public class ScimStorageProviderFactory
     @Override
     public void preRemove(KeycloakSession session, org.keycloak.models.RealmModel realm, ComponentModel model) {
         OAuthClientCredentialsTokenSource.invalidate(model.getId());
-        ReconcilerScheduler.cancel(session, model);
-        DriftScheduler.cancel(session, model);
+        ScheduleWatcher.remove(session, model);
     }
 
     @Override
@@ -820,14 +814,17 @@ public class ScimStorageProviderFactory
                 session.realms().getRealmsStream().forEach(realm ->
                     realm.getComponentsStream()
                         .filter(c -> ID.equals(c.getProviderId()))
-                        .forEach(c -> {
-                            ReconcilerScheduler.scheduleIfEnabled(factory, session, realm.getId(), c);
-                            DriftScheduler.scheduleIfEnabled(factory, session, realm.getId(), c);
-                        })
+                        .forEach(c -> ScheduleWatcher.apply(factory, session, realm.getId(), c))
                 )
             );
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Reconciler boot-time scan failed; will rely on onCreate/onUpdate/next-restart to schedule");
+            LOGGER.warnf(e, "Reconciler boot-time scan failed; the schedule watcher tries again within a minute");
+        }
+        try {
+            KeycloakModelUtils.runJobInTransaction(factory, session -> ScheduleWatcher.start(factory, session));
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Cannot start the SCIM schedule watcher; schedule changes on other nodes apply here "
+                + "only after a restart");
         }
     }
 
