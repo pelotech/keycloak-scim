@@ -297,10 +297,13 @@ deferred until a concrete identity provider needs it.
   `drift-check-interval-seconds` (0 or at least 300) runs the check on
   one node at that interval. The result goes to `lastDriftCheck` in the
   status endpoint. The endpoint still runs the check inside the request.
-- **The timed drift check holds the server's ids in memory.** _Open._
-  A check of a very large server uses memory in proportion to its size.
-  A check that compares sorted pages with sorted mapping pages would
-  use bounded memory, but needs a sorted list.
+- **The timed drift check holds the server's ids in memory.** _Done_
+  in 2.5 for a server that sorts its lists: the check merges the
+  server's pages with pages of the mappings. When the two orders
+  differ, it falls back to memory, with a note.
+- **The drift check of a server that does not sort uses memory in
+  proportion to its size.** _Open._ Pages without a sort can skip or
+  repeat a resource, so a merge is not safe.
 - **The drift interval changes only on the node that saved it.**
   _Done_ in 2.5, for the drift check and the LDAP reconciler. Each
   node checks the SCIM components once a minute and schedules again a
