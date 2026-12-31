@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "sh.libre.scim"
-version = "2.4.0" // x-release-please-version
+version = "2.5.0" // x-release-please-version
 description = "keycloak-scim"
 
 java {
