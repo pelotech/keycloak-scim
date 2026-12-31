@@ -1828,8 +1828,15 @@ and then repairs what it found:
 
 - `unmapped`: the plugin writes the mapping to the server resource, as
   a create that gets `409` adopts it. It leaves the resource if the
-  Keycloak resource is mapped already (the server has a duplicate), or
-  if the component's filters exclude it.
+  component's filters exclude it. When the Keycloak resource is mapped
+  already:
+  - If its mapped server resource is gone, the mapping moves to the
+    unmapped one (`moved`). The gone one is not created again.
+  - Else the server has a duplicate. The plugin leaves it, unless the
+    request has `duplicates=delete`. Then the plugin deletes the
+    unmapped duplicate on the server (`duplicatesDeleted`), and keeps
+    the mapping that it has. The delete ignores `users-removal`: a
+    deactivated duplicate would stay unmapped.
 - `gone`: the plugin sends a replace. The server answers `404`, and the
   plugin re-creates the resource. A mapping whose Keycloak resource is
   gone, or which is flagged as deactivated, is dropped instead, so
@@ -1840,14 +1847,16 @@ and then repairs what it found:
   members.
 
 The answer has the check, and for each type the counts `adopted`,
-`recreated`, `dropped`, `membersSent`, `skipped` and `failed`.
+`moved`, `duplicatesDeleted`, `recreated`, `dropped`, `membersSent`, `skipped` and `failed`.
 `problems` lists at most 100 skipped or failed items, with the reason.
 
 The repair has the same guard as the reconcile: if more than 10 users,
 or groups, are gone, and more than
 `ldap-reconciler-max-removal-percent` percent of the mappings, the
 repair changes nothing and answers `409`. A broken server list can make
-most resources look gone. `force=true` skips the guard.
+most resources look gone. With `duplicates=delete`, the guard counts
+the duplicates to delete in the same way. `force=true` skips the
+guard. Another value of `duplicates` gives `400`.
 
 ### The old route
 
