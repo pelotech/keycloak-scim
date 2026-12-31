@@ -3,6 +3,7 @@ package sh.libre.scim.core;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,6 +35,9 @@ public final class DriftCheck {
 
     /** The most items that a report lists for each kind. The counts are always whole. */
     static final int MAX_LISTED = 100;
+
+    /** The most Keycloak ids in one mapping query for the members of a group. */
+    static final int MEMBER_CHUNK = 500;
 
     /** One resource: its Keycloak id, or null, and its server id, or null. */
     public record Item(String keycloakId, String serverId) {}
@@ -104,39 +108,34 @@ public final class DriftCheck {
                 notes.add("The server does not sort its lists. A resource that is added or removed during the "
                     + "check can move a page, so some results can be wrong. Run the check again to confirm.");
             }
-            Map<String, String> userKcByServer = mappings(client, realm, model, "User");
             Part users = null;
-            if (settings.usersEnabled()) {
-                var listed = listAll(client, "Users", User.class, sorted,
-                    u -> new Listed(u.getId().orElse(null), u.getExternalId().orElse(null), null));
-                users = compare(listed, userKcByServer, id -> session.users().getUserById(realm, id) != null, null,
-                    maxListed);
-            }
             Part groups = null;
-            if (settings.groupsEnabled()) {
-                var listed = listAll(client, "Groups", Group.class, sorted, DriftCheck::listedGroup);
-                var groupMappings = mappings(client, realm, model, "Group");
-                boolean hasMembers = listed.stream().anyMatch(l -> l.members() != null);
-                if (!hasMembers && !listed.isEmpty()) {
-                    int reads = readMembers(client, listed, groupMappings);
-                    notes.add("The server's group list has no members attribute, so the check read each mapped "
-                        + "group by id (" + reads + " requests).");
-                    hasMembers = true;
-                }
-                Map<String, String> serverByKcUser = new HashMap<>();
-                userKcByServer.forEach((server, kc) -> serverByKcUser.put(kc, server));
-                Function<String, Set<String>> expected = hasMembers ? kcGroupId -> {
-                    var group = session.groups().getGroupById(realm, kcGroupId);
-                    if (group == null) {
-                        return Set.of();
+            boolean streamed = false;
+            if (sorted) {
+                try {
+                    if (settings.usersEnabled()) {
+                        users = streamUsers(session, realm, model, client, maxListed);
                     }
-                    return session.users().getGroupMembersStream(realm, group)
-                        .map(u -> serverByKcUser.get(u.getId()))
-                        .filter(java.util.Objects::nonNull)
-                        .collect(Collectors.toSet());
-                } : null;
-                groups = compare(listed, groupMappings,
-                    id -> session.groups().getGroupById(realm, id) != null, expected, maxListed);
+                    if (settings.groupsEnabled()) {
+                        groups = streamGroups(session, realm, model, client, notes, maxListed);
+                    }
+                    streamed = true;
+                } catch (OrderMismatch e) {
+                    notes.add("The server and the database do not sort the ids in the same order (" + e.getMessage()
+                        + "), so the check read all ids into memory.");
+                    users = null;
+                    groups = null;
+                }
+            }
+            if (!streamed) {
+                Map<String, String> userKcByServer = mappings(client, realm, model, "User");
+                if (settings.usersEnabled()) {
+                    users = compareInMemory(session, realm, client, sorted, userKcByServer, maxListed);
+                }
+                if (settings.groupsEnabled()) {
+                    groups = compareGroupsInMemory(session, realm, model, client, sorted, notes, userKcByServer,
+                        maxListed);
+                }
             }
             var report = new Report(true, null, sorted, users, groups, notes, millis(start));
             ScimMetrics.recordDrift(realm.getName(), model.getId(), report);
@@ -147,6 +146,271 @@ public final class DriftCheck {
             ComponentStatus.recordDrift(session.getKeycloakSessionFactory(), model.getId(), summary(report));
             return report;
         }
+    }
+
+    /** The old compare of the users: all server ids and all mappings in memory. */
+    private static Part compareInMemory(KeycloakSession session, RealmModel realm, ScimClient client, boolean sorted,
+                                        Map<String, String> userKcByServer, int maxListed) {
+        var listed = listAll(client, "Users", User.class, sorted,
+            u -> new Listed(u.getId().orElse(null), u.getExternalId().orElse(null), null));
+        return compare(listed, userKcByServer, id -> session.users().getUserById(realm, id) != null, null,
+            maxListed);
+    }
+
+    /** The old compare of the groups: all server groups, their members, and all mappings in memory. */
+    private static Part compareGroupsInMemory(KeycloakSession session, RealmModel realm, ComponentModel model,
+                                              ScimClient client, boolean sorted, List<String> notes,
+                                              Map<String, String> userKcByServer, int maxListed) {
+        var listed = listAll(client, "Groups", Group.class, sorted, DriftCheck::listedGroup);
+        var groupMappings = mappings(client, realm, model, "Group");
+        boolean hasMembers = listed.stream().anyMatch(l -> l.members() != null);
+        if (!hasMembers && !listed.isEmpty()) {
+            int reads = readMembers(client, listed, groupMappings);
+            notes.add("The server's group list has no members attribute, so the check read each mapped "
+                + "group by id (" + reads + " requests).");
+            hasMembers = true;
+        }
+        Map<String, String> serverByKcUser = new HashMap<>();
+        userKcByServer.forEach((server, kc) -> serverByKcUser.put(kc, server));
+        Function<String, Set<String>> expected = hasMembers ? kcGroupId -> {
+            var group = session.groups().getGroupById(realm, kcGroupId);
+            if (group == null) {
+                return Set.of();
+            }
+            return session.users().getGroupMembersStream(realm, group)
+                .map(u -> serverByKcUser.get(u.getId()))
+                .filter(java.util.Objects::nonNull)
+                .collect(Collectors.toSet());
+        } : null;
+        return compare(listed, groupMappings,
+            id -> session.groups().getGroupById(realm, id) != null, expected, maxListed);
+    }
+
+    /**
+     * Thrown when the server ids or the mapping rows do not come in ascending
+     * {@link String#compareTo} order. Then a merge would give wrong results.
+     */
+    static final class OrderMismatch extends RuntimeException {
+        OrderMismatch(String message) {
+            super(message, null, false, false);
+        }
+    }
+
+    /** Compares the users page by page. Memory holds about one page of each side. */
+    private static Part streamUsers(KeycloakSession session, RealmModel realm, ComponentModel model,
+                                    ScimClient client, int maxListed) {
+        var server = serverIds(client, "Users", User.class,
+            u -> new Listed(u.getId().orElse(null), u.getExternalId().orElse(null), null));
+        return merge(server, mappingRows(client.getEM(), realm.getId(), model.getId(), "User", pageSize(client)),
+            id -> session.users().getUserById(realm, id) != null, null, maxListed);
+    }
+
+    /**
+     * Compares the groups page by page. Memory holds about one page of each
+     * side, and the members of one group. A mapped group that the list gives
+     * with no members attribute is read by id.
+     */
+    private static Part streamGroups(KeycloakSession session, RealmModel realm, ComponentModel model,
+                                     ScimClient client, List<String> notes, int maxListed) {
+        var em = client.getEM();
+        var retry = client.registry.retry("get");
+        int[] reads = {0};
+        MembersDiffer differ = (listed, kcGroupId) -> {
+            Set<String> onServer = listed.members();
+            if (onServer == null) {
+                reads[0]++;
+                WireResult<Group> response = client.sendRetried("Group", "get", retry,
+                    () -> ScimWire.get("Groups", listed.serverId()), Group.class);
+                if (response.status() == 404) {
+                    return false;
+                }
+                if (!response.isOk() || response.resource() == null) {
+                    throw new InvalidResponseFromScimEndpointException(response.status(),
+                        "get Groups/" + listed.serverId() + ": " + response.detail());
+                }
+                var read = listedGroup(response.resource()).members();
+                onServer = read == null ? Set.of() : read;
+            }
+            return !onServer.equals(mappedMembers(session, realm, model, em, kcGroupId));
+        };
+        var server = serverIds(client, "Groups", Group.class, DriftCheck::listedGroup);
+        var part = merge(server, mappingRows(em, realm.getId(), model.getId(), "Group", pageSize(client)),
+            id -> session.groups().getGroupById(realm, id) != null, differ, maxListed);
+        if (reads[0] > 0) {
+            notes.add(reads[0] + " mapped groups had no members attribute in the server's list, so the check "
+                + "read them by id.");
+        }
+        return part;
+    }
+
+    /** The server ids of the mapped members of a Keycloak group. */
+    private static Set<String> mappedMembers(KeycloakSession session, RealmModel realm, ComponentModel model,
+                                             jakarta.persistence.EntityManager em, String kcGroupId) {
+        var group = session.groups().getGroupById(realm, kcGroupId);
+        if (group == null) {
+            return Set.of();
+        }
+        var out = new HashSet<String>();
+        var chunk = new ArrayList<String>(MEMBER_CHUNK);
+        Runnable flush = () -> {
+            if (!chunk.isEmpty()) {
+                out.addAll(em.createNamedQuery("findExternalIdsByIds", String.class)
+                    .setParameter("realmId", realm.getId())
+                    .setParameter("componentId", model.getId())
+                    .setParameter("type", "User")
+                    .setParameter("ids", chunk)
+                    .getResultList());
+                chunk.clear();
+            }
+        };
+        session.users().getGroupMembersStream(realm, group).forEach(u -> {
+            chunk.add(u.getId());
+            if (chunk.size() == MEMBER_CHUNK) {
+                flush.run();
+            }
+        });
+        flush.run();
+        return out;
+    }
+
+    /** Whether the members of a mapped server group differ from Keycloak's. */
+    @FunctionalInterface
+    interface MembersDiffer {
+        boolean test(Listed listed, String kcGroupId);
+    }
+
+    /**
+     * Merges the server resources and the mapping rows, both in ascending
+     * server id order. It gives the same part as {@link #compare} for the
+     * same data.
+     *
+     * @param mappings the mapping rows, as Keycloak id and server id
+     * @param differ for a mapped group, whether its members differ; null to skip
+     * @throws OrderMismatch when a side is not in strictly ascending order
+     */
+    // package-private for tests
+    static Part merge(Iterator<Listed> server, Iterator<Item> mappings, Predicate<String> keycloakHas,
+                      MembersDiffer differ, int maxListed) {
+        var serverSide = new Ascending<>(server, Listed::serverId, "server");
+        var mappingSide = new Ascending<>(mappings, Item::serverId, "database");
+        var unmapped = new ArrayList<Item>();
+        var gone = new ArrayList<Item>();
+        var differList = new ArrayList<Item>();
+        int onServer = 0;
+        int mappingCount = 0;
+        int unmappedCount = 0;
+        int goneCount = 0;
+        int differCount = 0;
+        Listed s = serverSide.next();
+        Item m = mappingSide.next();
+        while (s != null || m != null) {
+            int c = s == null ? 1 : m == null ? -1 : s.serverId().compareTo(m.serverId());
+            if (c < 0) {
+                onServer++;
+                if (s.externalId() != null && keycloakHas.test(s.externalId())) {
+                    unmappedCount++;
+                    addListed(unmapped, new Item(s.externalId(), s.serverId()), maxListed);
+                }
+                s = serverSide.next();
+            } else if (c > 0) {
+                mappingCount++;
+                goneCount++;
+                addListed(gone, m, maxListed);
+                m = mappingSide.next();
+            } else {
+                onServer++;
+                mappingCount++;
+                if (differ != null && differ.test(s, m.keycloakId())) {
+                    differCount++;
+                    addListed(differList, m, maxListed);
+                }
+                s = serverSide.next();
+                m = mappingSide.next();
+            }
+        }
+        return new Part(onServer, mappingCount, unmappedCount, unmapped, goneCount, gone,
+            differ == null ? null : differCount, differ == null ? null : differList);
+    }
+
+    /** Gives the items with a key, in order, and throws when a key is not above the one before. */
+    private static final class Ascending<T> {
+        private final Iterator<T> items;
+        private final Function<T, String> key;
+        private final String side;
+        private String last;
+
+        Ascending(Iterator<T> items, Function<T, String> key, String side) {
+            this.items = items;
+            this.key = key;
+            this.side = side;
+        }
+
+        /** The next item with a key, or null at the end. */
+        T next() {
+            while (items.hasNext()) {
+                T item = items.next();
+                String k = key.apply(item);
+                if (k == null) {
+                    continue;
+                }
+                if (last != null && k.compareTo(last) <= 0) {
+                    throw new OrderMismatch("the " + side + " gave " + k + " after " + last);
+                }
+                last = k;
+                return item;
+            }
+            return null;
+        }
+    }
+
+    /** The mapping rows of a type, in ascending server id order, one page at a time. */
+    // package-private for tests
+    static Iterator<Item> mappingRows(jakarta.persistence.EntityManager em, String realmId, String componentId,
+                                      String type, int pageSize) {
+        return new Iterator<>() {
+            private final java.util.ArrayDeque<Item> page = new java.util.ArrayDeque<>();
+            private String after;
+            private boolean end;
+
+            @Override
+            public boolean hasNext() {
+                if (page.isEmpty() && !end) {
+                    // No "> ''" for the first page: some databases read '' as null.
+                    // shortcut: with a case-insensitive collation, "> :after" can skip a server id that
+                    // differs from the last one only in case; add the row id to the key if a server does that.
+                    var query = em.createNamedQuery(after == null ? "findMappingPage" : "findMappingPageAfter",
+                            Object[].class)
+                        .setParameter("realmId", realmId)
+                        .setParameter("componentId", componentId)
+                        .setParameter("type", type)
+                        .setMaxResults(pageSize);
+                    if (after != null) {
+                        query.setParameter("after", after);
+                    }
+                    var rows = query.getResultList();
+                    for (Object[] row : rows) {
+                        page.add(new Item((String) row[1], (String) row[0]));
+                    }
+                    end = rows.size() < pageSize;
+                    if (!rows.isEmpty()) {
+                        after = (String) rows.get(rows.size() - 1)[0];
+                    }
+                }
+                return !page.isEmpty();
+            }
+
+            @Override
+            public Item next() {
+                if (!hasNext()) {
+                    throw new java.util.NoSuchElementException();
+                }
+                return page.poll();
+            }
+        };
+    }
+
+    private static int pageSize(ScimClient client) {
+        return ScimSettings.of(client.model).syncImportPageSize();
     }
 
     /** One line for a log and the status endpoint: the counts, or the failure. */
@@ -275,30 +539,56 @@ public final class DriftCheck {
 
     private static <S extends ResourceNode> List<Listed> listAll(ScimClient client, String endpoint, Class<S> type,
                                                                  boolean sorted, Function<S, Listed> read) {
-        var retry = client.registry.retry("list");
-        int pageSize = ScimSettings.of(client.model).syncImportPageSize();
         var out = new ArrayList<Listed>();
-        long startIndex = 1;
-        while (true) {
-            long start = startIndex;
-            var request = ScimWire.list(endpoint, start, pageSize, sorted);
-            WireResult<ListResponse<S>> response = client.auth.sendWithAuthRefresh(() -> retry.executeSupplier(
-                () -> ScimWire.parseList(request, client.transport().send(request, client.timeouts), type)),
-                WireResult::status);
-            if (!response.isOk() || response.resource() == null) {
-                throw new InvalidResponseFromScimEndpointException(response.status(),
-                    "list " + endpoint + " from " + start + ": " + response.detail());
+        pages(client, endpoint, type, sorted, read).forEachRemaining(out::add);
+        return out;
+    }
+
+    /** The server resources in ascending id order, one page at a time. */
+    private static <S extends ResourceNode> Iterator<Listed> serverIds(ScimClient client, String endpoint,
+                                                                       Class<S> type, Function<S, Listed> read) {
+        return pages(client, endpoint, type, true, read);
+    }
+
+    /** The server resources, read one page at a time when the caller asks for the next one. */
+    private static <S extends ResourceNode> Iterator<Listed> pages(ScimClient client, String endpoint, Class<S> type,
+                                                                   boolean sorted, Function<S, Listed> read) {
+        var retry = client.registry.retry("list");
+        int pageSize = pageSize(client);
+        return new Iterator<>() {
+            private final java.util.ArrayDeque<Listed> page = new java.util.ArrayDeque<>();
+            private Long startIndex = 1L;
+
+            @Override
+            public boolean hasNext() {
+                while (page.isEmpty() && startIndex != null) {
+                    long start = startIndex;
+                    var request = ScimWire.list(endpoint, start, pageSize, sorted);
+                    WireResult<ListResponse<S>> response = client.auth.sendWithAuthRefresh(() -> retry.executeSupplier(
+                        () -> ScimWire.parseList(request, client.transport().send(request, client.timeouts), type)),
+                        WireResult::status);
+                    if (!response.isOk() || response.resource() == null) {
+                        throw new InvalidResponseFromScimEndpointException(response.status(),
+                            "list " + endpoint + " from " + start + ": " + response.detail());
+                    }
+                    var listResponse = response.resource();
+                    for (S resource : listResponse.getListedResources()) {
+                        page.add(read.apply(resource));
+                    }
+                    var next = ScimWire.nextStartIndex(start, listResponse);
+                    startIndex = next.isEmpty() ? null : next.getAsLong();
+                }
+                return !page.isEmpty();
             }
-            var page = response.resource();
-            for (S resource : page.getListedResources()) {
-                out.add(read.apply(resource));
+
+            @Override
+            public Listed next() {
+                if (!hasNext()) {
+                    throw new java.util.NoSuchElementException();
+                }
+                return page.poll();
             }
-            var next = ScimWire.nextStartIndex(start, page);
-            if (next.isEmpty()) {
-                return out;
-            }
-            startIndex = next.getAsLong();
-        }
+        };
     }
 
     private static void addListed(List<Item> list, Item item, int maxListed) {

@@ -1787,8 +1787,17 @@ Without `sort.supported` in the server's `/ServiceProviderConfig`, a
 resource that is added or removed during the check can move a page.
 Then `sorted` is `false`, and a note says to run the check again.
 
-The check holds the server's ids in memory, and it runs inside the
-admin request. On a large server, it can take minutes. A failed list
+When the server sorts its lists, the check reads the server's list and
+the mappings side by side, one page of each at a time. Its memory then
+holds about one page of each, and the members of one group. Both sides
+must come in the same order. When they do not, for example because the
+database sorts upper and lower case in a different way, the check
+starts again with all ids in memory, and a note says so. Without
+`sort.supported`, the check always holds the server's ids and the
+mappings in memory.
+
+The check runs inside the admin request. On a large server, it can
+take minutes. A failed list
 request gives `502`, with `complete: false` and the `error`.
 
 #### Run the check in the background

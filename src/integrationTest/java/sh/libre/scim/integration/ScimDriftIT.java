@@ -203,4 +203,34 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals(0, again.path("unmapped").asInt(), "the repair left no unmapped user, got: " + again);
         assertEquals(0, again.path("gone").asInt(), "the repair left no gone mapping, got: " + again);
     }
+
+    @Test
+    void aSortedServerThatSendsIdsOutOfOrderIsComparedInMemory() throws Exception {
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "sort": {"supported": true}, "filter": {"supported": true, "maxResults": 100}}""")));
+        var r = newRealmWithScimAndLdap();
+        String componentId = scimComponent(r.realm()).getId();
+        String alice = createAdminUser(r.realm(), "order-alice", "order-alice@test.local");
+        String bob = createAdminUser(r.realm(), "order-bob", "order-bob@test.local");
+        sendWithRemoteId(r.name(), componentId, alice, "srv-a");
+        sendWithRemoteId(r.name(), componentId, bob, "srv-b");
+        // Upper case sorts before lower case in Java, so "srv-b" before "SRV-C" is out of order.
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(userList("srv-a", alice, "srv-b", bob, "SRV-C", "not-a-keycloak-id"))));
+
+        var body = JSON.readTree(post(r.name(), "components/" + componentId + "/drift").body());
+
+        var users = body.path("users");
+        assertEquals(3, users.path("onServer").asInt(), "got: " + body);
+        assertEquals(0, users.path("unmapped").asInt(), "got: " + body);
+        assertEquals(0, users.path("gone").asInt(), "got: " + body);
+        assertTrue(body.path("notes").toString().contains("do not sort the ids in the same order"),
+            "the note says why the check used memory, got: " + body);
+    }
 }
