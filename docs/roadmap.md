@@ -264,9 +264,18 @@ deferred until a concrete identity provider needs it.
   `replace-if-match=true` sends `If-Match` on each user and group PUT
   when the server has ETags. A `412` reads the resource, logs and counts
   the conflict (`keycloak_scim_conflicts_total`), and sends the PUT again.
-- **`If-Match` on PATCH and `/Bulk`.** _Open._ A PATCH and a `/Bulk`
-  replace send no `If-Match`. A chain of member PATCHes would need the
-  version of each answer.
+- **`If-Match` on PATCH and `/Bulk`.** _Done_ in 2.5.
+  `patch-if-match=true` sends `If-Match` on a user or group PATCH, and
+  reads the resource when the answer has no version. A `/Bulk` operation
+  sends `version`, and a `412` in it sends that user again on its own.
+  The answer to a member PATCH gives the next version, so the plugin's
+  own member change is not a conflict.
+- **`If-Match` on member PATCHes.** _Open._ A member PATCH, the more
+  PATCHes of a large group, and a deactivate send no `If-Match`. A
+  server change just before one of them is not seen as a conflict. A
+  `/Bulk` answer or a member PATCH answer with no version clears it, and
+  the next write sends no `If-Match`. Read the version then, if servers
+  do that.
 - **A choice to keep the server's change.** _Open._ On `412`, the
   Keycloak state always wins. A mode that keeps the server's change
   would need a way to tell an admin which resources differ, for example

@@ -23,6 +23,7 @@ import org.keycloak.common.util.MultivaluedHashMap;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -232,6 +233,90 @@ class ScimConformanceIT extends IntegrationTestBase {
         awaitEmail(t, id, "conf-erin-3@test.local");
         awaitScimIdle();
         assertEquals(1.0, scimMetrics().get(series), "still one conflict, in " + scimMetrics());
+    }
+
+    @Test
+    void aPatchAfterAServerEditGets412AndSendsAllAttributesAgain() throws Exception {
+        // This server answers a PATCH with 204, so the plugin reads the version after each PATCH.
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch");
+            cfg.putSingle(ScimSettings.USERS_PATCH_CHANGED_ONLY, "true");
+            cfg.putSingle(ScimSettings.PATCH_IF_MATCH, "true");
+        });
+        String series = conflicts(t, "User");
+        String id = createAdminUser(t.realm(), "conf-gil", "conf-gil@test.local");
+        String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
+        var user = t.realm().users().get(id);
+        var rep = user.toRepresentation();
+        rep.setFirstName("Gil");
+        user.update(rep);
+        await().atMost(30, SECONDS).untilAsserted(() -> assertEquals("Gil",
+            awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("name").path("givenName").asText()));
+        awaitScimIdle();
+
+        serverPatch(t.name(), "/Users/" + serverId,
+            "{\"op\": \"replace\", \"path\": \"name.givenName\", \"value\": \"Edited\"}");
+
+        // Only the email changed in Keycloak, but the 412 makes the PATCH full.
+        updateEmail(t, id, "conf-gil-2@test.local");
+        awaitEmail(t, id, "conf-gil-2@test.local");
+        awaitScimIdle();
+        assertEquals(1.0, scimMetrics().get(series), "one conflict, in " + scimMetrics());
+        assertEquals("Gil", awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"")
+            .path("name").path("givenName").asText(), "the Keycloak value is back");
+
+        updateEmail(t, id, "conf-gil-3@test.local");
+        awaitEmail(t, id, "conf-gil-3@test.local");
+        awaitScimIdle();
+        assertEquals(1.0, scimMetrics().get(series), "still one conflict, in " + scimMetrics());
+    }
+
+    @Test
+    void aMemberPatchIsNotAConflictForTheNextGroupPatch() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
+            cfg.putSingle(ScimSettings.PATCH_IF_MATCH, "true");
+        });
+        String series = conflicts(t, "Group");
+        String userId = createAdminUser(t.realm(), "conf-hal", "conf-hal@test.local");
+        awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"");
+        String groupId = createGroup(t.realm(), "conf-hal-group");
+        awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+
+        t.realm().users().get(userId).joinGroup(groupId);
+        await().atMost(30, SECONDS).untilAsserted(() -> assertEquals(1,
+            awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"").path("members").size()));
+        awaitScimIdle();
+
+        var group = t.realm().groups().group(groupId);
+        var rep = group.toRepresentation();
+        rep.setName("conf-hal-renamed");
+        group.update(rep);
+        await().atMost(30, SECONDS).untilAsserted(() -> assertEquals("conf-hal-renamed",
+            awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"").path("displayName").asText()));
+        awaitScimIdle();
+        assertNull(scimMetrics().get(series), "no conflict, in " + scimMetrics());
+    }
+
+    @Test
+    void aBulkReplaceAfterAServerEditGets412AndSendsTheKeycloakStateAgain() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
+            cfg.putSingle(ScimSettings.USERS_BULK_REPLACE, "true");
+            cfg.putSingle(ScimSettings.REPLACE_IF_MATCH, "true");
+        });
+        String series = conflicts(t, "User");
+        String id = createAdminUser(t.realm(), "conf-ida", "conf-ida@test.local");
+        String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();
+        serverPatch(t.name(), "/Users/" + serverId,
+            "{\"op\": \"replace\", \"path\": \"emails\", \"value\": [{\"value\": \"edited@test.local\"}]}");
+        awaitScimIdle();
+
+        var result = t.realm().userStorage().syncUsers(t.componentId(), "triggerFullSync");
+
+        assertEquals(0, result.getFailed(), "sync: " + result.getStatus());
+        awaitEmail(t, id, "conf-ida@test.local");
+        assertEquals(1.0, scimMetrics().get(series), "one conflict, in " + scimMetrics());
     }
 
     @Test
@@ -465,6 +550,11 @@ class ScimConformanceIT extends IntegrationTestBase {
         assertEquals(0, groups.path("unmapped").asInt(), "got: " + groups);
         assertEquals(0, groups.path("gone").asInt(), "got: " + groups);
         assertEquals(0, groups.path("membersDiffer").asInt(), "got: " + groups);
+    }
+
+    private static String conflicts(Tenant t, String resource) {
+        return "keycloak_scim_conflicts_total{component=\"" + t.componentId()
+            + "\",realm=\"" + t.name() + "\",resource=\"" + resource + "\"}";
     }
 
     private static void updateEmail(Tenant t, String userId, String email) {
