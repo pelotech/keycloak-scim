@@ -11,6 +11,7 @@ ScimBulkReplaceIT 7
 ScimBulkUserCreateIT 41
 ScimChangedSyncIT 12
 ScimComponentStatusIT 10
+ScimConcurrentAdminIT 50
 ScimConfigKeysIT 8
 ScimConformanceIT 65
 ScimConnectionReuseIT 3
@@ -40,6 +41,7 @@ ScimReconcileGuardIT 25
 ScimReconcileThresholdIT 2
 ScimRecreateRemoteIdIT 3
 ScimResilienceIT 5
+ScimRestartIT 90
 ScimRoleAndWorkflowEventsIT 3
 ScimSendAllIT 6
 ScimSendNowIT 10

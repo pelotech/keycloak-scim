@@ -655,6 +655,12 @@ also stops endpoints that call commit themselves from saving the change.
 This fixes an earlier gap: the rollback-only flag alone could leave an
 admin edit committed against the configured setting.
 
+The send runs before the commit, so two admin changes to the same user
+at the same time can reach the server in the other order than they
+commit. The server then keeps the older value. The event clears the body
+hash of the user, so the next changed-users sync or role refresh sends
+the Keycloak value again.
+
 LDAP import workers send SCIM requests after the import commits, so
 `admin-on-failure` cannot undo that import. A sync never undoes. It
 follows `sync-on-failure` below.

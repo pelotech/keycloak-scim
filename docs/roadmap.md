@@ -217,6 +217,13 @@ deferred until a concrete identity provider needs it.
   failed sends stay visible for an admin to retry, and coalescing
   across the cluster becomes a query. This changes the architecture, so
   it is for a major version.
+- **Two admin changes to one user can arrive out of order.** _Open,
+  planned with the outbox._ An admin change sends inside the request,
+  before the commit. When two requests for the same user overlap, the
+  server can get the older value last. The event clears the body hash,
+  so the next changed-users sync or role refresh sends the Keycloak
+  value again (`ScimConcurrentAdminIT`). An outbox sends after the
+  commit, from the stored state.
 - **Token-endpoint 5xx/429 retry.** _Done._ `HttpTokenMinter` mints
   tokens outside the SCIM retry path, and used to throw a bare
   `RuntimeException` on any failure. Now
@@ -481,8 +488,15 @@ deferred until a concrete identity provider needs it.
 Coverage that did not make the bar for 1.0.0, but is reasonable to
 add:
 
-- Persistence across Keycloak restart
-- Concurrent admin operations against the same component
+- **Persistence across Keycloak restart.** _Done_ in 2.5.
+  `ScimRestartIT`: a second Keycloak on the same database, after the
+  first one stops, updates and deletes the same server user, and shows
+  the sync result of the first one.
+- **Concurrent admin operations against the same component.** _Done_ in
+  2.5. `ScimConcurrentAdminIT`: a full sync while admins create and
+  update users, and two admins that update the same user, end with the
+  Keycloak values on scim2-server. It found that overlapping changes to
+  one user can arrive out of order (see Resilience).
 - **LDAP-side auth failures.** _Done_ in 2.5.
   `ScimLdapAuthFailureIT`: a wrong user password, and a wrong bind
   credential for a sync, a read and a login, send no SCIM change, and
