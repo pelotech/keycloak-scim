@@ -12,7 +12,7 @@ ScimBulkUserCreateIT 41
 ScimChangedSyncIT 12
 ScimComponentStatusIT 10
 ScimConfigKeysIT 8
-ScimConformanceIT 60
+ScimConformanceIT 65
 ScimConnectionReuseIT 3
 ScimCriticalPathRollbackIT 28
 ScimDeactivateReconcileIT 19
@@ -25,6 +25,7 @@ ScimGroupCoalesceIT 16
 ScimGroupLockIT 40
 ScimGroupPropagationIT 20
 ScimGroupReconcileIT 6
+ScimLdapAuthFailureIT 15
 ScimLdapGroupMembershipIT 13
 ScimLdapRoleMappingIT 2
 ScimMetricsIT 2
@@ -48,5 +49,6 @@ ScimSyncLeaseIT 61
 ScimSyncLeaseStaleIT 20
 ScimSyncStopOnErrorIT 4
 ScimTestConnectionIT 14
+ScimTlsIT 45
 ScimVaultIT 2
 ShadedJarContentsIT 0

@@ -483,9 +483,23 @@ add:
 
 - Persistence across Keycloak restart
 - Concurrent admin operations against the same component
-- LDAP-side auth failures
-- TLS certificate validation paths
-- Long usernames / special-character payloads
+- **LDAP-side auth failures.** _Done_ in 2.5.
+  `ScimLdapAuthFailureIT`: a wrong user password, and a wrong bind
+  credential for a sync, a read and a login, send no SCIM change, and
+  Keycloak keeps the user. The test uses `users-removal=delete`.
+- **TLS certificate validation paths.** _Done_ in 2.5. `ScimTlsIT` runs
+  a Keycloak that trusts two test certificates through
+  `truststore-paths`. A trusted certificate for the host passes the test
+  connection and sends the user. A trusted certificate for another host
+  name, and a certificate that Keycloak does not trust, give the `tls`
+  problem.
+- **Long usernames / special-character payloads.** _Done_ in 2.5, in
+  `ScimConformanceIT`. A 255-character user name with a `+` is adopted
+  on `409` through a `userName` filter, with Unicode and an apostrophe
+  in the name. A group name with quotes, a backslash, brackets and
+  Unicode reaches the server as it is, a filter on it finds it, and the
+  drift check is clean. Keycloak does not allow an apostrophe in a user
+  name.
 - **Tests against real SCIM servers.** _Partly done_ in 2.3.
   `ScimConformanceIT` runs on each CI run against scim2-server, an
   open-source server that checks each request against RFC 7643 and
