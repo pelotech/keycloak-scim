@@ -146,6 +146,9 @@ public final class ScimSync {
                 // Inside the try, so a throw here still releases.
                 lease.startHeartbeat();
             }
+            if (!changedOnly && doRefresh && users && s.usersPatchChangedOnly()) {
+                clearPatchStates(sessionFactory, realmId, model);
+            }
             runStages(sessionFactory, realmId, model, clock, result, lease::reportProgress, lost,
                 doImport, doRefresh, users, groups, changedOnly ? RefreshMode.CHANGED : RefreshMode.FULL);
         } finally {
@@ -155,6 +158,30 @@ public final class ScimSync {
             ComponentStatus.recordSync(sessionFactory, model.getId(), result.getStatus());
         }
         return result;
+    }
+
+    /**
+     * Clears the stored PATCH states of a component, so each user PATCH of a
+     * full sync sends all attributes again. A server edit to an attribute
+     * that did not change in Keycloak is then overwritten.
+     * A failed clear only logs: the sync then sends the changes, as before.
+     */
+    private static void clearPatchStates(KeycloakSessionFactory sessionFactory, String realmId,
+                                         ComponentModel model) {
+        try {
+            KeycloakModelUtils.runJobInTransaction(sessionFactory, session -> {
+                int cleared = session.getProvider(org.keycloak.connections.jpa.JpaConnectionProvider.class)
+                    .getEntityManager().createNamedQuery("clearPatchStates")
+                    .setParameter("realmId", realmId)
+                    .setParameter("componentId", model.getId())
+                    .executeUpdate();
+                LOGGER.infof("Full sync of component %s: cleared the PATCH state of %d users; "
+                    + "each PATCH sends all attributes", model.getId(), cleared);
+            });
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "Full sync of component %s could not clear the PATCH states; "
+                + "it sends only the changed attributes", model.getId());
+        }
     }
 
     /**
