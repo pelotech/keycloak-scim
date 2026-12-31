@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.5.0](https://github.com/pelotech/keycloak-scim/compare/v2.4.0...v2.5.0) (2026-12-31)
+
+
+### Features
+
+* apply schedule settings saved on another node within one minute ([#171](https://github.com/pelotech/keycloak-scim/issues/171)) ([988149c](https://github.com/pelotech/keycloak-scim/commit/988149c2905ff6a184698582c18ee258d15ef596))
+* compare a sorted server with the mappings page by page in the drift check ([#172](https://github.com/pelotech/keycloak-scim/issues/172)) ([b217e37](https://github.com/pelotech/keycloak-scim/commit/b217e371499ff9752d0e8733b5a3f0f8d951bb2d))
+* repair a server duplicate in the drift repair ([#173](https://github.com/pelotech/keycloak-scim/issues/173)) ([7aa768a](https://github.com/pelotech/keycloak-scim/commit/7aa768a9129f299b3dc038d9dcd7b4b1129acabb))
+* send all user attributes again in a full sync ([#166](https://github.com/pelotech/keycloak-scim/issues/166)) ([79a448e](https://github.com/pelotech/keycloak-scim/commit/79a448e54bd4bb0a922ae1c8645a7b55497538ae))
+* send If-Match on PATCH and in /Bulk replaces ([#174](https://github.com/pelotech/keycloak-scim/issues/174)) ([b5f7dad](https://github.com/pelotech/keycloak-scim/commit/b5f7dad9e15e33aad209516b2e728eb1154b2bf7))
+* show the last role refresh and the pending work of each component in the status ([#170](https://github.com/pelotech/keycloak-scim/issues/170)) ([09eecca](https://github.com/pelotech/keycloak-scim/commit/09eecca0ff6c4d755fb51d1d75917456bc14b6ff))
+
+
+### Tests
+
+* check a Keycloak restart and concurrent admin changes ([#169](https://github.com/pelotech/keycloak-scim/issues/169)) ([784e3c3](https://github.com/pelotech/keycloak-scim/commit/784e3c3a8792dc2876f9297218abb9968297ae0f))
+* check TLS, LDAP auth failures and special-character names ([#168](https://github.com/pelotech/keycloak-scim/issues/168)) ([1faedef](https://github.com/pelotech/keycloak-scim/commit/1faedefc427d636db340f303cf9b4c57ee8b580e))
+
 ## [2.4.0](https://github.com/pelotech/keycloak-scim/compare/v2.3.0...v2.4.0) (2026-12-30)
 
 
