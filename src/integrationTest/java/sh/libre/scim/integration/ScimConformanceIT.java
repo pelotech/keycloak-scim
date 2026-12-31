@@ -7,16 +7,12 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.keycloak.admin.client.resource.RealmResource;
 import org.keycloak.representations.idm.RealmRepresentation;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
 import sh.libre.scim.config.ScimSettings;
 
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -41,28 +37,21 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ScimConformanceIT extends IntegrationTestBase {
 
-    private static final String IMAGE = "ghcr.io/python-scim/scim2-server:0.11.0";
-    private static final String TOKEN = "conformance-token";
+    private static final String TOKEN = Scim2Server.TOKEN;
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
 
-    private static GenericContainer<?> server;
+    private static Scim2Server server;
 
     @BeforeAll
     static void startServer() {
-        server = new GenericContainer<>(IMAGE)
-            .withNetwork(network)
-            .withNetworkAliases("scim2")
-            .withExposedPorts(8080)
-            .withCommand("--port", "8080", "--bearer-token", TOKEN, "--dynamic-tenants")
-            .waitingFor(Wait.forListeningPort());
-        server.start();
+        server = new Scim2Server(network, "scim2");
     }
 
     @AfterAll
     static void stopServer() {
         if (server != null) {
-            server.stop();
+            server.close();
         }
     }
 
@@ -77,7 +66,7 @@ class ScimConformanceIT extends IntegrationTestBase {
         admin().realms().create(rep);
         RealmResource realm = admin().realm(name);
         addScimStorageProvider(realm, cfg -> {
-            cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + name);
+            cfg.putSingle(ScimSettings.ENDPOINT, server.endpoint(name));
             cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
             cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
             customizer.accept(cfg);
@@ -90,33 +79,15 @@ class ScimConformanceIT extends IntegrationTestBase {
 
     private static HttpResponse<String> serverRequest(String method, String tenant, String path, String body)
             throws Exception {
-        var builder = HttpRequest.newBuilder(URI.create("http://" + server.getHost() + ":"
-                + server.getMappedPort(8080) + "/" + tenant + path))
-            .header("Authorization", "Bearer " + TOKEN)
-            .header("Content-Type", "application/scim+json")
-            .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
-                : HttpRequest.BodyPublishers.ofString(body));
-        return HTTP.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+        return server.request(method, tenant, path, body);
     }
 
-    /** The server resources of a type that match a filter. */
     private static List<JsonNode> find(String tenant, String type, String filter) throws Exception {
-        var response = serverRequest("GET", tenant,
-            "/" + type + "?filter=" + URLEncoder.encode(filter, StandardCharsets.UTF_8), null);
-        assertEquals(200, response.statusCode(), "server list: " + response.body());
-        var found = new ArrayList<JsonNode>();
-        JSON.readTree(response.body()).path("Resources").forEach(found::add);
-        return found;
+        return server.find(tenant, type, filter);
     }
 
     private static JsonNode awaitOne(String tenant, String type, String filter) {
-        var holder = new JsonNode[1];
-        await().atMost(30, SECONDS).untilAsserted(() -> {
-            var found = find(tenant, type, filter);
-            assertEquals(1, found.size(), "server " + type + " for " + filter + ": " + found);
-            holder[0] = found.get(0);
-        });
-        return holder[0];
+        return server.awaitOne(tenant, type, filter);
     }
 
     private HttpResponse<String> adminPost(String realmName, String path) throws Exception {
@@ -215,7 +186,7 @@ class ScimConformanceIT extends IntegrationTestBase {
         String realmName = "conf-" + UUID.randomUUID().toString().substring(0, 8);
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             // The tenant name only has to be unique; the LDAP helper picks the realm name.
-            cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + realmName);
+            cfg.putSingle(ScimSettings.ENDPOINT, server.endpoint(realmName));
             cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
             cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
             cfg.putSingle(ScimSettings.USERS_BULK_CREATE, "true");
@@ -403,7 +374,7 @@ class ScimConformanceIT extends IntegrationTestBase {
         String tenant = "conf-" + UUID.randomUUID().toString().substring(0, 8);
         try {
             var r = newRealmWithScimAndLdapAndConfig(cfg -> {
-                cfg.putSingle(ScimSettings.ENDPOINT, "http://scim2:8080/" + tenant);
+                cfg.putSingle(ScimSettings.ENDPOINT, server.endpoint(tenant));
                 cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
                 cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
                 cfg.putSingle(ScimSettings.USERS_REMOVAL, "delete");
