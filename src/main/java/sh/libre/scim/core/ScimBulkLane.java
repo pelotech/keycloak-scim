@@ -57,6 +57,7 @@ final class ScimBulkLane implements AutoCloseable {
     private final AtomicLong blockedWarnings = new AtomicLong();
     /** Operations submitted and not yet sent, queued or in a batch in progress. */
     private final AtomicInteger pending = new AtomicInteger();
+    private final ComponentCounter pendingByComponent = new ComponentCounter();
     private final Consumer<List<BulkUserOp>> componentGroupSink;
     private final List<Thread> workers = new ArrayList<>();
     private volatile boolean running = true;
@@ -93,6 +94,12 @@ final class ScimBulkLane implements AutoCloseable {
         return local == null ? 0 : local.pending();
     }
 
+    /** Operations of one component not yet sent in the production lane, or 0 before its first use. */
+    static int pendingOps(String componentId) {
+        var local = instance;
+        return local == null ? 0 : local.pendingByComponent.get(componentId);
+    }
+
     /** Operations waiting in the production lane queue, or 0 before its first use. */
     static int queuedOps() {
         var local = instance;
@@ -114,14 +121,17 @@ final class ScimBulkLane implements AutoCloseable {
             return;
         }
         pending.incrementAndGet();
+        pendingByComponent.increment(op.componentId());
         try {
             BackpressureSupport.blockingPut(queue, op, blockWarnMs, capacity, blockedWarnings, () -> !running);
         } catch (InterruptedException e) {
             pending.decrementAndGet();
+            pendingByComponent.decrement(op.componentId());
             Thread.currentThread().interrupt();
             throw new RejectedExecutionException("interrupted submitting to SCIM bulk lane", e);
         } catch (RuntimeException e) {
             pending.decrementAndGet();
+            pendingByComponent.decrement(op.componentId());
             throw e;
         }
     }
@@ -161,6 +171,7 @@ final class ScimBulkLane implements AutoCloseable {
                 }
             } finally {
                 pending.addAndGet(-batch.size());
+                pendingByComponent.decrementAll(batch, BulkUserOp::componentId);
             }
         }
     }

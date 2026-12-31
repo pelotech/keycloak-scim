@@ -11,7 +11,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import dasniko.testcontainers.keycloak.KeycloakContainer;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -166,6 +172,37 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
         await().atMost(30, SECONDS).untilAsserted(() ->
             assertTrue(newestUserPutFor("sub-member").contains("from-parent"),
                 "the subgroup member gets the parent group's role"));
+    }
+
+    /** The status route of the component, read with the master admin token. */
+    private static JsonNode status(RealmResource realm, String componentId) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(rolesKeycloak.getAuthServerUrl() + "/admin/realms/"
+                + realm.toRepresentation().getRealm() + "/scim/components/" + componentId + "/status"))
+            .header("Authorization", "Bearer " + rolesAdmin.tokenManager().getAccessTokenString())
+            .GET()
+            .build();
+        var response = HttpClient.newHttpClient().send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, response.statusCode(), "status body was: " + response.body());
+        return new ObjectMapper().readTree(response.body());
+    }
+
+    @Test
+    void theStatusStoresTheLastRoleRefresh() throws Exception {
+        var realm = newRealm();
+        String componentId = scimComponentId(realm);
+        createAdminUser(realm, "refreshed", "refreshed@test.local");
+        awaitUserPostFor("refreshed");
+        assertTrue(status(realm, componentId).path("lastRoleRefresh").isMissingNode(), "no role refresh yet");
+
+        markedRole(realm, "status-role");
+
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var last = status(realm, componentId).path("lastRoleRefresh");
+            assertTrue(last.path("result").asText().startsWith("finished: "), "got: " + last);
+            assertFalse(last.path("at").asText().isEmpty(), "got: " + last);
+        });
+        assertEquals(0, status(realm, componentId).path("node").path("pendingComponentWork").asInt(-1),
+            "nothing waits for the component after the refresh");
     }
 
     @Test

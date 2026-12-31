@@ -230,6 +230,8 @@ public final class ScimSync {
         LOGGER.infof("SCIM role refresh of component %s %s in %d ms: %d users sent, %d failed",
             model.getId(), completed.get() ? "finished" : "stopped", millis,
             result.getUpdated(), result.getFailed());
+        ComponentStatus.recordRoleRefresh(sessionFactory, model.getId(),
+            (completed.get() ? "finished: " : "stopped: ") + result.getStatus());
         return completed.get() ? RoleRefreshResult.FINISHED : RoleRefreshResult.STOPPED;
     }
 
