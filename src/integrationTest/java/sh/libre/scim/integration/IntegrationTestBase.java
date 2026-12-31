@@ -564,7 +564,7 @@ public abstract class IntegrationTestBase {
         try (Response resp = realm.users().create(user)) {
             if (resp.getStatus() >= 400) {
                 throw new IllegalStateException("admin user create for " + username
-                    + " failed: " + resp.getStatus());
+                    + " failed: " + resp.getStatus() + " " + resp.readEntity(String.class));
             }
             String path = resp.getLocation().getPath();
             return path.substring(path.lastIndexOf('/') + 1);

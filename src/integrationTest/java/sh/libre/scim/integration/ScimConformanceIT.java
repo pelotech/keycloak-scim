@@ -441,6 +441,61 @@ class ScimConformanceIT extends IntegrationTestBase {
         }
     }
 
+    @Test
+    void aLongUserNameWithAPlusIsAdoptedThroughAFilter() throws Exception {
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.USERS_ADOPT_ON_CONFLICT, "external-id-or-username"));
+        // Keycloak allows 255 characters and a plus in a user name, but no apostrophe.
+        String prefix = "conf-zoe+obrien@";
+        String userName = prefix + "x".repeat(255 - prefix.length());
+        var body = JSON.createObjectNode();
+        body.putArray("schemas").add("urn:ietf:params:scim:schemas:core:2.0:User");
+        body.put("userName", userName);
+        var existing = serverRequest("POST", t.name(), "/Users", body.toString());
+        assertEquals(201, existing.statusCode(), "server create: " + existing.body());
+        String serverId = JSON.readTree(existing.body()).path("id").asText();
+
+        String id = createAdminUser(t.realm(), userName, "conf-obrien@test.local");
+        var user = t.realm().users().get(id);
+        var rep = user.toRepresentation();
+        rep.setFirstName("Zoë");
+        rep.setLastName("O'Brien-Müller 李");
+        user.update(rep);
+
+        // The 409 makes the plugin find the user by a filter with the name in it.
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var adopted = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"");
+            assertEquals(serverId, adopted.path("id").asText(), "the plugin adopts the server user, got: " + adopted);
+            assertEquals(userName, adopted.path("userName").asText(), "got: " + adopted);
+            assertEquals("O'Brien-Müller 李", adopted.path("name").path("familyName").asText(), "got: " + adopted);
+        });
+    }
+
+    @Test
+    void aGroupNameWithQuotesABackslashAndUnicodeReachesTheServerAsItIs() throws Exception {
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true"));
+        String name = "R&D \"core\" \\ Ünïcødé [ops] 运维";
+        String userId = createAdminUser(t.realm(), "conf-rd", "conf-rd@test.local");
+        String userServerId = awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"").path("id").asText();
+        String groupId = createGroup(t.realm(), name);
+        t.realm().users().get(userId).joinGroup(groupId);
+
+        await().atMost(30, SECONDS).untilAsserted(() -> {
+            var group = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"");
+            assertEquals(name, group.path("displayName").asText(), "got: " + group);
+            assertEquals(userServerId, group.path("members").path(0).path("value").asText(), "got: " + group);
+        });
+        // A filter on the name finds it, so the name was stored as it is.
+        assertEquals(1, find(t.name(), "Groups", "displayName eq " + JSON.writeValueAsString(name)).size());
+        awaitScimIdle();
+
+        var drift = adminPost(t.name(), "components/" + t.componentId() + "/drift");
+        assertEquals(200, drift.statusCode(), "drift body was: " + drift.body());
+        JsonNode groups = JSON.readTree(drift.body()).path("groups");
+        assertEquals(0, groups.path("unmapped").asInt(), "got: " + groups);
+        assertEquals(0, groups.path("gone").asInt(), "got: " + groups);
+        assertEquals(0, groups.path("membersDiffer").asInt(), "got: " + groups);
+    }
+
     private static void updateEmail(Tenant t, String userId, String email) {
         var user = t.realm().users().get(userId);
         var rep = user.toRepresentation();
