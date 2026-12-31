@@ -349,19 +349,22 @@ public class ScimAdminResource {
      * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/drift}.
      * With {@code repair=true}, it then repairs what it found; see {@link DriftRepair}.
      * A repair that the guard stops gives 409 and changes nothing; {@code force=true}
-     * skips the guard.
+     * skips the guard. {@code duplicates=delete} lets the repair delete server duplicates.
      */
     @POST
     @Path("components/{componentId}/drift")
     public Response drift(@PathParam("componentId") String componentId, @QueryParam("repair") boolean repair,
-                          @QueryParam("force") boolean force) {
+                          @QueryParam("force") boolean force, @QueryParam("duplicates") String duplicates) {
         requireManageUsers.run();
+        if (duplicates != null && !"delete".equals(duplicates)) {
+            return error(Response.Status.BAD_REQUEST, "duplicates must be \"delete\" or left out");
+        }
         var component = realm.getComponent(componentId);
         if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
         if (repair) {
-            var fixed = DriftRepair.run(session, realm, component, force);
+            var fixed = DriftRepair.run(session, realm, component, force, "delete".equals(duplicates));
             Response.Status status = !fixed.check().complete() ? Response.Status.BAD_GATEWAY
                 : fixed.refused() != null ? Response.Status.CONFLICT : Response.Status.OK;
             if (fixed.refused() != null) {

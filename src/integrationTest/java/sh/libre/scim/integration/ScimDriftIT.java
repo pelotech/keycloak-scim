@@ -1,6 +1,8 @@
 package sh.libre.scim.integration;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -232,5 +234,73 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals(0, users.path("gone").asInt(), "got: " + body);
         assertTrue(body.path("notes").toString().contains("do not sort the ids in the same order"),
             "the note says why the check used memory, got: " + body);
+    }
+
+    private static void stubSortedServer() {
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas": ["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "sort": {"supported": true}, "filter": {"supported": true, "maxResults": 100}}""")));
+    }
+
+    @Test
+    void aServerDuplicateIsLeftUnlessTheRepairIsAskedToDeleteIt() throws Exception {
+        stubSortedServer();
+        var r = newRealmWithScimAndLdap();
+        String componentId = scimComponent(r.realm()).getId();
+        String dana = createAdminUser(r.realm(), "dup-dana", "dup-dana@test.local");
+        sendWithRemoteId(r.name(), componentId, dana, "srv-dana");
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(userList("srv-dana", dana, "srv-dana-2", dana))));
+        wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.delete(urlPathEqualTo("/Users/srv-dana-2"))
+            .willReturn(aResponse().withStatus(204)));
+
+        var left = JSON.readTree(post(r.name(), "components/" + componentId + "/drift?repair=true").body())
+            .path("users");
+        assertEquals(1, left.path("skipped").asInt(), "got: " + left);
+        assertEquals(0, left.path("duplicatesDeleted").asInt(), "got: " + left);
+        assertTrue(left.path("problems").toString().contains("duplicates=delete"), "got: " + left);
+        wireMock.verify(0, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana-2")));
+
+        var response = post(r.name(), "components/" + componentId + "/drift?repair=true&duplicates=delete");
+        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
+        var deleted = JSON.readTree(response.body()).path("users");
+        assertEquals(1, deleted.path("duplicatesDeleted").asInt(), "got: " + deleted);
+        assertEquals(0, deleted.path("adopted").asInt(), "got: " + deleted);
+        wireMock.verify(1, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana-2")));
+        wireMock.verify(0, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana")));
+
+        assertEquals(400, post(r.name(), "components/" + componentId + "/drift?repair=true&duplicates=yes")
+            .statusCode());
+    }
+
+    @Test
+    void theMappingMovesToTheUnmappedCopyWhenTheMappedOneIsGone() throws Exception {
+        stubSortedServer();
+        var r = newRealmWithScimAndLdap();
+        String componentId = scimComponent(r.realm()).getId();
+        String erin = createAdminUser(r.realm(), "move-erin", "move-erin@test.local");
+        sendWithRemoteId(r.name(), componentId, erin, "srv-erin-old");
+        wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody(userList("srv-erin-new", erin))));
+
+        var response = post(r.name(), "components/" + componentId + "/drift?repair=true");
+
+        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
+        var users = JSON.readTree(response.body()).path("users");
+        assertEquals(1, users.path("moved").asInt(), "got: " + users);
+        assertEquals(1, users.path("adopted").asInt(), "got: " + users);
+        assertEquals(0, users.path("recreated").asInt(), "the gone copy is not created again, got: " + users);
+        assertEquals(0, users.path("skipped").asInt(), "got: " + users);
+        wireMock.verify(0, putRequestedFor(urlPathEqualTo("/Users/srv-erin-old")));
+        var again = JSON.readTree(post(r.name(), "components/" + componentId + "/drift").body()).path("users");
+        assertEquals(0, again.path("unmapped").asInt(), "got: " + again);
+        assertEquals(0, again.path("gone").asInt(), "got: " + again);
     }
 }

@@ -27,4 +27,13 @@ class DriftRepairTest {
     void aMissingPartPasses() {
         assertThat(DriftRepair.guard("groups", null, 10)).isEmpty();
     }
+
+    @Test
+    void duplicatesToDeleteAreGuardedAsGoneResourcesAre() {
+        assertThat(DriftRepair.guardDuplicates("users", gone(0, 100), 10, 10)).isEmpty();
+        assertThat(DriftRepair.guardDuplicates("users", gone(0, 100), 11, 10))
+            .isEqualTo("It would delete 11 duplicate users for 100 mappings. ");
+        assertThat(DriftRepair.guardDuplicates("users", gone(0, 200), 11, 10)).isEmpty();
+        assertThat(DriftRepair.guardDuplicates("groups", null, 50, 10)).isEmpty();
+    }
 }

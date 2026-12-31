@@ -288,11 +288,14 @@ deferred until a concrete identity provider needs it.
   resources, re-creates gone ones (only with a sorted list), drops gone
   mappings of removed resources, and sends groups whose members differ.
   The reconcile guard applies; `force=true` skips it.
-- **Repair a server duplicate.** _Open._ The repair leaves an unmapped
-  server resource whose Keycloak resource is mapped to another one. An
-  admin must remove one of the two on the server.
-- **The repair runs inside the admin request.** _Open._ As the check, it
-  can take minutes on a large server.
+- **Repair a server duplicate.** _Done_ in 2.5. When the mapped server
+  resource is gone, the mapping moves to the unmapped copy. When both
+  exist, `duplicates=delete` deletes the unmapped copy, inside the
+  repair guard.
+- **The repair runs inside the admin request.** _Open, planned with the
+  outbox._ As the check, it can take minutes on a large server. With
+  the outbox, the repair writes one row for each fix, and the outbox
+  workers send them, retry them, and keep them after a crash.
 - **Run the drift check in the background.** _Done_ in 2.3.
   `drift-check-interval-seconds` (0 or at least 300) runs the check on
   one node at that interval. The result goes to `lastDriftCheck` in the
