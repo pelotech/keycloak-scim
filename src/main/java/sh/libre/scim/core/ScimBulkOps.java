@@ -103,15 +103,21 @@ final class ScimBulkOps {
         var batch = List.copyOf(client.userReplaces);
         client.userReplaces.clear();
         boolean usePatch = client.usesPatch("User");
+        boolean ifMatch = client.sendsIfMatch(usePatch);
         var operations = new ArrayList<BulkRequestOperation>(batch.size());
         for (var p : batch) {
             p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path
-            operations.add(BulkRequestOperation.builder()
+            var op = BulkRequestOperation.builder()
                 .method(usePatch ? HttpMethod.PATCH : HttpMethod.PUT)
                 .bulkId(p.adapter().getId())
                 .path("/Users/" + p.adapter().getExternalId())
                 .data((usePatch ? p.adapter().toPatch() : p.adapter().toSCIM(false)).toString())
-                .build());
+                .build();
+            if (ifMatch && p.mapping().getVersion() != null) {
+                // RFC 7644 3.7: the If-Match of one operation. The String setter takes no quotes.
+                op.setVersion(de.captaingoldfish.scim.sdk.common.etag.ETag.parseETag(p.mapping().getVersion()));
+            }
+            operations.add(op);
         }
         var indexes = java.util.stream.IntStream.range(0, batch.size()).boxed().toList();
         var parts = client.serverCapabilities().payloadParts(indexes,
@@ -185,8 +191,8 @@ final class ScimBulkOps {
                 .findFirst());
             Integer status = op.map(o -> o.getStatus()).orElse(null);
             recordBulkOperation("bulk_replace", status);
-            if (status != null && ScimClient.recreatesAfterFailedReplace(status)) {
-                // The single path sends the PUT, gets the 404 and re-creates the user.
+            if (status != null && (ScimClient.recreatesAfterFailedReplace(status) || status == 412)) {
+                // The single path gets the 404 and re-creates the user, or gets the 412 and reads the new version.
                 return replaceOne(p, syncRes, policy);
             }
             return ScimClient.pushCounted(id, "replace", () -> {
@@ -201,7 +207,7 @@ final class ScimBulkOps {
                 if (p.hash() != null) {
                     client.writeBodyHash(p.mapping(), p.mapping().getExternalId(), p.hashBefore(), p.hash());
                 }
-                // The bulk PUT has no If-Match, but its answer gives the new version.
+                // shortcut: an answer with no version clears it, so the next write has no If-Match; read it if servers do that.
                 var version = op.get().path("version");
                 client.writeVersion(p.mapping(), version.isTextual() ? version.asText() : null);
                 if (client.usesPatch("User")) {

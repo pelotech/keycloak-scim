@@ -134,6 +134,7 @@ final class ScimMembership {
                         "PATCH membership group " + groupId + " / user " + userId
                             + ": " + response.detail());
                 }
+                client.keepMemberPatchVersion(adapter, response);
                 return true;
             } catch (NoResultException e) {
                 span.recordError(e);
@@ -268,6 +269,7 @@ final class ScimMembership {
         var response = sendMembershipPatch(adapter, ops);
         int status = response.status();
         if (response.isOk()) {
+            client.keepMemberPatchVersion(adapter, response);
             return true;
         }
         if (status == 404) {

@@ -485,6 +485,7 @@ public class ScimClient {
                 throw new InvalidResponseFromScimEndpointException(response.status(),
                     "create " + adapter.getId() + " (more members): " + response.detail());
             }
+            keepMemberPatchVersion(adapter, response);
         }
     }
 
@@ -997,7 +998,7 @@ public class ScimClient {
                     : null;
                 boolean usePatch = usesPatch(adapter.getType());
                 boolean patched = usePatch;
-                String ifMatch = !usePatch && sendsIfMatch() ? resource.getVersion() : null;
+                String ifMatch = sendsIfMatch(usePatch) ? resource.getVersion() : null;
                 // A user PATCH with users-patch-changed-only sends only what changed since the last one.
                 PatchOpRequest userPatch = usePatch && patches == null ? adapter.toPatch() : null;
                 String patchState = null;
@@ -1019,11 +1020,15 @@ public class ScimClient {
                 try {
                     response = sendRetried(adapter.getType(), "replace", retry,
                         () -> usePatch
-                            ? ScimWire.patch(endpoint, externalId, firstPatch)
+                            ? ScimWire.patch(endpoint, externalId, firstPatch).ifMatch(ifMatch)
                             : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(ifMatch),
                         type);
                     if (ifMatch != null && response.status() == 412) {
-                        response = replaceAfterConflict(adapter, resource, retry);
+                        // After a conflict, a user PATCH is full, so that each attribute is the Keycloak one.
+                        PatchOpRequest fullPatch = userPatch != null ? adapter.toPatch() : firstPatch;
+                        response = replaceAfterConflict(adapter, resource, retry, version -> usePatch
+                            ? ScimWire.patch(endpoint, externalId, fullPatch).ifMatch(version)
+                            : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(version));
                     }
                 } catch (RuntimeException e) {
                     span.recordError(e);
@@ -1076,10 +1081,14 @@ public class ScimClient {
                 if (patchState != null && patched && !recreated) {
                     resource.setPatchState(patchState);
                 }
-                if (!recreated && ScimSettings.of(model).replaceIfMatch()) {
+                if (!recreated && ScimSettings.of(model).keepsVersions()) {
                     // After more PATCHes, or a PATCH with no body, the version is unknown.
-                    resource.setVersion(patches != null && patches.size() > 1 && patched
-                        ? null : versionOf(response.resource()));
+                    String version = patches != null && patches.size() > 1 && patched
+                        ? null : versionOf(response.resource());
+                    if (version == null && patched && sendsIfMatch(true)) {
+                        version = readVersion(adapter, retry);
+                    }
+                    resource.setVersion(version);
                 }
                 // A re-create removed the old row. The new row has no flag.
                 if (!recreated && resource.getDeactivatedAt() != null) {
@@ -1106,21 +1115,52 @@ public class ScimClient {
         }
     }
 
-    /** Whether a PUT sends If-Match: the setting is on, and the server says it has ETags. */
-    private boolean sendsIfMatch() {
-        return ScimSettings.of(model).replaceIfMatch() && serverCapabilities().supportsEtag();
+    /** Whether a PUT or a PATCH sends If-Match: its setting is on, and the server says it has ETags. */
+    boolean sendsIfMatch(boolean patch) {
+        var settings = ScimSettings.of(model);
+        return (patch ? settings.patchIfMatch() : settings.replaceIfMatch()) && serverCapabilities().supportsEtag();
+    }
+
+    /**
+     * Reads the version of a resource after a PATCH whose answer had none.
+     * A failed read returns null: the next PATCH then sends no If-Match.
+     */
+    private String readVersion(Adapter<?, ?> adapter, Retry retry) {
+        try {
+            var read = sendRetried(adapter.getType(), "get", retry,
+                () -> ScimWire.get(adapter.getSCIMEndpoint(), adapter.getExternalId()), adapter.getResourceClass());
+            return read.isOk() ? versionOf(read.resource()) : null;
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "Could not read the version of %s %s", adapter.getType(), adapter.getId());
+            return null;
+        }
+    }
+
+    /**
+     * Keeps the version from the answer to a PATCH of members. The plugin
+     * made that change, so the next If-Match must not see it as a conflict.
+     */
+    void keepMemberPatchVersion(Adapter<?, ?> adapter, WireResult<? extends com.fasterxml.jackson.databind.JsonNode> response) {
+        // shortcut: a server change just before the member PATCH is not seen as a conflict, upgrade if that matters.
+        if (ScimSettings.of(model).keepsVersions()) {
+            var mapping = adapter.getMapping();
+            if (mapping != null) {
+                mapping.setVersion(versionOf(response.resource()));
+            }
+        }
     }
 
     /**
      * After a 412: someone changed the resource on the server since the
      * plugin last sent or read it. Reads the resource for its new version,
-     * logs and counts the conflict, and sends the PUT once more. Keycloak is
-     * the source of the data, so the PUT wins. A read that gets 404 returns
-     * that answer, so the caller re-creates the resource. A failed read
-     * returns the 412.
+     * logs and counts the conflict, and sends {@code request} once more with
+     * that version. Keycloak is the source of the data, so the write wins. A
+     * read that gets 404 returns that answer, so the caller re-creates the
+     * resource. A failed read returns the 412.
      */
     private <S extends ResourceNode> WireResult<S> replaceAfterConflict(
-            Adapter<?, S> adapter, ScimResource mapping, Retry retry) {
+            Adapter<?, S> adapter, ScimResource mapping, Retry retry,
+            java.util.function.Function<String, WireRequest> request) {
         String endpoint = adapter.getSCIMEndpoint();
         String externalId = adapter.getExternalId();
         Class<S> type = adapter.getResourceClass();
@@ -1141,8 +1181,7 @@ public class ScimClient {
             + " sending the Keycloak state again", adapter.getType(), adapter.getId(), externalId,
             mapping.getVersion(), version);
         mapping.setVersion(version);
-        return sendRetried(adapter.getType(), "replace", retry,
-            () -> ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(version), type);
+        return sendRetried(adapter.getType(), "replace", retry, () -> request.apply(version), type);
     }
 
     /** The {@code meta.version} of a server resource, or null. */
@@ -1156,7 +1195,7 @@ public class ScimClient {
 
     /** Only with the setting on, so that a replace writes no extra column by default. */
     private void storeVersion(ScimResource mapping, com.fasterxml.jackson.databind.JsonNode resource) {
-        if (mapping != null && ScimSettings.of(model).replaceIfMatch()) {
+        if (mapping != null && ScimSettings.of(model).keepsVersions()) {
             mapping.setVersion(versionOf(resource));
         }
     }
@@ -1193,7 +1232,7 @@ public class ScimClient {
      * then gets one 412 and reads the resource again.
      */
     void writeVersion(ScimResource mapping, String version) {
-        if (!ScimSettings.of(model).replaceIfMatch()) {
+        if (!ScimSettings.of(model).keepsVersions()) {
             return;
         }
         try {

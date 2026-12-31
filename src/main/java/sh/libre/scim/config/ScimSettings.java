@@ -37,6 +37,7 @@ public final class ScimSettings {
     public static final String USERS_BULK_CREATE = "users-bulk-create";
     public static final String USERS_BULK_REPLACE = "users-bulk-replace";
     public static final String REPLACE_IF_MATCH = "replace-if-match";
+    public static final String PATCH_IF_MATCH = "patch-if-match";
     public static final String USERS_BULK_DELETE = "users-bulk-delete";
     public static final String USERS_BULK_BATCH_SIZE = "users-bulk-batch-size";
     public static final String GROUPS_ENABLED = "groups-enabled";
@@ -172,6 +173,9 @@ public final class ScimSettings {
     public boolean usersBulkCreate() { return bool(USERS_BULK_CREATE, false); }
     public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, false); }
     public boolean replaceIfMatch() { return bool(REPLACE_IF_MATCH, false); }
+    public boolean patchIfMatch() { return bool(PATCH_IF_MATCH, false); }
+    /** Whether the mapping rows keep the server's version, for If-Match on a PUT or a PATCH. */
+    public boolean keepsVersions() { return replaceIfMatch() || patchIfMatch(); }
     public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, false); }
     public boolean groupsBulkDelete() { return bool(GROUPS_BULK_DELETE, false); }
     /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
