@@ -318,6 +318,12 @@ deferred until a concrete identity provider needs it.
 - **Failed outbox rows.** _Open, planned for 3.0._ After 10 failed sends
   the rows stay `failed` and no pass sends them. The status and a retry
   route come with the outbox status work.
+- **Membership rows of two nodes can commit out of id order.** _Done_ in
+  3.0. A join on one node and a leave on another can commit in an order
+  other than their row ids. The outbox now sends each membership change
+  from Keycloak's state at send time: the first row of a user tells the
+  server's state, and the plugin sends a change only when Keycloak
+  differs. Found by `ScimGroupCoalesceClusterIT`.
 - **Two admin changes to one user can arrive out of order.** _Done_ in
   3.0. An admin change goes into the outbox, which sends after the
   commit, from the state at send time. A change during a slow send is
