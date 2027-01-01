@@ -1,9 +1,7 @@
 package sh.libre.scim.core;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -11,50 +9,27 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 import java.util.function.IntSupplier;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
-import org.keycloak.models.AbstractKeycloakTransaction;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.KeycloakTransaction;
-import org.keycloak.models.ModelException;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 import org.keycloak.storage.UserStorageUtil;
 
 import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 public class ScimDispatcher implements AutoCloseable {
     public static final String SCOPE_USER = "user";
     public static final String SCOPE_GROUP = "group";
-    private static final String ROLLBACK_VETO = ScimDispatcher.class.getName() + ".rollback-veto";
 
     final private KeycloakSession session;
     private static final Logger LOGGER = Logger.getLogger(ScimDispatcher.class);
-    /**
-     * Cache of {@link ScimClient}s keyed by SCIM provider component id.
-     *
-     * <p>Construction of a {@link ScimClient} is non-trivial: it builds an
-     * Apache HttpClient pool, configures auth headers, and instantiates a
-     * resilience4j RetryRegistry. Doing that on every event scales linearly
-     * with event volume — for a 10k-user federation sync, 10k client setups.
-     * Caching by component id within a dispatcher's lifetime collapses that
-     * to one client per (dispatcher, component) pair.
-     *
-     * <p>Lifetime: the dispatcher is owned by an {@link sh.libre.scim.event.ScimEventListenerProvider}
-     * (one per Keycloak session), or an {@link sh.libre.scim.ldap.ScimLdapStorageMapper}
-     * (one per LDAP-mapper instance, also per-session).
-     * Each owner must call {@link #close()} when done so the HTTP clients
-     * are released.
-     */
-    private final Map<String, ScimClient> clients = new HashMap<>();
-
     /*
      * Worker pool for runAsync. It is JVM-global: all dispatchers and sessions
      * share it. Its threads are daemons, so they do not block JVM shutdown.
@@ -288,66 +263,6 @@ public class ScimDispatcher implements AutoCloseable {
         return s.enabled() && (SCOPE_USER.equals(scope) ? s.usersEnabled() : s.groupsEnabled());
     }
 
-    public void run(String scope, Consumer<ScimClient> f) {
-        session.getContext().getRealm().getComponentsStream()
-                .filter(m -> {
-                    return ScimStorageProviderFactory.ID.equals(m.getProviderId()) && scopeEnabled(m, scope);
-                })
-                .forEach(m -> runOne(m, f));
-    }
-
-    public void runOne(ComponentModel m, Consumer<ScimClient> f) {
-        LOGGER.debugf("%s %s %s %s", m.getId(), m.getName(), m.getProviderId(), m.getProviderType());
-        // This runs inside the caller's request, so a person waits for it.
-        var client = clients.computeIfAbsent(m.getId(), id -> ScimClient.forInteractive(m, session));
-        try {
-            f.accept(client);
-        } catch (ScimPropagationException e) {
-            boolean rollback = switch (ScimSettings.of(m).adminOnFailure()) {
-                case UNDO_CHANGE -> true;
-                // Unlike sync-on-failure, this still counts a 429 as critical: isTransient() has no throttle carve-out here.
-                case UNDO_IF_TEMPORARY -> e.isTransient();
-                default -> false;
-            };
-            if (rollback) {
-                LOGGER.errorf(e, "SCIM critical-path failure on component %s (%s); marking rollback-only and vetoing commit",
-                    m.getId(), m.getName());
-                requireRollback(e);
-            } else {
-                LOGGER.warnf(e, "SCIM dispatch failed on component %s (%s)", m.getId(), m.getName());
-            }
-        } catch (Exception e) {
-            LOGGER.errorf(e, "SCIM dispatch failed on component %s (%s)", m.getId(), m.getName());
-        }
-    }
-
-    /**
-     * Requests normal rollback and prevents endpoints from explicitly committing
-     * the transaction anyway. Keycloak's transaction manager does not consult
-     * its rollback-only flag in commit(), but rolls back all enlisted resources
-     * when a prepare participant fails, before committing the main participants.
-     * One veto is shared by every dispatcher in this request's session.
-     */
-    private void requireRollback(ScimPropagationException failure) {
-        var transactions = session.getTransactionManager();
-        transactions.setRollbackOnly();
-        if (session.getAttribute(ROLLBACK_VETO) != null) {
-            return;
-        }
-        transactions.enlistPrepare(new AbstractKeycloakTransaction() {
-            @Override
-            protected void commitImpl() {
-                throw new ModelException("SCIM propagation failed; refusing to commit the Keycloak change", failure);
-            }
-
-            @Override
-            protected void rollbackImpl() {
-                // Normal rollback already undoes the actual persistence work.
-            }
-        });
-        session.setAttribute(ROLLBACK_VETO, Boolean.TRUE);
-    }
-
     /**
      * Submits SCIM operations for asynchronous execution on a worker pool.
      *
@@ -370,9 +285,6 @@ public class ScimDispatcher implements AutoCloseable {
      * back, the worker may still execute (already-fired). Mappings saved
      * by the worker commit independently. This is consistent with the
      * plugin's existing fail-open posture.
-     *
-     * <p>For synchronous fan-out (e.g., the reconciler endpoint, where the
-     * caller wants a result count), use {@link #run} instead.
      */
     public void runAsync(String scope, BiConsumer<ScimClient, KeycloakSession> op) {
         var realm = session.getContext().getRealm();
@@ -610,6 +522,5 @@ public class ScimDispatcher implements AutoCloseable {
 
     @Override
     public void close() {
-        clients.clear();
     }
 }

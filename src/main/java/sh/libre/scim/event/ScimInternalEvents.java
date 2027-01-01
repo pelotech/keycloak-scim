@@ -17,15 +17,13 @@ import sh.libre.scim.core.PendingChanges;
 /**
  * Keycloak-internal events that change what the SCIM server must hold. They
  * fire for every caller: the admin API, identity-provider mappers, workflow
- * steps, and other providers. The membership handlers only record the
- * change. The plugin sends it after the transaction commits (see
- * {@link PendingChanges}).
+ * steps, and other providers. The handlers only record the change. The
+ * outbox sends it after the transaction commits (see {@link PendingChanges}).
  *
- * <p>A user delete is sent at once, inside the delete's transaction, so that
- * {@code admin-on-failure} works. No single event fires for every delete.
+ * <p>No single event fires for every user delete.
  * {@code UserPreRemovedEvent} fires for deletes through the user provider,
  * and {@code UserRemovedEvent} fires for deletes through the user manager.
- * The handler listens to both and sends each user once per session.
+ * The handler listens to both and records each user once per session.
  *
  * <p>Direct role grants and revokes, and executed workflow steps, send the
  * user only if its SCIM body changed. Keycloak 26.5 has no workflow step

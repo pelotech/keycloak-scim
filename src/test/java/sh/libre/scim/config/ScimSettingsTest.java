@@ -84,13 +84,6 @@ class ScimSettingsTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"keep-change,KEEP_CHANGE", "undo-change,UNDO_CHANGE", "undo-if-temporary,UNDO_IF_TEMPORARY",
-        "bogus,KEEP_CHANGE"})
-    void adminOnFailure_readsEachValue(String value, ScimSettings.AdminOnFailure expected) {
-        assertThat(settings(Map.of("admin-on-failure", value)).adminOnFailure()).isEqualTo(expected);
-    }
-
-    @ParameterizedTest
     @CsvSource({"off,OFF", "match-only,MATCH_ONLY", "create-local,CREATE_LOCAL", "delete-remote,DELETE_REMOTE",
         "bogus,OFF"})
     void syncImportMode_readsEachValue(String value, ScimSettings.SyncImportMode expected) {
@@ -105,10 +98,9 @@ class ScimSettingsTest {
 
     @Test
     void oldKeysStillRead() {
-        var s = settings(Map.of("auth-mode", "CLIENT_CREDENTIALS", "rollback-strategy", "critical-only",
+        var s = settings(Map.of("auth-mode", "CLIENT_CREDENTIALS",
             "sync-import", "true", "sync-import-action", "CREATE_LOCAL"));
         assertThat(s.authMethod()).isEqualTo(ScimSettings.AuthMethod.OAUTH_CLIENT_CREDENTIALS);
-        assertThat(s.adminOnFailure()).isEqualTo(ScimSettings.AdminOnFailure.UNDO_IF_TEMPORARY);
         assertThat(s.syncImportMode()).isEqualTo(ScimSettings.SyncImportMode.CREATE_LOCAL);
     }
 

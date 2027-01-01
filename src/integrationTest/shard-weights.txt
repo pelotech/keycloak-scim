@@ -15,7 +15,6 @@ ScimConcurrentAdminIT 50
 ScimConfigKeysIT 8
 ScimConformanceIT 65
 ScimConnectionReuseIT 3
-ScimCriticalPathRollbackIT 28
 ScimDeactivateReconcileIT 19
 ScimDeleteModeDeactivateIT 15
 ScimDriftIT 15

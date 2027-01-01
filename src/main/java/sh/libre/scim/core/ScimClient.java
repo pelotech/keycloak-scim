@@ -54,7 +54,7 @@ public class ScimClient {
 
     // The background callers use these: the LDAP mapper's workers, the bulk
     // lane and the reconciler. No person waits for them, and they have no
-    // page to fit inside. A call inside a person's request uses
+    // page to fit inside. "Send now" and the connection test use
     // forInteractive instead.
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 30;
     private static final int DEFAULT_CONNECT_TIMEOUT_SECONDS = 30;
@@ -164,8 +164,8 @@ public class ScimClient {
     }
 
     /**
-     * A client for a call made inside a person's request: an admin or account
-     * event. The person waits for the call, so it gets the sync page's small
+     * A client for a call made inside a person's request: "Send now" or the
+     * connection test. The person waits for the call, so it gets the sync page's small
      * budget: three attempts, two backoff waits (500ms + 750ms), a 1-second
      * pool-lease wait, a 3-second connect and a 10-second read.
      *
@@ -175,10 +175,7 @@ public class ScimClient {
      * The 10 attempts and 30-second timeouts of the default client would make
      * the person wait about 37 seconds, or several minutes.
      *
-     * <p>A server slower than 10 seconds per write now fails the call. Under
-     * {@code admin-on-failure=keep-change} the change still saves, and the next sync
-     * sends it. Under {@code always} or {@code critical-only}, such a failure
-     * rolls the person's change back.
+     * <p>A server slower than 10 seconds per write fails the call.
      */
     static ScimClient forInteractive(ComponentModel model, KeycloakSession session) {
         return new ScimClient(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.syncRetryConfig(),

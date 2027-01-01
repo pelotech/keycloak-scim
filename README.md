@@ -527,6 +527,9 @@ Full reference and additional examples are in
 
 ## Documentation
 
+- [`docs/upgrading-to-3.0.md`](docs/upgrading-to-3.0.md): the breaking
+  changes in 3.0 and what to do for each. Read it before you upgrade from
+  2.x.
 - [`docs/upgrading-to-2.0.md`](docs/upgrading-to-2.0.md): the breaking
   changes in 2.0 and what to do for each. Read it before you upgrade from
   1.11 or earlier.

@@ -1,8 +1,5 @@
 package sh.libre.scim.event;
 
-import static org.mockito.ArgumentMatchers.contains;
-import sh.libre.scim.core.PendingChanges;
-import static org.mockito.ArgumentMatchers.anyString;
 import org.junit.jupiter.api.Test;
 import org.keycloak.events.Details;
 import org.keycloak.events.Event;
@@ -14,12 +11,12 @@ import org.keycloak.models.GroupModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RoleModel;
 import org.keycloak.models.UserModel;
-import org.mockito.ArgumentCaptor;
+import org.mockito.MockedStatic;
 
-import sh.libre.scim.core.ScimClient;
+import sh.libre.scim.core.PendingChanges;
 import sh.libre.scim.core.ScimDispatcher;
+import sh.libre.scim.jpa.ScimOutboxRow;
 
-import java.util.function.Consumer;
 import java.util.Map;
 import java.util.stream.Stream;
 
@@ -29,6 +26,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -105,119 +103,180 @@ class ScimEventListenerProviderTest {
         return e;
     }
 
-    private static ScimDispatcher routed(AdminEvent e) {
-        var routing = new ScimEventListenerProvider(mock(KeycloakSession.class, RETURNS_DEEP_STUBS));
+    /** The dispatcher and the recorded changes of one routed event. Close it after the checks. */
+    private record Routed(ScimDispatcher d, MockedStatic<PendingChanges> pending) implements AutoCloseable {
+        void recordedUser(String userId, String op) {
+            pending.verify(() -> PendingChanges.user(any(), any(), eq(userId), eq(op)));
+        }
+
+        void recordedGroup(String groupId, String op) {
+            pending.verify(() -> PendingChanges.group(any(), any(), eq(groupId), eq(op)));
+        }
+
+        @Override
+        public void close() {
+            pending.close();
+        }
+    }
+
+    private static Routed routed(KeycloakSession session, java.util.function.Consumer<ScimEventListenerProvider> fire) {
+        var pending = mockStatic(PendingChanges.class);
+        var routing = new ScimEventListenerProvider(session);
         var dispatcher = mock(ScimDispatcher.class);
         routing.dispatcher = dispatcher;
-        routing.onEvent(e, false);
-        return dispatcher;
+        fire.accept(routing);
+        return new Routed(dispatcher, pending);
+    }
+
+    private static Routed routed(AdminEvent e) {
+        return routed(mock(KeycloakSession.class, RETURNS_DEEP_STUBS), l -> l.onEvent(e, false));
+    }
+
+    private static Routed routed(Event e) {
+        return routed(mock(KeycloakSession.class, RETURNS_DEEP_STUBS), l -> l.onEvent(e));
     }
 
     @Test
-    void aRoleGrantedToAGroupRequestsARoleRefreshAndSendsNoUser() {
-        var d = routed(event(ResourceType.REALM_ROLE_MAPPING, OperationType.CREATE,
-            "groups/g1/role-mappings/realm"));
-        verify(d).requestRoleRefresh();
-        verify(d, never()).run(any(), any());
+    void aRoleGrantedToAGroupRequestsARoleRefreshAndRecordsNoUser() {
+        try (var r = routed(event(ResourceType.REALM_ROLE_MAPPING, OperationType.CREATE,
+                "groups/g1/role-mappings/realm"))) {
+            verify(r.d()).requestRoleRefresh();
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
     void aClientRoleGrantedToAGroupRequestsARoleRefresh() {
-        var d = routed(event(ResourceType.CLIENT_ROLE_MAPPING, OperationType.CREATE,
-            "groups/g1/role-mappings/clients/c1"));
-        verify(d).requestRoleRefresh();
+        try (var r = routed(event(ResourceType.CLIENT_ROLE_MAPPING, OperationType.CREATE,
+                "groups/g1/role-mappings/clients/c1"))) {
+            verify(r.d()).requestRoleRefresh();
+        }
     }
 
     @Test
-    void aClientRoleGrantedToAUserSendsThatUser() {
-        var d = routed(event(ResourceType.CLIENT_ROLE_MAPPING, OperationType.CREATE,
-            "users/u1/role-mappings/clients/c1"));
-        verify(d).run(eq(ScimDispatcher.SCOPE_USER), any());
-        verify(d, never()).requestRoleRefresh();
+    void aClientRoleGrantedToAUserRecordsThatUser() {
+        try (var r = routed(event(ResourceType.CLIENT_ROLE_MAPPING, OperationType.CREATE,
+                "users/u1/role-mappings/clients/c1"))) {
+            r.recordedUser("u1", ScimOutboxRow.REPLACE);
+            verify(r.d(), never()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aRealmRoleChangeRequestsARoleRefresh() {
-        var d = routed(event(ResourceType.REALM_ROLE, OperationType.UPDATE, "roles-by-id/r1"));
-        verify(d).requestRoleRefresh();
+        try (var r = routed(event(ResourceType.REALM_ROLE, OperationType.UPDATE, "roles-by-id/r1"))) {
+            verify(r.d()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aClientRoleChangeRequestsARoleRefresh() {
-        var d = routed(event(ResourceType.CLIENT_ROLE, OperationType.DELETE, "clients/c1/roles/x"));
-        verify(d).requestRoleRefresh();
+        try (var r = routed(event(ResourceType.CLIENT_ROLE, OperationType.DELETE, "clients/c1/roles/x"))) {
+            verify(r.d()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aClientDeleteRequestsARoleRefresh() {
-        var d = routed(event(ResourceType.CLIENT, OperationType.DELETE, "clients/c1"));
-        verify(d).requestRoleRefresh();
+        try (var r = routed(event(ResourceType.CLIENT, OperationType.DELETE, "clients/c1"))) {
+            verify(r.d()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aClientUpdateDoesNothing() {
-        var d = routed(event(ResourceType.CLIENT, OperationType.UPDATE, "clients/c1"));
-        verifyNoInteractions(d);
+        try (var r = routed(event(ResourceType.CLIENT, OperationType.UPDATE, "clients/c1"))) {
+            verifyNoInteractions(r.d());
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
     void aMoveUnderANewParentRequestsARoleRefreshOnly() {
-        var d = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/parent-1/children"));
-        verify(d).requestRoleRefresh();
-        verify(d, never()).run(any(), any());
+        try (var r = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/parent-1/children"))) {
+            verify(r.d()).requestRoleRefresh();
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
     void aMoveToTheTopLevelRequestsARoleRefreshOnly() {
-        var d = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups"));
-        verify(d).requestRoleRefresh();
-        verify(d, never()).run(any(), any());
+        try (var r = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups"))) {
+            verify(r.d()).requestRoleRefresh();
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
-    void aGroupRenameUpdatesTheGroupAndRequestsNoRoleRefresh() {
-        var d = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/g1"));
-        verify(d).run(eq(ScimDispatcher.SCOPE_GROUP), any());
-        verify(d, never()).requestRoleRefresh();
+    void aGroupRenameRecordsTheGroupAndRequestsNoRoleRefresh() {
+        try (var r = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/g1"))) {
+            r.recordedGroup("g1", ScimOutboxRow.REPLACE);
+            verify(r.d(), never()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aGroupDeleteOnADefaultGroupsPathDoesNothing() {
-        var d = routed(event(ResourceType.GROUP, OperationType.DELETE, "default-groups/g1"));
-        verifyNoInteractions(d);
+        try (var r = routed(event(ResourceType.GROUP, OperationType.DELETE, "default-groups/g1"))) {
+            verifyNoInteractions(r.d());
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
     void aGroupUpdateOnAPermissionsPathDoesNothing() {
-        var d = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/g1/management/permissions"));
-        verifyNoInteractions(d);
+        try (var r = routed(event(ResourceType.GROUP, OperationType.UPDATE, "groups/g1/management/permissions"))) {
+            verifyNoInteractions(r.d());
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
-    void aGroupDeleteDeletesTheGroupAndRequestsARoleRefresh() {
-        var d = routed(event(ResourceType.GROUP, OperationType.DELETE, "groups/g1"));
-        verify(d).run(eq(ScimDispatcher.SCOPE_GROUP), any());
-        verify(d).requestRoleRefresh();
+    void aGroupDeleteRecordsTheDeleteAndRequestsARoleRefresh() {
+        try (var r = routed(event(ResourceType.GROUP, OperationType.DELETE, "groups/g1"))) {
+            r.recordedGroup("g1", ScimOutboxRow.DELETE);
+            verify(r.d()).requestRoleRefresh();
+        }
     }
 
     @Test
     void aGroupIdWithADotIsAccepted() {
-        var d = routed(event(ResourceType.GROUP, OperationType.DELETE, "groups/abc.def"));
-        verify(d).run(eq(ScimDispatcher.SCOPE_GROUP), any());
-        verify(d).requestRoleRefresh();
+        try (var r = routed(event(ResourceType.GROUP, OperationType.DELETE, "groups/abc.def"))) {
+            r.recordedGroup("abc.def", ScimOutboxRow.DELETE);
+        }
     }
 
     @Test
-    void aTopLevelGroupCreateIsUnchanged() {
-        var d = routed(event(ResourceType.GROUP, OperationType.CREATE, "groups/g1"));
-        verify(d).run(eq(ScimDispatcher.SCOPE_GROUP), any());
-        verify(d, never()).requestRoleRefresh();
+    void aTopLevelGroupCreateRecordsACreate() {
+        try (var r = routed(event(ResourceType.GROUP, OperationType.CREATE, "groups/g1"))) {
+            r.recordedGroup("g1", ScimOutboxRow.CREATE);
+            verify(r.d(), never()).requestRoleRefresh();
+        }
     }
 
     @Test
     void theBareGroupsPathWithCreateDoesNothing() {
-        var d = routed(event(ResourceType.GROUP, OperationType.CREATE, "groups"));
-        verifyNoInteractions(d);
+        try (var r = routed(event(ResourceType.GROUP, OperationType.CREATE, "groups"))) {
+            verifyNoInteractions(r.d());
+            r.pending().verifyNoInteractions();
+        }
+    }
+
+    @Test
+    void anAdminUserUpdateRecordsAReplace() {
+        try (var r = routed(event(ResourceType.USER, OperationType.UPDATE, "users/u1"))) {
+            r.recordedUser("u1", ScimOutboxRow.REPLACE);
+        }
+    }
+
+    @Test
+    void aMembershipAddWithAnUnknownGroupRecordsTheMembershipAndTheUser() {
+        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
+        when(session.groups().getGroupById(any(), eq("g1"))).thenReturn(null);
+        var e = event(ResourceType.GROUP_MEMBERSHIP, OperationType.CREATE, "users/u1/groups/g1");
+        try (var r = routed(session, l -> l.onEvent(e, false))) {
+            r.pending().verify(() -> PendingChanges.membership(any(), any(), eq("g1"), eq("u1"), eq(true), eq(true)));
+        }
     }
 
     /**
@@ -225,111 +284,68 @@ class ScimEventListenerProviderTest {
      * user's groups must go out as one membership add each.
      */
     @Test
-    @SuppressWarnings("unchecked")
-    void aUserCreateSendsEachMembership() {
+    void aUserCreateRecordsEachMembership() {
         var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
         var group = mock(GroupModel.class);
         when(group.getId()).thenReturn("g1");
         var user = mock(UserModel.class);
         when(user.getGroupsStream()).thenAnswer(i -> Stream.of(group));
         when(session.users().getUserById(any(), eq("u1"))).thenReturn(user);
-        var routing = new ScimEventListenerProvider(session);
-        var dispatcher = mock(ScimDispatcher.class);
-        routing.dispatcher = dispatcher;
 
-        routing.onEvent(event(ResourceType.USER, OperationType.CREATE, "users/u1"), false);
-
-        ArgumentCaptor<Consumer<ScimClient>> op = ArgumentCaptor.forClass(Consumer.class);
-        verify(dispatcher).run(eq(ScimDispatcher.SCOPE_GROUP), op.capture());
-        var client = mock(ScimClient.class);
-        op.getValue().accept(client);
-        verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
-        verify(client, never()).replace(any(), any());
+        try (var r = routed(session, l -> l.onEvent(event(ResourceType.USER, OperationType.CREATE, "users/u1"), false))) {
+            r.recordedUser("u1", ScimOutboxRow.CREATE);
+            r.pending().verify(() -> PendingChanges.membership(any(), any(), eq("g1"), eq("u1"), eq(true), eq(false)));
+        }
     }
 
-    private static ScimDispatcher routedRegister(String method) {
-        var routing = new ScimEventListenerProvider(mock(KeycloakSession.class, RETURNS_DEEP_STUBS));
-        var dispatcher = mock(ScimDispatcher.class);
-        routing.dispatcher = dispatcher;
+    private static Event userEvent(EventType type, Map<String, String> details) {
         var e = new Event();
-        e.setType(EventType.REGISTER);
+        e.setType(type);
         e.setUserId("u1");
-        e.setDetails(Map.of(Details.REGISTER_METHOD, method));
-        routing.onEvent(e);
-        return dispatcher;
+        e.setDetails(details);
+        return e;
     }
 
     @Test
-    void aBrokeredRegistrationSendsTheUser() {
-        var d = routedRegister("broker");
-        verify(d).run(eq(ScimDispatcher.SCOPE_USER), any());
+    void aBrokeredRegistrationRecordsACreate() {
+        try (var r = routed(userEvent(EventType.REGISTER, Map.of(Details.REGISTER_METHOD, "broker")))) {
+            r.recordedUser("u1", ScimOutboxRow.CREATE);
+        }
     }
 
     @Test
     void aFormRegistrationWaitsForEmailVerification() {
-        verifyNoInteractions(routedRegister("form"));
-    }
-
-    private static KeycloakSession routedLogin(Map<String, String> details) {
-        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
-        when(session.getAttribute(anyString(), any())).thenReturn(null);
-        when(session.getContext().getRealm().getId()).thenReturn("realm-1");
-        when(session.getContext().getRealm().getComponentsStream()).thenAnswer(i -> Stream.empty());
-        org.mockito.Mockito.doReturn(null).when(session).getProvider(org.keycloak.models.cache.UserCache.class);
-        var routing = new ScimEventListenerProvider(session);
-        routing.dispatcher = mock(ScimDispatcher.class);
-        var e = new Event();
-        e.setType(EventType.LOGIN);
-        e.setUserId("u1");
-        e.setDetails(details);
-        routing.onEvent(e);
-        verifyNoInteractions(routing.dispatcher);
-        return session;
+        try (var r = routed(userEvent(EventType.REGISTER, Map.of(Details.REGISTER_METHOD, "form")))) {
+            r.pending().verifyNoInteractions();
+        }
     }
 
     @Test
-    void aBrokeredLoginRecordsTheUserForACommitTimeSend() {
-        var session = routedLogin(Map.of(Details.IDENTITY_PROVIDER, "upstream"));
-        verify(session.getTransactionManager()).enlistAfterCompletion(any(PendingChanges.class));
+    void anEmailVerificationRecordsACreate() {
+        try (var r = routed(userEvent(EventType.VERIFY_EMAIL, Map.of()))) {
+            r.recordedUser("u1", ScimOutboxRow.CREATE);
+        }
+    }
+
+    @Test
+    void anAccountProfileUpdateRecordsAReplace() {
+        try (var r = routed(userEvent(EventType.UPDATE_PROFILE, Map.of()))) {
+            r.recordedUser("u1", ScimOutboxRow.REPLACE);
+        }
+    }
+
+    @Test
+    void aBrokeredLoginRecordsTheUserForAnIfChangedSend() {
+        try (var r = routed(userEvent(EventType.LOGIN, Map.of(Details.IDENTITY_PROVIDER, "upstream")))) {
+            r.pending().verify(() -> PendingChanges.brokeredLogin(any(), any(), eq("u1")));
+            verifyNoInteractions(r.d());
+        }
     }
 
     @Test
     void aPasswordLoginRecordsNothing() {
-        var session = routedLogin(Map.of(Details.USERNAME, "alice"));
-        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
-    }
-
-    /** The session's attribute writes after the event, to see the "sent" mark. */
-    private static KeycloakSession sentMarks(AdminEvent e) {
-        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
-        var routing = new ScimEventListenerProvider(session);
-        routing.dispatcher = mock(ScimDispatcher.class);
-        routing.onEvent(e, false);
-        return session;
-    }
-
-    @Test
-    void anAdminUserUpdateMarksTheUserAsSent() {
-        var session = sentMarks(event(ResourceType.USER, OperationType.UPDATE, "users/u1"));
-        verify(session).setAttribute(contains(".sent."), any());
-    }
-
-    @Test
-    void anAdminUserRoleMappingMarksTheUserAsSent() {
-        var session = sentMarks(event(ResourceType.REALM_ROLE_MAPPING, OperationType.CREATE,
-            "users/u1/role-mappings/realm"));
-        verify(session).setAttribute(contains(".sent."), any());
-    }
-
-    @Test
-    void anAccountProfileUpdateMarksTheUserAsSent() {
-        var session = mock(KeycloakSession.class, RETURNS_DEEP_STUBS);
-        var routing = new ScimEventListenerProvider(session);
-        routing.dispatcher = mock(ScimDispatcher.class);
-        var e = new Event();
-        e.setType(EventType.UPDATE_PROFILE);
-        e.setUserId("u1");
-        routing.onEvent(e);
-        verify(session).setAttribute(contains(".sent."), any());
+        try (var r = routed(userEvent(EventType.LOGIN, Map.of(Details.USERNAME, "alice")))) {
+            r.pending().verifyNoInteractions();
+        }
     }
 }

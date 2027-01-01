@@ -17,10 +17,9 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.UserModel;
 import org.keycloak.models.utils.RoleUtils;
 
-import sh.libre.scim.core.GroupAdapter;
 import sh.libre.scim.core.PendingChanges;
 import sh.libre.scim.core.ScimDispatcher;
-import sh.libre.scim.core.UserAdapter;
+import sh.libre.scim.jpa.ScimOutboxRow;
 
 public class ScimEventListenerProvider implements EventListenerProvider {
     final Logger LOGGER = Logger.getLogger(ScimEventListenerProvider.class);
@@ -67,47 +66,31 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             PendingChanges.brokeredLogin(session, session.getContext().getRealm(), event.getUserId());
         }
         if (event.getType() == EventType.VERIFY_EMAIL) {
-            var user = getUser(event.getUserId());
-            dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
-            userSent(event.getUserId());
+            user(event.getUserId(), ScimOutboxRow.CREATE);
         }
         if (event.getType() == EventType.UPDATE_EMAIL || event.getType() == EventType.UPDATE_PROFILE) {
-            var user = getUser(event.getUserId());
-            dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
-            userSent(event.getUserId());
+            user(event.getUserId(), ScimOutboxRow.REPLACE);
         }
     }
 
     /**
-     * Sends a user delete at once, inside the delete's transaction. Every
-     * delete path reaches this through {@link ScimInternalEvents}: the admin
-     * API, account deletion, workflows, and the user storage.
+     * Records a user delete, in the delete's transaction. Every delete path
+     * reaches this through {@link ScimInternalEvents}: the admin API, account
+     * deletion, workflows, and the user storage.
      */
     void deleteUser(RealmModel realm, String userId) {
-        // The dispatcher reads the realm from the context. A delete outside a
-        // request, for example from a workflow, may not have set it.
-        var context = session.getContext();
-        var previous = context.getRealm();
-        context.setRealm(realm);
-        try {
-            dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.delete(UserAdapter::new, userId));
-        } finally {
-            context.setRealm(previous);
-        }
+        PendingChanges.user(session, realm, userId, ScimOutboxRow.DELETE);
     }
 
     private void createUser(String userId) {
-        var user = getUser(userId);
-        dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.create(UserAdapter::new, user));
+        user(userId, ScimOutboxRow.CREATE);
         // A group replace does not carry members with groups-update-method=patch, so
         // send each membership. With groups-update-method=put this is a full replace.
-        user.getGroupsStream().forEach(group -> {
-            dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                    client -> client.patchGroupMembership(GroupAdapter::new, group.getId(), userId, true));
-            // The membership events that Keycloak fired while it created the user must not send it again.
-            PendingChanges.membershipSent(session, session.getContext().getRealm(), group.getId(), userId);
-        });
-        userSent(userId);
+        var user = getUser(userId);
+        if (user != null) {
+            user.getGroupsStream().forEach(group -> PendingChanges.membership(session, session.getContext().getRealm(),
+                group.getId(), userId, true, false));
+        }
     }
 
     @Override
@@ -135,9 +118,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
                 createUser(userId);
             }
             if (event.getOperationType() == OperationType.UPDATE) {
-                var user = getUser(userId);
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
-                userSent(userId);
+                user(userId, ScimOutboxRow.REPLACE);
             }
         }
         if (type == ResourceType.GROUP) {
@@ -155,17 +136,15 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             if (groupId == null) {
                 return;
             }
+            var realm = session.getContext().getRealm();
             if (op == OperationType.CREATE) {
-                var group = getGroup(groupId);
-                dispatcher.run(ScimDispatcher.SCOPE_GROUP, client -> client.create(GroupAdapter::new, group));
+                PendingChanges.group(session, realm, groupId, ScimOutboxRow.CREATE);
             }
             if (op == OperationType.UPDATE) {
-                var group = getGroup(groupId);
-                dispatcher.run(ScimDispatcher.SCOPE_GROUP, client -> client.replace(GroupAdapter::new, group));
+                PendingChanges.group(session, realm, groupId, ScimOutboxRow.REPLACE);
             }
             if (op == OperationType.DELETE) {
-                dispatcher.run(ScimDispatcher.SCOPE_GROUP,
-                        client -> client.delete(GroupAdapter::new, groupId));
+                PendingChanges.group(session, realm, groupId, ScimOutboxRow.DELETE);
                 dispatcher.requestRoleRefresh();
             }
         }
@@ -178,33 +157,8 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             // conservative user update when the group cannot be resolved.
             var group = getGroup(groupId);
             boolean updateUser = group == null || groupConfersScimRole(group);
-            if (isAdd && updateUser) {
-                // Both the membership PATCH and a full group PUT need the remote
-                // user id that an opted-in destination may establish here.
-                var user = getUser(userId);
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
-            }
-            boolean[] coalesce = {false};
-            dispatcher.run(ScimDispatcher.SCOPE_GROUP, client -> {
-                if (client.coalescesGroups()) {
-                    // The group lane sends it after the commit, with other changes to the group.
-                    coalesce[0] = true;
-                } else {
-                    client.patchGroupMembership(GroupAdapter::new, groupId, userId, isAdd);
-                }
-            });
-            if (!isAdd && updateUser) {
-                var user = getUser(userId);
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replaceWithoutRecovery(user));
-            }
-            // The membership events that Keycloak fired for this change must not send it again.
-            PendingChanges.membershipSent(session, session.getContext().getRealm(), groupId, userId);
-            if (coalesce[0]) {
-                PendingChanges.coalesce(session, session.getContext().getRealm(), groupId, userId, isAdd);
-            }
-            if (updateUser) {
-                userSent(userId);
-            }
+            // The outbox sends the user before the membership, so the PATCH finds its remote id.
+            PendingChanges.membership(session, session.getContext().getRealm(), groupId, userId, isAdd, updateUser);
         }
         if (type == ResourceType.REALM_ROLE_MAPPING
                 || type == ResourceType.CLIENT_ROLE_MAPPING) {
@@ -212,9 +166,7 @@ public class ScimEventListenerProvider implements EventListenerProvider {
             var id = matcher.group(2);
             LOGGER.infof("%s %s %s roles", event.getOperationType(), kind, id);
             if ("users".equals(kind)) {
-                var user = getUser(id);
-                dispatcher.run(ScimDispatcher.SCOPE_USER, client -> client.replace(UserAdapter::new, user));
-                userSent(id);
+                user(id, ScimOutboxRow.REPLACE);
             } else if ("groups".equals(kind)) {
                 // Was a PUT for every member, inside this request. A role
                 // refresh after commit reaches members of subgroups too, and
@@ -224,13 +176,8 @@ public class ScimEventListenerProvider implements EventListenerProvider {
         }
     }
 
-    /**
-     * This request sent the user. The role and membership events of the same
-     * transaction (for example the default role of a new user) must not send
-     * it again after the commit.
-     */
-    private void userSent(String userId) {
-        PendingChanges.userSent(session, session.getContext().getRealm(), userId);
+    private void user(String userId, String op) {
+        PendingChanges.user(session, session.getContext().getRealm(), userId, op);
     }
 
     private UserModel getUser(String id) {

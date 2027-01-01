@@ -262,40 +262,6 @@ class ScimClientMappingRecoveryTest {
         assertThat(server.getAllServeEvents()).isEmpty();
     }
 
-    @ParameterizedTest
-    @CsvSource({
-        "false, always, duplicate, false", "false, always, timeout, false",
-        "false, critical-only, timeout, false",
-        "true, never, duplicate, false", "true, never, timeout, false",
-        "true, always, duplicate, true", "true, always, timeout, true",
-        "true, critical-only, duplicate, false", "true, critical-only, timeout, true"
-    })
-    void lookupFailureOnlyVetoesCommitForEligibleRecovery(
-            boolean enabled, String strategy, String failure, boolean rollback) {
-        component.put("user-provision-on-update", Boolean.toString(enabled));
-        component.put("rollback-strategy", strategy);
-        doThrow("duplicate".equals(failure) ? new NonUniqueResultException() : new QueryTimeoutException())
-            .when(query).getSingleResult();
-        var transactions = new DefaultKeycloakTransactionManager(session);
-        when(session.getTransactionManager()).thenReturn(transactions);
-        transactions.begin();
-        var persistence = mock(KeycloakTransaction.class);
-        transactions.enlist(persistence);
-        try (var dispatcher = new ScimDispatcher(session)) {
-            dispatcher.runOne(component, destination -> destination.replace(UserAdapter::new, user));
-        }
-        verify(query).getSingleResult();
-        assertThat(server.getAllServeEvents()).isEmpty();
-        assertThat(transactions.getRollbackOnly()).isEqualTo(rollback);
-        if (rollback) {
-            assertThatThrownBy(transactions::commit).isInstanceOf(ModelException.class);
-            verify(persistence).rollback();
-        } else {
-            transactions.commit();
-            verify(persistence).commit();
-        }
-    }
-
     @Test
     void ldapLookupFailureDoesNotEscapeWhenDestinationOptsIn() {
         doThrow(new QueryTimeoutException()).when(query).getSingleResult();
@@ -386,29 +352,6 @@ class ScimClientMappingRecoveryTest {
         verify(query).getResultList();
         verify(query, never()).getSingleResult();
         verify(em, never()).persist(any());
-        assertThat(server.getAllServeEvents()).isEmpty();
-    }
-
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void duplicateCreateDoesNotVetoCommitUnderAlways(boolean recovery) {
-        component.put("user-provision-on-update", Boolean.toString(recovery));
-        component.put("rollback-strategy", "always");
-        when(query.getResultList()).thenReturn(duplicateMappings(0));
-        var transactions = new DefaultKeycloakTransactionManager(session);
-        when(session.getTransactionManager()).thenReturn(transactions);
-        transactions.begin();
-        var persistence = mock(KeycloakTransaction.class);
-        transactions.enlist(persistence);
-
-        try (var dispatcher = new ScimDispatcher(session)) {
-            dispatcher.runOne(component, destination -> destination.create(UserAdapter::new, user));
-        }
-
-        verify(query).getResultList();
-        assertThat(transactions.getRollbackOnly()).isFalse();
-        transactions.commit();
-        verify(persistence).commit();
         assertThat(server.getAllServeEvents()).isEmpty();
     }
 

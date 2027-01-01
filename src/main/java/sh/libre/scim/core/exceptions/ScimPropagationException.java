@@ -3,7 +3,7 @@ package sh.libre.scim.core.exceptions;
 /**
  * A failure to propagate a change to a SCIM service provider. Unchecked, because
  * SCIM calls flow through Consumer/BiConsumer/stream lambdas that can't declare
- * checked exceptions; the three handling sites (ScimDispatcher.runOne, the async
+ * checked exceptions; the handling sites (the outbox sender, the async
  * worker, the batch loops) catch it explicitly.
  */
 public abstract class ScimPropagationException extends RuntimeException {

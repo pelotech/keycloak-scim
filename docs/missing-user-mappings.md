@@ -20,8 +20,8 @@ ordinary operation as well as a migration:
   provisioning to SCIM, existing Keycloak users do not automatically have
   mappings. Some may also have existing downstream accounts that need
   reconciliation rather than creation.
-- **Initial provisioning fails.** Under the default `admin-on-failure=keep-change`,
-  the plugin does not request rollback when the SCIM create fails. A rejected request,
+- **Initial provisioning fails.** The plugin keeps the Keycloak change
+  when the SCIM create fails. A rejected request,
   exhausted retries, or an invalid response can leave the user without a
   mapping. The remote user may already exist if creation succeeded but the
   response was lost or the local mapping could not be persisted.
@@ -166,9 +166,9 @@ the ineligible column.
 | --- | --- | --- |
 | One mapping | Update that remote ID | Same |
 | No mapping | Raise `InconsistentScimMappingException` | Recheck before provisioning |
-| Multiple mappings | Log and return false without requesting rollback | Permanent mapping failure |
-| Recognized temporary database failure | Log and return false without requesting rollback | Transient propagation failure |
-| Other database lookup error | Log and return false without requesting rollback | Permanent mapping failure |
+| Multiple mappings | Log and return false | Permanent mapping failure |
+| Recognized temporary database failure | Log and return false | Transient propagation failure |
+| Other database lookup error | Log and return false | Permanent mapping failure |
 
 If the recheck finds one mapping, the plugin uses it for the update.
 Duplicate rows or a failed lookup never authorize a POST. Recognized
@@ -178,37 +178,20 @@ applies during the recheck and when saving a recovered mapping. A save
 failure can occur **after** the remote account was created.
 
 Ordinary creates with multiple mappings log a warning and skip the write
-under either setting. They do not request rollback, even under `always`.
+under either setting.
 Only a single deactivated mapping can be reactivated. A SCIM refresh counts
 a create that pushed nothing as failed and follows `sync-on-failure`.
 
-## Interactive rollback
+## Failures during admin changes
 
-The plugin applies the destination's `admin-on-failure` to classified
-failures on synchronous events. **Same** refers to the column immediately
-to the left. The default is `keep-change`.
-
-| Result | `keep-change` | `undo-if-temporary` | `undo-change` |
-| --- | --- | --- | --- |
-| Successful recovery | No SCIM rollback | Same | Same |
-| Missing mapping when recovery is off or disallowed | No SCIM rollback | Same | Rollback |
-| HTTP 409 uniqueness conflict that the plugin does not adopt | No SCIM rollback | Same | Rollback |
-| Permanent mapping failure or invalid successful create response | No SCIM rollback | Same | Rollback |
-| Transient database failure during recovery | No SCIM rollback | Rollback | Same |
-| HTTP 429 or 5xx from the destination | No SCIM rollback | Rollback | Same |
-| Transport failure | No SCIM rollback | Rollback | Same |
-
-The database or transaction manager can independently require rollback.
-LDAP imports run their SCIM work after commit. Batch sync uses
-`sync-on-failure`. See [interactive failure handling](configuration.md#failures-during-admin-changes)
-for endpoint responses and multi-destination risks.
+An admin or account change goes into the outbox, and the outbox sends it
+after the commit. A failure never undoes the Keycloak change. A failure
+that a later try can fix stays in the outbox, and a later pass tries
+again. 3.0 removed `admin-on-failure`. See
+[Failures during admin changes](configuration.md#failures-during-admin-changes).
 
 ## Upgrade impact even with recovery off
 
-- **Admin updates.** When policy requires rollback, the plugin now vetoes
-  an explicit commit during transaction preparation. Admin user updates
-  that previously persisted despite `undo-change` or `undo-if-temporary` can now
-  return HTTP 400 and roll back.
 - **Create responses.** The shared create path rejects a successful response
   with no resource or a blank or missing ID. Check that the SCIM server
   returns an ID even when it omits optional fields.

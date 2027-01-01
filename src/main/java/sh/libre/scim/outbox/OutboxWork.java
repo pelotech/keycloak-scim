@@ -86,6 +86,14 @@ public final class OutboxWork {
         return new Upsert(key, strongest(rows), ids);
     }
 
+    /** The stronger of two User or Group ops: delete, then the {@link #STRENGTH} order. */
+    public static String stronger(String a, String b) {
+        if (ScimOutboxRow.DELETE.equals(a) || ScimOutboxRow.DELETE.equals(b)) {
+            return ScimOutboxRow.DELETE;
+        }
+        return STRENGTH.indexOf(a) <= STRENGTH.indexOf(b) ? a : b;
+    }
+
     private static String strongest(List<ScimOutboxRow> rows) {
         return rows.stream().map(ScimOutboxRow::getOp)
             .min(Comparator.comparingInt(op -> STRENGTH.indexOf(op) < 0 ? STRENGTH.size() : STRENGTH.indexOf(op)))

@@ -21,28 +21,25 @@ import org.keycloak.models.utils.KeycloakModelUtils;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.jpa.ScimOutboxRow;
 import sh.libre.scim.outbox.OutboxSender;
+import sh.libre.scim.outbox.OutboxWork;
 import sh.libre.scim.outbox.OutboxStore;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
- * The SCIM work that Keycloak-internal changes caused in one session and one
- * realm. Internal events (for example a group join by an identity-provider
- * mapper or a workflow step) only record what changed. When the session's
- * transaction commits, the changes go into the outbox in that transaction,
- * and the outbox sender sends them after the commit.
+ * The SCIM work that Keycloak changes caused in one session and one realm:
+ * admin events, user events, and internal events (for example a group join
+ * by an identity-provider mapper or a workflow step). Each only records what
+ * changed. When the session's transaction commits, the changes go into the
+ * outbox in that transaction, and the outbox sender sends them after the
+ * commit. One user or group that is recorded more than once gets the
+ * strongest op.
  *
  * <p>A brokered login records the user too, because the identity provider's
  * data can change the user without any event. That send is skipped when the
  * user's SCIM body did not change since the last send.
  *
- * <p>Admin events still send at once, inside the request, so that
- * {@code admin-on-failure} works. They mark what they sent, and this class
- * then skips it. The LDAP mapper marks the users it handles, because it
- * already sends their memberships.
- *
- * <p>A component with {@code groups-coalesce-seconds} above 0 gets its
- * membership changes through the outbox, which waits that long. The admin
- * path records its membership changes here for such a component.
+ * <p>The LDAP mapper marks the users it handles, because it already sends
+ * their memberships.
  *
  * <p>Not thread-safe: a Keycloak session belongs to one thread.
  */
@@ -51,33 +48,23 @@ public final class PendingChanges implements KeycloakTransaction {
     private static final Logger LOGGER = Logger.getLogger(PendingChanges.class);
     private static final String ATTRIBUTE = PendingChanges.class.getName() + ".";
     private static final String LDAP_ATTRIBUTE = ATTRIBUTE + "ldap.";
-    private static final String SENT_ATTRIBUTE = ATTRIBUTE + "sent.";
     private static final String CLEARED_ATTRIBUTE = ATTRIBUTE + "cleared.";
-
-    /** How to send a user. A stronger mode wins when one user is recorded twice. */
-    enum Send {
-        /** Only when the SCIM body changed since the last send. Creates nothing. */
-        IF_CHANGED,
-        /** Always, but do not create a user whose mapping is missing. */
-        NO_RECOVERY,
-        /** Always, and create the user again if its mapping is missing. */
-        RECOVERY
-    }
 
     /** One membership change. A later opposite change to the same pair cancels it. */
     record Membership(String groupId, String userId, boolean isAdd) {}
 
     private final KeycloakSession session;
     private final String realmId;
-    /** One enabled SCIM component: what it sends, and whether it collects membership changes. */
-    record Target(String componentId, boolean users, boolean groups, boolean coalescing) {}
+    /** One enabled SCIM component: what it sends. */
+    record Target(String componentId, boolean users, boolean groups) {}
 
     /** Read when the first change is recorded. */
     private final List<Target> targets;
-    /** Membership changes that the admin path left to the outbox. Only the coalescing components get them. */
-    private final List<Membership> forLane = new ArrayList<>();
     private final Map<String, Membership> memberships = new LinkedHashMap<>();
-    private final Map<String, Send> users = new LinkedHashMap<>();
+    /** User id to its strongest op. */
+    private final Map<String, String> users = new LinkedHashMap<>();
+    /** Group id to its strongest op. */
+    private final Map<String, String> groups = new LinkedHashMap<>();
     private boolean done;
 
     private PendingChanges(KeycloakSession session, RealmModel realm) {
@@ -87,8 +74,7 @@ public final class PendingChanges implements KeycloakTransaction {
             .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
             .map(m -> {
                 var s = ScimSettings.of(m);
-                return new Target(m.getId(), s.enabled() && s.usersEnabled(), s.enabled() && s.groupsEnabled(),
-                    s.groupsCoalesceSeconds() > 0);
+                return new Target(m.getId(), s.enabled() && s.usersEnabled(), s.enabled() && s.groupsEnabled());
             })
             .filter(t -> t.users() || t.groups())
             .toList();
@@ -144,7 +130,7 @@ public final class PendingChanges implements KeycloakTransaction {
             pending.memberships.put(key, new Membership(groupId, userId, isAdd));
         }
         if (userChanges) {
-            pending.users.merge(userId, isAdd ? Send.RECOVERY : Send.NO_RECOVERY, PendingChanges::stronger);
+            pending.users.merge(userId, isAdd ? ScimOutboxRow.REPLACE : ScimOutboxRow.REPLACE_ONLY, OutboxWork::stronger);
         }
     }
 
@@ -239,20 +225,23 @@ public final class PendingChanges implements KeycloakTransaction {
 
     /**
      * Records a login through an identity provider. The identity provider's
-     * data can change the user's attributes without an event. A user that
-     * this session already sent is not recorded.
+     * data can change the user's attributes without an event.
      */
     public static void brokeredLogin(KeycloakSession session, RealmModel realm, String userId) {
-        if (marked(session, SENT_ATTRIBUTE + realm.getId()).contains(userId)) {
-            return;
-        }
-        of(session, realm).users.merge(userId, Send.IF_CHANGED, PendingChanges::stronger);
+        user(session, realm, userId, ScimOutboxRow.IF_CHANGED);
     }
 
-    /**
-     * Records a direct role grant or revoke. The SCIM roles may change. A user
-     * that this session already sent is not recorded.
-     */
+    /** Records a send of a user: one of the User ops of {@link ScimOutboxRow}. */
+    public static void user(KeycloakSession session, RealmModel realm, String userId, String op) {
+        of(session, realm).users.merge(userId, op, OutboxWork::stronger);
+    }
+
+    /** Records a send of a group: create, replace, or delete. */
+    public static void group(KeycloakSession session, RealmModel realm, String groupId, String op) {
+        of(session, realm).groups.merge(groupId, op, OutboxWork::stronger);
+    }
+
+    /** Records a direct role grant or revoke. The SCIM roles may change. */
     public static void roleChanged(KeycloakSession session, RealmModel realm, String userId) {
         brokeredLogin(session, realm, userId);
     }
@@ -274,36 +263,6 @@ public final class PendingChanges implements KeycloakTransaction {
             ids.forEach(id -> store.add(realmId, id, ScimOutboxRow.USER, userId, ScimOutboxRow.IF_CHANGED, null, now));
         });
         OutboxSender.wakeUp();
-    }
-
-    private static Send stronger(Send a, Send b) {
-        return a.compareTo(b) >= 0 ? a : b;
-    }
-
-    /**
-     * Records an admin membership change for the components that collect
-     * membership changes. The other components sent it inside the request.
-     */
-    public static void coalesce(KeycloakSession session, RealmModel realm, String groupId, String userId,
-            boolean isAdd) {
-        of(session, realm).forLane.add(new Membership(groupId, userId, isAdd));
-    }
-
-    /** The admin path sent this membership change. */
-    public static void membershipSent(KeycloakSession session, RealmModel realm, String groupId, String userId) {
-        var pending = existing(session, realm);
-        if (pending != null) {
-            pending.memberships.remove(groupId + "/" + userId);
-        }
-    }
-
-    /** The admin path sent this user. */
-    public static void userSent(KeycloakSession session, RealmModel realm, String userId) {
-        mark(session, SENT_ATTRIBUTE + realm.getId(), userId);
-        var pending = existing(session, realm);
-        if (pending != null) {
-            pending.users.remove(userId);
-        }
     }
 
     /**
@@ -343,7 +302,7 @@ public final class PendingChanges implements KeycloakTransaction {
             .toList();
     }
 
-    Map<String, Send> users() {
+    Map<String, String> users() {
         var result = new LinkedHashMap<>(users);
         result.keySet().removeAll(handledByLdap());
         return result;
@@ -352,33 +311,20 @@ public final class PendingChanges implements KeycloakTransaction {
     /** One outbox row. */
     record Row(String componentId, String type, String resourceId, String op, String memberId) {}
 
-    /**
-     * The outbox rows for the recorded changes. A coalescing component also
-     * gets the membership changes that the admin path left to it, first,
-     * because they came first.
-     */
+    /** The outbox rows for the recorded changes. */
     List<Row> rows() {
-        var ldap = handledByLdap();
         var users = users();
         var memberships = memberships();
-        var admin = forLane.stream().filter(m -> !ldap.contains(m.userId())).toList();
         var rows = new ArrayList<Row>();
         for (var target : targets) {
             if (target.users()) {
-                users.forEach((userId, mode) -> rows.add(new Row(target.componentId(), ScimOutboxRow.USER, userId,
-                    switch (mode) {
-                        case RECOVERY -> ScimOutboxRow.REPLACE;
-                        case NO_RECOVERY -> ScimOutboxRow.REPLACE_ONLY;
-                        case IF_CHANGED -> ScimOutboxRow.IF_CHANGED;
-                    }, null)));
+                users.forEach((userId, op) -> rows.add(new Row(target.componentId(), ScimOutboxRow.USER, userId,
+                    op, null)));
             }
             if (target.groups()) {
-                var changes = new ArrayList<Membership>();
-                if (target.coalescing()) {
-                    changes.addAll(admin);
-                }
-                changes.addAll(memberships);
-                changes.forEach(m -> rows.add(new Row(target.componentId(), ScimOutboxRow.MEMBERS, m.groupId(),
+                groups.forEach((groupId, op) -> rows.add(new Row(target.componentId(), ScimOutboxRow.GROUP, groupId,
+                    op, null)));
+                memberships.forEach(m -> rows.add(new Row(target.componentId(), ScimOutboxRow.MEMBERS, m.groupId(),
                     m.isAdd() ? ScimOutboxRow.ADD : ScimOutboxRow.REMOVE, m.userId())));
             }
         }

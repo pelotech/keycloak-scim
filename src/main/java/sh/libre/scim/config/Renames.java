@@ -211,9 +211,6 @@ public final class Renames {
         new Single(GROUPS_UPDATE_METHOD, "group-patchOp",
             // Old code: model.get(key, true), so any value but "true" meant PUT.
             Map.of("true", "patch", "false", "put"), "put", ALWAYS, true),
-        new Single(ADMIN_ON_FAILURE, "rollback-strategy", Map.of(
-            "never", "keep-change", "always", "undo-change", "critical-only", "undo-if-temporary"),
-            "keep-change", ALWAYS, false),
         new SyncImport(),
         new Bool(SYNC_EXPORT, "sync-refresh"),
         same("sync-page-size", SYNC_EXPORT_PAGE_SIZE),

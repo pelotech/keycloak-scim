@@ -272,8 +272,8 @@ mapping cannot prove that a remote account is absent.
 
 ### Failure handling
 
-The mapper queues SCIM work for after the Keycloak import commits.
-`admin-on-failure` cannot undo that import. If creation failed, check
+The mapper queues SCIM work for after the Keycloak import commits. A
+failed send never undoes the import. If creation failed, check
 whether the remote server accepted the request before trying again.
 A later LDAP re-import will not retry the missing user creation.
 

@@ -36,8 +36,8 @@ import org.keycloak.models.UserProvider;
 import org.keycloak.models.cache.UserCache;
 
 import sh.libre.scim.core.PendingChanges.Membership;
-import sh.libre.scim.core.PendingChanges.Send;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.jpa.ScimOutboxRow;
 
 class PendingChangesTest {
 
@@ -104,24 +104,6 @@ class PendingChangesTest {
     }
 
     @Test
-    void whatTheAdminPathSentIsNotSentAgain() {
-        PendingChanges.membership(session, realm, "g1", "u1", true, true);
-
-        PendingChanges.membershipSent(session, realm, "g1", "u1");
-        PendingChanges.userSent(session, realm, "u1");
-
-        assertThat(pending().memberships()).isEmpty();
-        assertThat(pending().users()).isEmpty();
-    }
-
-    @Test
-    void aSentMarkWithoutRecordedChangesEnlistsNothing() {
-        PendingChanges.membershipSent(session, realm, "g1", "u1");
-
-        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
-    }
-
-    @Test
     void usersThatTheLdapMapperHandlesAreSkipped() {
         PendingChanges.membership(session, realm, "g1", "u1", true, true);
         PendingChanges.membership(session, realm, "g1", "u2", true, false);
@@ -138,7 +120,7 @@ class PendingChangesTest {
         PendingChanges.membership(session, realm, "g2", "u2", false, true);
         PendingChanges.membership(session, realm, "g3", "u2", true, true);
 
-        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.NO_RECOVERY), Map.entry("u2", Send.RECOVERY));
+        assertThat(pending().users()).containsExactly(Map.entry("u1", ScimOutboxRow.REPLACE_ONLY), Map.entry("u2", ScimOutboxRow.REPLACE));
     }
 
     @Test
@@ -148,15 +130,25 @@ class PendingChangesTest {
         PendingChanges.membership(session, realm, "g1", "u2", true, true);
         PendingChanges.brokeredLogin(session, realm, "u2");
 
-        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.IF_CHANGED), Map.entry("u2", Send.RECOVERY));
+        assertThat(pending().users()).containsExactly(Map.entry("u1", ScimOutboxRow.IF_CHANGED), Map.entry("u2", ScimOutboxRow.REPLACE));
     }
 
     @Test
-    void aBrokeredLoginAfterTheUserWasSentRecordsNothing() {
-        PendingChanges.userSent(session, realm, "u1");
+    void aDeleteWinsOverEveryOtherOp() {
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.CREATE);
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.DELETE);
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.REPLACE);
+
+        assertThat(pending().users()).containsExactly(Map.entry("u1", ScimOutboxRow.DELETE));
+    }
+
+    @Test
+    void aCreateWinsOverALaterReplace() {
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.CREATE);
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.REPLACE);
         PendingChanges.brokeredLogin(session, realm, "u1");
 
-        verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
+        assertThat(pending().users()).containsExactly(Map.entry("u1", ScimOutboxRow.CREATE));
     }
 
     /** A realm with one SCIM component that collects membership changes and one that does not. */
@@ -262,21 +254,25 @@ class PendingChangesTest {
     }
 
     @Test
-    void theCoalescingComponentAlsoGetsTheAdminMembershipChangesFirst() {
+    void eachComponentGetsTheSameGroupAndMembershipRows() {
         var r = realmWithCoalescing();
+        PendingChanges.group(session, r, "g1", ScimOutboxRow.CREATE);
         PendingChanges.membership(session, r, "g1", "u1", true, false);
-        PendingChanges.coalesce(session, r, "g2", "u2", false);
+        PendingChanges.membership(session, r, "g2", "u2", false, false);
 
         assertThat(PendingChanges.of(session, r).rows()).containsExactly(
-            new PendingChanges.Row("c-wait", "Members", "g2", "remove", "u2"),
+            new PendingChanges.Row("c-wait", "Group", "g1", "create", null),
             new PendingChanges.Row("c-wait", "Members", "g1", "add", "u1"),
-            new PendingChanges.Row("c-now", "Members", "g1", "add", "u1"));
+            new PendingChanges.Row("c-wait", "Members", "g2", "remove", "u2"),
+            new PendingChanges.Row("c-now", "Group", "g1", "create", null),
+            new PendingChanges.Row("c-now", "Members", "g1", "add", "u1"),
+            new PendingChanges.Row("c-now", "Members", "g2", "remove", "u2"));
     }
 
     @Test
     void theRowsSkipUsersThatTheLdapMapperHandles() {
         var r = realmWithCoalescing();
-        PendingChanges.coalesce(session, r, "g1", "u1", true);
+        PendingChanges.membership(session, r, "g1", "u1", true, false);
         PendingChanges.membership(session, r, "g2", "u1", true, true);
         PendingChanges.handledByLdap(session, r, "u1");
 
@@ -324,19 +320,12 @@ class PendingChangesTest {
     }
 
     @Test
-    void aRoleChangeSendsOnlyIfChangedAndSkipsASentUser() {
+    void aRoleChangeIsIfChangedAndAnAdminReplaceWins() {
         PendingChanges.roleChanged(session, realm, "u1");
-        PendingChanges.userSent(session, realm, "u2");
         PendingChanges.roleChanged(session, realm, "u2");
+        PendingChanges.user(session, realm, "u2", ScimOutboxRow.REPLACE);
 
-        assertThat(pending().users()).containsExactly(Map.entry("u1", Send.IF_CHANGED));
-    }
-
-    @Test
-    void aRoleChangeBeforeTheAdminSendIsDropped() {
-        PendingChanges.roleChanged(session, realm, "u1");
-        PendingChanges.userSent(session, realm, "u1");
-
-        assertThat(pending().users()).isEmpty();
+        assertThat(pending().users()).containsExactly(
+            Map.entry("u1", ScimOutboxRow.IF_CHANGED), Map.entry("u2", ScimOutboxRow.REPLACE));
     }
 }

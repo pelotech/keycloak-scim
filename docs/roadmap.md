@@ -270,10 +270,11 @@ deferred until a concrete identity provider needs it.
   that throttles each call, the lane can stall for minutes. A later
   change could pause the lane once for all its calls.
 - **A transactional outbox.** _Partly done_ in 3.0: the table, the
-  sender with one lease for each component, and the internal events,
-  brokered logins, workflow steps, and collected membership changes.
-  Open in 3.0: admin events, the LDAP mapper, the bulk lane, the status,
-  and the routes for failed rows. The first plan text follows. Write each
+  sender with one lease for each component, the internal events,
+  brokered logins, workflow steps, collected membership changes, and the
+  admin and account events. 3.0 removed `admin-on-failure`.
+  Open in 3.0: the LDAP mapper, the bulk lane, the status, and the
+  routes for failed rows. The first plan text follows. Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A
   change then survives a crash, the shutdown drain is no longer needed,
@@ -290,13 +291,16 @@ deferred until a concrete identity provider needs it.
 - **Failed outbox rows.** _Open, planned for 3.0._ After 10 failed sends
   the rows stay `failed` and no pass sends them. The status and a retry
   route come with the outbox status work.
-- **Two admin changes to one user can arrive out of order.** _Open,
-  planned with the outbox._ An admin change sends inside the request,
-  before the commit. When two requests for the same user overlap, the
-  server can get the older value last. The event clears the body hash,
-  so the next changed-users sync or role refresh sends the Keycloak
-  value again (`ScimConcurrentAdminIT`). An outbox sends after the
-  commit, from the stored state.
+- **Two admin changes to one user can arrive out of order.** _Done_ in
+  3.0. An admin change goes into the outbox, which sends after the
+  commit, from the state at send time. A change during a slow send is
+  sent after it (`ScimConcurrentAdminIT`).
+- **A sync can send an older value after the outbox.** _Open._ A sync
+  page reads a user, and sends it outside the outbox. An admin change
+  that commits between the read and the send is sent by the outbox, and
+  the page can then send the older value. The event clears the body
+  hash, so the next changed-users sync sends the Keycloak value again.
+  A sync that writes outbox rows would close this.
 - **Token-endpoint 5xx/429 retry.** _Done._ `HttpTokenMinter` mints
   tokens outside the SCIM retry path, and used to throw a bare
   `RuntimeException` on any failure. Now

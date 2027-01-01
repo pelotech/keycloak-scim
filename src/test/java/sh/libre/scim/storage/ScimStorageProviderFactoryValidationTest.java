@@ -140,73 +140,24 @@ class ScimStorageProviderFactoryValidationTest {
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
-    // --- admin-on-failure + users-bulk-create incompatibility ---
-
-    private ComponentModel modelWithAdminOnFailureAndBulk(String adminOnFailure, boolean bulkCreate) {
-        var model = modelWith(List.of());
-        if (adminOnFailure != null) {
-            model.getConfig().putSingle(ScimSettings.ADMIN_ON_FAILURE, adminOnFailure);
-        }
-        model.getConfig().putSingle(ScimSettings.USERS_BULK_CREATE, String.valueOf(bulkCreate));
-        return model;
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"undo-change", "undo-if-temporary"})
-    void anUndo_withBulkCreate_isRejected(String adminOnFailure) {
-        assertThatThrownBy(() -> validate(modelWithAdminOnFailureAndBulk(adminOnFailure, true)))
-            .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("admin-on-failure=" + adminOnFailure)
-            .hasMessageContaining("users-bulk-create");
-    }
-
-    @Test
-    void keepChange_withBulkCreate_passes() {
-        assertThatCode(() -> validate(modelWithAdminOnFailureAndBulk("keep-change", true)))
-            .doesNotThrowAnyException();
-    }
-
-    @Test
-    void anUndo_withoutBulkCreate_passes() {
-        assertThatCode(() -> validate(modelWithAdminOnFailureAndBulk("undo-change", false)))
-            .doesNotThrowAnyException();
-    }
-
     // --- groups-coalesce-seconds + groups-patch-batch-size ---
 
-    private ComponentModel modelWithCoalesce(String adminOnFailure, String seconds) {
+    private ComponentModel modelWithCoalesce(String seconds) {
         var model = modelWith(List.of());
-        if (adminOnFailure != null) {
-            model.getConfig().putSingle(ScimSettings.ADMIN_ON_FAILURE, adminOnFailure);
-        }
         model.getConfig().putSingle(ScimSettings.GROUPS_COALESCE_SECONDS, seconds);
         return model;
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"undo-change", "undo-if-temporary"})
-    void anUndo_withCoalescing_isRejected(String adminOnFailure) {
-        assertThatThrownBy(() -> validate(modelWithCoalesce(adminOnFailure, "1")))
-            .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("admin-on-failure=" + adminOnFailure)
-            .hasMessageContaining("groups-coalesce-seconds");
-    }
-
-    @ParameterizedTest
     @ValueSource(strings = {"0", "1", "60"})
     void aCoalesceWaitFromZeroToSixty_passes(String seconds) {
-        assertThatCode(() -> validate(modelWithCoalesce(null, seconds))).doesNotThrowAnyException();
-    }
-
-    @Test
-    void anUndo_withoutCoalescing_passes() {
-        assertThatCode(() -> validate(modelWithCoalesce("undo-change", "0"))).doesNotThrowAnyException();
+        assertThatCode(() -> validate(modelWithCoalesce(seconds))).doesNotThrowAnyException();
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"-1", "61", "1.5", "", " 1", "abc"})
     void aCoalesceWaitOutsideZeroToSixty_isRejected(String seconds) {
-        assertThatThrownBy(() -> validate(modelWithCoalesce(null, seconds)))
+        assertThatThrownBy(() -> validate(modelWithCoalesce(seconds)))
             .isInstanceOf(ComponentValidationException.class)
             .hasMessageContaining("groups-coalesce-seconds must be a whole number from 0 to 60");
     }
@@ -255,23 +206,6 @@ class ScimStorageProviderFactoryValidationTest {
         var model = modelWith(List.of());
         model.getConfig().putSingle(ScimSettings.DRIFT_CHECK_INTERVAL_SECONDS, seconds);
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
-    }
-
-    /** Old keys are moved first, then checked under their new names. */
-    @Test
-    void oldRollbackAndBulkKeys_areMovedThenRejected() {
-        var model = new ComponentModel();
-        var config = new MultivaluedHashMap<String, String>();
-        config.putSingle(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
-        config.putSingle("rollback-strategy", "always");
-        config.putSingle("bulk-enabled", "true");
-        model.setConfig(config);
-        model.setId("comp");
-
-        assertThatThrownBy(() -> validate(model))
-            .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining("admin-on-failure=undo-change")
-            .hasMessageContaining("users-bulk-create");
     }
 
     // --- sync-export-page-size + sync-export-page-max-seconds ---
@@ -940,7 +874,7 @@ class ScimStorageProviderFactoryValidationTest {
 
     @ParameterizedTest
     @ValueSource(strings = {ScimSettings.AUTH_METHOD, ScimSettings.USERS_USERNAME_SOURCE,
-        ScimSettings.USERS_UPDATE_METHOD, ScimSettings.GROUPS_UPDATE_METHOD, ScimSettings.ADMIN_ON_FAILURE,
+        ScimSettings.USERS_UPDATE_METHOD, ScimSettings.GROUPS_UPDATE_METHOD,
         ScimSettings.SYNC_IMPORT_MODE, ScimSettings.SYNC_ON_FAILURE, ScimSettings.CONTENT_TYPE})
     void anUnknownListValue_whenChanged_isRejected(String key) {
         var model = modelWith(List.of());

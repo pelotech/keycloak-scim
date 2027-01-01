@@ -220,8 +220,7 @@ users an export sync creates.
 
 Even with `users-create-on-update` off, review the
 [upgrade impact](missing-user-mappings.md#upgrade-impact-even-with-recovery-off)
-for create response IDs, duplicate mappings, membership order, and
-admin rollback.
+for create response IDs, duplicate mappings, and membership order.
 
 #### When a create gets 409
 
@@ -255,11 +254,9 @@ more than two `GET` requests. The
 `operation=find`. With `off`, a `409` is a failure.
 
 If the replace fails, the create counts as failed. A sync and the
-`/Bulk` lane keep the mapping. An admin change keeps it too with
-`admin-on-failure=keep-change` (the default). The body hash stays empty,
-so the next changed users sync sends the user. With `undo-change` or
-`undo-if-temporary`, the change and the mapping roll back, and the next
-create of that user adopts again.
+`/Bulk` lane keep the mapping. The outbox keeps it too. The body hash
+stays empty, so the next send or the next changed users sync sends the
+user.
 
 Two nodes can create the same user at the same time. One gets `201`, the
 other gets `409` and adopts. Both then save the same mapping, and one
@@ -382,9 +379,6 @@ each user.
 - Only the LDAP create path uses `/Bulk` for creates. For the replaces
   of a SCIM sync, see [Bulk replaces](#bulk-replaces). Delete and
   membership operations still go one at a time.
-- The save rejects `users-bulk-create` on with `admin-on-failure` other
-  than `keep-change`. Bulk creates are sent after the commit, so they
-  cannot be undone.
 
 Bulk mode helps most against a slow SCIM server or one with high
 latency. Against a fast local server it can be a little slower than one
@@ -588,7 +582,7 @@ Limits:
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 | `groups-bulk-delete` | boolean | `false` | When on, the reconciler sends its group `DELETE`s in SCIM `/Bulk` requests, with the batch size `users-bulk-batch-size`. See [Bulk removals](#bulk-removals). |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
-| `groups-coalesce-seconds` | string | `0` | `0` sends each membership change at once, inside the request. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together after the commit. Needs `admin-on-failure=keep-change`. See [Collected membership changes](#collected-membership-changes). |
+| `groups-coalesce-seconds` | string | `0` | `0` sends each membership change on the next outbox pass. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together. See [Collected membership changes](#collected-membership-changes). |
 | `drift-check-interval-seconds` | string | `0` | `0` runs no timed drift check. A whole number of `300` or more runs the check at that interval, on one node. The check changes nothing. See [Run the check in the background](#run-the-check-in-the-background). |
 | `groups-patch-batch-size` | string | `100` | The most members in one group PATCH. Applies to collected membership changes (`groups-coalesce-seconds` above 0), to a sync that sends a whole group, and to a group create: the POST holds at most this many members, and PATCHes add the rest. Used only with `groups-update-method=patch`. A whole number greater than zero. |
 
@@ -609,9 +603,8 @@ By default, each membership change sends one request. If you add 4,500
 users to one group, the plugin sends 4,500 group requests. With
 `groups-coalesce-seconds` above 0, the plugin collects the changes:
 
-- Admin API and internal membership changes go into the
-  [outbox](#the-outbox) in the transaction of the change. A user update
-  for a SCIM role still goes out at once.
+- All membership changes go into the [outbox](#the-outbox) in the
+  transaction of the change, with or without a wait.
 - The outbox sender waits `groups-coalesce-seconds` after the first
   change to a group, and then sends all changes to the group that it has
   (at most 100 rows of the component in one pass).
@@ -639,11 +632,12 @@ instead of 100 (`ScimGroupMembershipBurstPerfTest`).
 
 ### The outbox
 
-Some changes go into the outbox table `SCIM_OUTBOX`, in the transaction
-of the Keycloak change: internal membership and role events, brokered
-logins, workflow steps, and membership changes with
-`groups-coalesce-seconds` above 0. A rollback writes nothing. The
-change survives a crash or a restart of the node.
+The changes that the `scim` listener sees go into the outbox table
+`SCIM_OUTBOX`, in the transaction of the Keycloak change: admin and
+account changes, internal membership and role events, user deletes,
+brokered logins, and workflow steps. A rollback writes nothing. The
+change survives a crash or a restart of the node. The LDAP mapper, a
+sync, the reconciler, and Send now do not use the outbox.
 
 - One node sends the rows of one component: the node that holds the
   component's outbox lease (columns on `SCIM_SYNC_LEASE`). It renews the
@@ -663,81 +657,26 @@ change survives a crash or a restart of the node.
   logged counts as sent, as before.
 - While a resource cannot be sent, the sender keeps only the rows that
   change the result, so that the table does not grow with each change.
+  A send that works also removes the older rows of the resource that it
+  covers.
 
 
-By default, the plugin keeps a Keycloak change when a SCIM call fails,
-and logs the failure. Some deployments treat the SCIM server as the
-source of truth: a Keycloak change must not stay if the plugin cannot
-send it there. For these, `admin-on-failure` lets an interactive event
-undo the Keycloak transaction.
+### Failures during admin changes
 
-| Key | Type | Default | What it does |
-| --- | --- | --- | --- |
-| `admin-on-failure` | list | `keep-change` | What the plugin does with the Keycloak change when a send fails during an admin change. Options: `keep-change`, `undo-change`, `undo-if-temporary`. `keep-change` logs the failure and keeps the change. `undo-change` undoes the change on any classified failure. `undo-if-temporary` undoes it only on a temporary failure: a transport error, HTTP 429 or a 5xx other than 501, or a known temporary database error during recovery. See the [rollback table](missing-user-mappings.md#interactive-rollback). |
+The plugin always keeps the Keycloak change. An admin or account change
+goes into the [outbox](#the-outbox) in its transaction, and the outbox
+sends it after the commit. The person does not wait for the SCIM server.
+A send that fails stays in the outbox, and a later pass tries again.
 
-A missing mapping on a user update with `users-create-on-update` off is
-a classified failure. Duplicate rows and database lookup faults outside
-eligible recovery are logged, and the plugin does not ask for a rollback.
-The database can still require a rollback. See
-[mapping lookup outcomes](missing-user-mappings.md#mapping-integrity-and-lookup-failures).
-
-This setting applies to synchronous, pre-commit events handled by the
-`scim` listener. These include admin user updates, membership changes,
-and account edits, from the admin console, the account console, and the
-admin REST API. The listener runs in the Keycloak operation's
-transaction. When the setting requires a rollback, the plugin marks that
-transaction rollback-only and registers a prepare-phase veto. The veto
-also stops endpoints that call commit themselves from saving the change.
-This fixes an earlier gap: the rollback-only flag alone could leave an
-admin edit committed against the configured setting.
-
-The send runs before the commit, so two admin changes to the same user
-at the same time can reach the server in the other order than they
-commit. The server then keeps the older value. The event clears the body
-hash of the user, so the next changed-users sync or role refresh sends
-the Keycloak value again.
-
-LDAP import workers send SCIM requests after the import commits, so
-`admin-on-failure` cannot undo that import. A sync never undoes. It
-follows `sync-on-failure` below.
-
-The save rejects `admin-on-failure` other than `keep-change` together
-with `users-bulk-create` on. Bulk creates run after the commit, so they
-cannot take part in a rollback. Use a component without bulk creates
-instead. The same rule applies to `groups-coalesce-seconds` above 0:
-collected membership changes go out after the commit.
-
-Know these three things before you set `undo-change` or
-`undo-if-temporary`:
-
-- **Orphans with more than one SCIM server.** An undo assumes one
-  critical SCIM server. If a realm has several SCIM components and an
-  event goes to more than one, the listener sends to each in turn. If
-  one call succeeds and a later one fails and rolls back, the Keycloak
-  operation is undone. But the plugin cannot recall the write already sent
-  to the first server, and that server's local mapping rolls back with the
-  transaction. This leaves an orphan: a SCIM resource with no Keycloak
-  mapping, that nothing cleans up. Use an undo option only when the realm
-  has one SCIM server.
-- **Admin REST responses depend on the endpoint.** Admin user updates
-  commit before they return. If the plugin vetoes that commit, Keycloak
-  returns HTTP 400 and the profile edit is rolled back. User-create
-  responses have a different lifecycle: Keycloak builds the `201 Created`
-  response before commit. A rolled-back admin user-create can still return
-  201 with a `Location` header, even though the user does not persist.
-  Check whether the user exists. Do not trust the status code alone.
-  Account and self-service flows do show an error. The 201 issue is
-  specific to the Admin REST path.
-- **Latency when the SCIM server is down.** Admin and account events
-  send to the SCIM server inside the person's request, with every
-  `admin-on-failure` value, including `keep-change`. So the person waits
-  for the retries. These calls make up to 3 attempts, with a 3-second
-  connect timeout and a 10-second read timeout. Against a server that
-  answers 5xx, the request waits about 1.3 seconds before it fails.
-  Against a server that does not answer, it can wait about 43 seconds.
-  Then the setting decides: `keep-change` keeps the change, and the other
-  options undo it. A SCIM server that takes more than 10 seconds for one
-  write fails the call.
+- 3.0 removed `admin-on-failure`. A failed send no longer undoes the
+  change. See [Upgrading to 3.0](upgrading-to-3.0.md).
+- Two admin changes to one user can no longer reach the server in the
+  wrong order. Each send reads the Keycloak state at send time, and one
+  node sends the rows of a component.
+- A user create can get a `201 Created` and then fail on the SCIM
+  server. The user stays in Keycloak, and the outbox tries the create
+  again. [Send now](#send-one-user-or-group-now) sends one user at once, inside the
+  request, and returns the result.
 
 ### Sync
 
@@ -775,8 +714,7 @@ warning that names the component and the bad value.
 - `stop`: stop at the first failure of any kind.
 
 `sync-on-failure` applies to both the import and the export part of a
-sync. It does not depend on `admin-on-failure`, which covers interactive
-events only. A sync never undoes resources it already applied. It only
+sync. A sync never undoes resources it already applied. It only
 skips or stops.
 
 `sync-import-mode` is `off` and `sync-export` is off by default. If you
@@ -924,10 +862,8 @@ walking the whole population against a SCIM server that throttles every
 request, for no result. The streak carries across pages, and resets on
 any send, skip, or failure of another kind.
 
-**`admin-on-failure` does not apply to a sync.** It covers interactive
-console and account events only. The export and the import do not run
-through the dispatcher those events use. A sync never undoes. It only
-skips or stops, as `sync-on-failure` says.
+**A sync never undoes.** It only skips or stops, as `sync-on-failure`
+says.
 
 **One sync per component at a time.** A run takes a lease on its component
 before it starts and renews it every 30 seconds. A second sync of the same
@@ -1435,10 +1371,8 @@ the same group in one transaction
 send nothing. When the group grants a SCIM role, the plugin also updates
 the user. The realm must use the `scim` listener.
 
-- Admin API changes still go out at once, inside the request, so that
-  `admin-on-failure` works. They are not sent a second time. With
-  `groups-coalesce-seconds` above 0, both go into the outbox. See
-  [Collected membership changes](#collected-membership-changes).
+- An admin API change fires both an admin event and an internal event.
+  Both record the same change, so it is sent once.
 - LDAP imports are not sent a second time either. The `scim-ldap-sync`
   mapper sends their memberships.
 - A failure after the commit stays in the outbox, and a later pass tries
@@ -1461,9 +1395,9 @@ plugin finds it at startup and uses it when it exists:
 - Workflow steps that fire their own events (`join-group`, `leave-group`,
   `grant-role`, `revoke-role`, `delete-user`) are handled by those events.
   Every other step on a user, including a custom step, can send it.
-- An admin or account change still sends the user at once, inside the
-  request. The role events of that request (for example the default role
-  of a new user) do not send it a second time.
+- The role events of an admin or account change (for example the
+  default role of a new user) merge with that change. The user is sent
+  once.
 - On an older version, the plugin logs one line at startup for each event
   type it cannot use. Those changes wait for the next sync.
 
@@ -1475,8 +1409,7 @@ removal of an LDAP user whose entry is gone (when *Remove invalid users*
 is on, the default). Keycloak fires one of two events, depending on the
 path, and sometimes both. The plugin sends each delete once.
 
-- The delete goes out at once, inside the delete's transaction, so that
-  `admin-on-failure` works.
+- The delete goes into the outbox, in the delete's transaction.
 - This works on all supported Keycloak versions.
 - An LDAP sync that removes users fires no event. The
   [LDAP-deletion reconciler](ldap-federation-support.md) covers these.

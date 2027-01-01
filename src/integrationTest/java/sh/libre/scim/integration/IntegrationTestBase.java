@@ -135,7 +135,87 @@ public abstract class IntegrationTestBase {
     private static final boolean SHARED_KEYCLOAK = Boolean.getBoolean("it.sharedKeycloak");
 
     /** The SCIM sink. It runs in this JVM, so every class can afford it. */
-    protected static WireMockServer wireMock;
+    protected static ScimSink wireMock;
+
+    /**
+     * The outbox sends admin changes after the commit. So each read of the
+     * received requests first waits until the outbox has no due rows. A test
+     * that holds a request open waits at most 10 seconds, and then reads what
+     * is there.
+     */
+    protected static final class ScimSink extends WireMockServer {
+        ScimSink(com.github.tomakehurst.wiremock.core.Options options) {
+            super(options);
+        }
+
+        private static void settle() {
+            var node = keycloak;
+            if (node == null || !node.isRunning()) {
+                return;
+            }
+            try {
+                awaitScimIdle(node, 10);
+            } catch (org.awaitility.core.ConditionTimeoutException e) {
+                // A held request: read what is there.
+            }
+        }
+
+        @Override
+        public void verify(com.github.tomakehurst.wiremock.matching.RequestPatternBuilder b) {
+            settle();
+            super.verify(b);
+        }
+
+        @Override
+        public void verify(int count, com.github.tomakehurst.wiremock.matching.RequestPatternBuilder b) {
+            settle();
+            super.verify(count, b);
+        }
+
+        @Override
+        public void verify(com.github.tomakehurst.wiremock.client.CountMatchingStrategy strategy,
+                com.github.tomakehurst.wiremock.matching.RequestPatternBuilder b) {
+            settle();
+            super.verify(strategy, b);
+        }
+
+        @Override
+        public List<com.github.tomakehurst.wiremock.verification.LoggedRequest> findAll(
+                com.github.tomakehurst.wiremock.matching.RequestPatternBuilder b) {
+            settle();
+            return super.findAll(b);
+        }
+
+        @Override
+        public com.github.tomakehurst.wiremock.verification.VerificationResult countRequestsMatching(
+                com.github.tomakehurst.wiremock.matching.RequestPattern pattern) {
+            settle();
+            return super.countRequestsMatching(pattern);
+        }
+
+        @Override
+        public List<com.github.tomakehurst.wiremock.stubbing.ServeEvent> getAllServeEvents() {
+            settle();
+            return super.getAllServeEvents();
+        }
+
+        /** The requests so far, with no wait for the outbox. For a poll while a send is open. */
+        public List<com.github.tomakehurst.wiremock.stubbing.ServeEvent> getServeEventsNow() {
+            return super.getAllServeEvents();
+        }
+
+        @Override
+        public void resetRequests() {
+            settle();
+            super.resetRequests();
+        }
+
+        @Override
+        public void resetAll() {
+            settle();
+            super.resetAll();
+        }
+    }
 
     private static GenericContainer<?> openldap;
     private static KeycloakContainer keycloak;
@@ -151,7 +231,7 @@ public abstract class IntegrationTestBase {
         // Register the /Bulk response transformer globally at construction time.
         // It is stateless and applies only to stubs that reference it by name
         // ("scim-bulk"), so it does not affect other (per-op) stubs.
-        wireMock = new WireMockServer(options()
+        wireMock = new ScimSink(options()
             .dynamicPort()
             .extensions(new ScimBulkResponseTransformer()));
         wireMock.start();
@@ -1296,8 +1376,12 @@ public abstract class IntegrationTestBase {
 
     /** Like {@link #awaitScimIdle()}, for any Keycloak container. */
     protected static void awaitScimIdle(KeycloakContainer node) {
+        awaitScimIdle(node, 30);
+    }
+
+    private static void awaitScimIdle(KeycloakContainer node, int seconds) {
         int[] zeros = {0};
-        await().atMost(30, SECONDS).pollInterval(100, java.util.concurrent.TimeUnit.MILLISECONDS).until(() -> {
+        await().atMost(seconds, SECONDS).pollInterval(100, java.util.concurrent.TimeUnit.MILLISECONDS).until(() -> {
             Double pending = scimMetrics(node).get("keycloak_scim_async_pending");
             if (pending == null) {
                 throw new IllegalStateException("/metrics has no keycloak_scim_async_pending");
