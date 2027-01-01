@@ -30,9 +30,10 @@ guide.
    commit cannot undo the commit. These items then
    become small changes on top of it:
    - [The repair runs inside the admin request](#scim-protocol-features).
-   - [Coalescing across the cluster](#performance--observability).
+     Still open: the outbox does not cover it.
+   - [Coalescing across the cluster](#performance--observability). _Done._
    - [A long `Retry-After` during a sync, and `Retry-After` holds a lane
-     thread](#resilience).
+     thread](#resilience). _Done_ for the outbox; the sync part is open.
    - [Two admin changes to one user can arrive out of
      order](#resilience).
 2. **Remove the compatibility code.** Each item is a breaking change.
@@ -262,15 +263,19 @@ deferred until a concrete identity provider needs it.
   if it is longer than the backoff. The cap is 30 s for background
   calls and 5 s for a sync or an admin or account event. Each wait uses
   one attempt.
-- **A long `Retry-After` during a sync.** _Open._ A server that asks
+- **A long `Retry-After` during a sync.** _Open._ The outbox part is
+  done in 3.0: see the next item. The sync part is still open. A server that asks
   for more than 5 s during a sync gets its retries early, and a sync
   page can fail. Under `sync-on-failure=auto`, a streak of 429 answers
   stops the run. A later change could pause the whole sync for the
   asked time, instead of one call.
 - **`Retry-After` holds a lane thread.** _Done_ in 3.0: the lanes are
   gone. An outbox send waits at most 5 s for one `Retry-After`, and the
-  outbox backoff does the longer waits. Pausing all keys of a component
-  for a `Retry-After` is still open. The first text: a background call
+  outbox backoff does the longer waits. When a send fails after a `429`
+  or `503` with a `Retry-After`, all ready rows of the component wait
+  that long, at most 5 minutes (`OutboxSender.pauseUntil`). A `/Bulk`
+  create that gets a `429` does not pause the component yet: it reports
+  failed users, not the answer. _Open._ The first text: a background call
   sleeps on its thread for up to 30 s per attempt. Against a server
   that throttles each call, the lane can stall for minutes. A later
   change could pause the lane once for all its calls.
@@ -412,10 +417,15 @@ deferred until a concrete identity provider needs it.
   resource is gone, the mapping moves to the unmapped copy. When both
   exist, `duplicates=delete` deletes the unmapped copy, inside the
   repair guard.
-- **The repair runs inside the admin request.** _Open, planned with the
-  outbox._ As the check, it can take minutes on a large server. With
-  the outbox, the repair writes one row for each fix, and the outbox
-  workers send them, retry them, and keep them after a crash.
+- **The repair runs inside the admin request.** _Open._ The outbox in
+  3.0 sends admin events, not this repair. `?repair=true` still runs
+  the drift check and all fixes inside the request. As the check, it
+  can take minutes on a large server. The outbox alone does not fix
+  this: most of the time is the check, which lists the server. A
+  duplicate delete has a server id and no Keycloak id, so it has no
+  outbox key. What remains: run the check and the repair in the
+  background, as the timed drift check does, and let the repair write
+  outbox rows for the re-creates and the group sends.
 - **Run the drift check in the background.** _Done_ in 2.3.
   `drift-check-interval-seconds` (0 or at least 300) runs the check on
   one node at that interval. The result goes to `lastDriftCheck` in the

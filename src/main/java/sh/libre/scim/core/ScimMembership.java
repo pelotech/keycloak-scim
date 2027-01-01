@@ -133,7 +133,7 @@ final class ScimMembership {
                     throw new InvalidResponseFromScimEndpointException(
                         response.status(),
                         "PATCH membership group " + groupId + " / user " + userId
-                            + ": " + response.detail());
+                            + ": " + response.detail(), response.retryAfter());
                 }
                 client.keepMemberPatchVersion(adapter, response);
                 return true;
@@ -280,7 +280,7 @@ final class ScimMembership {
         }
         if (status != 400 && status != 409) {
             throw new InvalidResponseFromScimEndpointException(status,
-                "PATCH members of group " + adapter.getId() + ": " + response.detail());
+                "PATCH members of group " + adapter.getId() + ": " + response.detail(), response.retryAfter());
         }
         if (ops.size() == 1) {
             LOGGER.warnf("SCIM membership send: the server rejected the %s of one member of group %s (%d): %s",
