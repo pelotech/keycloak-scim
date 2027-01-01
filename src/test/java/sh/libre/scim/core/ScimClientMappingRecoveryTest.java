@@ -361,7 +361,7 @@ class ScimClientMappingRecoveryTest {
         when(session.users()).thenReturn(users);
         when(users.getUserById(session.getContext().getRealm(), user.getId())).thenReturn(user);
         when(query.getResultList()).thenReturn(duplicateMappings(0));
-        var op = new BulkUserOp("realm-1", component.getId(), user.getId());
+        var op = user.getId();
 
         assertThat(client.bulkCreateUsers(List.of(op))).isEqualTo(new ScimClient.BulkResult(0, 1, 0));
 

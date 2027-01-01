@@ -15,6 +15,7 @@ import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -329,15 +330,22 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
 
     @Test
     void ldapReimportsLeaveUnmappedUsersForScimRefresh() {
-        // Leave Alice imported in Keycloak without a destination mapping.
-        wireMock.stubFor(post(urlPathEqualTo("/Users"))
-            .willReturn(aResponse().withStatus(409)));
+        // Leave Alice imported in Keycloak without a destination mapping: the
+        // component does not send users during the first import, so the import
+        // writes no create row. (A failed create would stay in the outbox and
+        // be sent again.)
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             cfg.putSingle("users-create-on-update", "true");
             cfg.putSingle("sync-export", "true");
+            cfg.putSingle("users-enabled", "false");
         });
         r.realm().users().search("alice", 0, 10);
-        awaitUserPostFor("alice");
+        assertFalse(r.realm().users().search("alice", 0, 10).isEmpty(), "alice is imported");
+        var scim = r.realm().components().query(null, "org.keycloak.storage.UserStorageProvider")
+            .stream().filter(c -> "scim".equals(c.getProviderId()))
+            .findFirst().orElseThrow();
+        scim.getConfig().putSingle("users-enabled", "true");
+        r.realm().components().component(scim.getId()).update(scim);
         wireMock.resetRequests();
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
@@ -350,10 +358,7 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         r.realm().userStorage().syncUsers(r.ldapId(), "triggerFullSync");
         await().during(2, SECONDS).atMost(5, SECONDS).untilAsserted(() -> wireMock.verify(0, alice));
 
-        var scimId = r.realm().components().query(null, "org.keycloak.storage.UserStorageProvider")
-            .stream().filter(c -> "scim".equals(c.getProviderId()))
-            .findFirst().orElseThrow().getId();
-        r.realm().userStorage().syncUsers(scimId, "triggerFullSync");
+        r.realm().userStorage().syncUsers(scim.getId(), "triggerFullSync");
         awaitUserPostFor("alice");
     }
 

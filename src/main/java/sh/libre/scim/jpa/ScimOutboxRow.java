@@ -51,6 +51,12 @@ public class ScimOutboxRow {
     public static final String GROUP = "Group";
     /** Membership changes of one group. {@code resourceId} is the group, {@code memberId} the user. */
     public static final String MEMBERS = "Members";
+    /**
+     * The groups of one user that an LDAP import changed. {@code resourceId}
+     * is the user. The send compares the user's groups with the groups sent
+     * before, and sends the difference. Its op is {@code replace}.
+     */
+    public static final String LDAP_GROUPS = "LdapGroups";
 
     /** User or Group: create when there is no mapping, else replace. */
     public static final String CREATE = "create";

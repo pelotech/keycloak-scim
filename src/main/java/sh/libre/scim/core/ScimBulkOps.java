@@ -407,20 +407,20 @@ final class ScimBulkOps {
      * scim-skip + already-mapped users, POSTs the rest as one bulk request, then
      * persists a mapping for each operation the server accepted. Per-op failures are
      * logged, not fatal to the batch. {@code failOnErrors} is intentionally unset
-     * (server attempts every op). Runs inside the lane's worker transaction.
+     * (server attempts every op). Runs inside the outbox send transaction.
      *
      * <p>A server that has no /Bulk, a 4xx other than 429, a 501, or a 2xx
      * with no body that parses: each user goes on the single create path, as
      * for replaces. A 5xx or a 429 counts each user as failed.
      */
-    public ScimClient.BulkResult bulkCreateUsers(List<BulkUserOp> ops) {
-        if (ops.isEmpty()) return ScimClient.BulkResult.EMPTY;
+    public ScimClient.BulkResult bulkCreateUsers(List<String> userIds) {
+        if (userIds.isEmpty()) return ScimClient.BulkResult.EMPTY;
         var realm = client.session.getContext().getRealm();
 
-        var pending = new ArrayList<UserAdapter>(ops.size());
+        var pending = new ArrayList<UserAdapter>(userIds.size());
         int skipped = 0, failed = 0;
-        for (var op : ops) {
-            var user = client.session.users().getUserById(realm, op.kcUserId());
+        for (var userId : userIds) {
+            var user = client.session.users().getUserById(realm, userId);
             if (user == null) { skipped++; continue; }
             var adapter = new UserAdapter(client.session, client.model.getId());
             adapter.apply(user);
@@ -432,7 +432,7 @@ final class ScimBulkOps {
             }
             if (!existing.isEmpty()) {
                 if (existing.getFirst().getDeactivatedAt() != null) {
-                    // Today's callers only feed the bulk lane freshly created
+                    // The outbox sends only creates here, normally of freshly created
                     // users (new KC ids, no mapping), so this shouldn't be
                     // reachable from real LDAP flows. If a flagged mapping does
                     // show up (a future caller, or an overlapping sync),
@@ -441,7 +441,7 @@ final class ScimBulkOps {
                     try {
                         client.replace(UserAdapter::new, user);
                     } catch (ScimPropagationException e) {
-                        LOGGER.warnf(e, "Bulk-lane reactivation replace failed for user %s", op.kcUserId());
+                        LOGGER.warnf(e, "Bulk create: reactivation replace failed for user %s", userId);
                         failed++;
                         continue;
                     }

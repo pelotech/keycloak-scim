@@ -104,14 +104,17 @@ class PendingChangesTest {
     }
 
     @Test
-    void usersThatTheLdapMapperHandlesAreSkipped() {
+    void theMembershipsOfAUserThatTheLdapMapperHandlesAreSkipped() {
         PendingChanges.membership(session, realm, "g1", "u1", true, true);
         PendingChanges.membership(session, realm, "g1", "u2", true, false);
 
         PendingChanges.handledByLdap(session, realm, "u1");
+        PendingChanges.user(session, realm, "u1", ScimOutboxRow.CREATE);
+        PendingChanges.ldapGroups(session, realm, "u1");
 
         assertThat(pending().memberships()).containsExactly(new Membership("g1", "u2", true));
-        assertThat(pending().users()).isEmpty();
+        // The mapper records the user itself; the CREATE wins over the REPLACE of the role-granting join.
+        assertThat(pending().users()).containsExactly(Map.entry("u1", ScimOutboxRow.CREATE));
     }
 
     @Test
@@ -277,6 +280,18 @@ class PendingChangesTest {
         PendingChanges.handledByLdap(session, r, "u1");
 
         assertThat(PendingChanges.of(session, r).rows()).isEmpty();
+    }
+
+    @Test
+    void anLdapImportGivesOneLdapGroupsRowForEachComponentThatSendsGroups() {
+        var r = realmWithCoalescing();
+        PendingChanges.handledByLdap(session, r, "u1");
+        PendingChanges.ldapGroups(session, r, "u1");
+        PendingChanges.ldapGroups(session, r, "u1");
+
+        assertThat(PendingChanges.of(session, r).rows()).containsExactly(
+            new PendingChanges.Row("c-wait", "LdapGroups", "u1", "replace", null),
+            new PendingChanges.Row("c-now", "LdapGroups", "u1", "replace", null));
     }
 
     @Test

@@ -16,6 +16,7 @@ import org.keycloak.storage.StorageId;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.outbox.OutboxWork;
 import sh.libre.scim.wire.ScimWire;
 import sh.libre.scim.wire.WireResult;
 
@@ -163,7 +164,7 @@ final class ScimMembership {
      * @param membersNow the users of the batch that are members now
      * @return the users to add (key true) and to remove (key false), in the order of their first change
      */
-    static Map<Boolean, List<String>> membershipDelta(List<ScimGroupLane.Item> items, Set<String> membersNow) {
+    static Map<Boolean, List<String>> membershipDelta(List<OutboxWork.Change> items, Set<String> membersNow) {
         var firstIsAdd = new LinkedHashMap<String, Boolean>();
         items.forEach(item -> firstIsAdd.putIfAbsent(item.userId(), item.isAdd()));
         var delta = Map.<Boolean, List<String>>of(true, new ArrayList<>(), false, new ArrayList<>());
@@ -194,16 +195,16 @@ final class ScimMembership {
      *
      * <p>A group whose members Keycloak reads from LDAP has members that the
      * database does not show. Its changes go out one at a time, in order, as
-     * without the lane.
+     * without coalescing.
      *
      * @throws ScimPropagationException on a 429, a 5xx, or a transport failure after the retries
      */
     void sendMembershipBatch(AdapterFactory<GroupModel, Group, GroupAdapter> factory, String groupId,
-            List<ScimGroupLane.Item> items) {
+            List<OutboxWork.Change> items) {
         var realm = client.session.getContext().getRealm();
         var group = client.session.groups().getGroupById(realm, groupId);
         if (group == null) {
-            LOGGER.debugf("SCIM group lane: group %s is gone; its membership changes are dropped", groupId);
+            LOGGER.debugf("SCIM membership send: group %s is gone; its membership changes are dropped", groupId);
             return;
         }
         if (GroupAdapter.membersInLdap(realm, group)) {
@@ -218,7 +219,7 @@ final class ScimMembership {
             return;
         }
         var delta = membershipDelta(items,
-            membersNow(groupId, items.stream().map(ScimGroupLane.Item::userId).distinct().toList()));
+            membersNow(groupId, items.stream().map(OutboxWork.Change::userId).distinct().toList()));
         if (delta.get(true).isEmpty() && delta.get(false).isEmpty()) {
             return;
         }
@@ -236,7 +237,7 @@ final class ScimMembership {
         }
         var groupMapping = adapter.query("findById", groupId).getResultList();
         if (groupMapping.isEmpty()) {
-            LOGGER.infof("SCIM group lane: group %s has no mapping; the next sync sends it", groupId);
+            LOGGER.infof("SCIM membership send: group %s has no mapping; the next sync sends it", groupId);
             return;
         }
         adapter.apply(groupMapping.get(0));
@@ -244,7 +245,7 @@ final class ScimMembership {
         delta.forEach((isAdd, userIds) -> userIds.forEach(userId -> {
             var userMapping = adapter.query("findById", userId, "User").getResultList();
             if (userMapping.isEmpty()) {
-                LOGGER.infof("SCIM group lane: user %s has no mapping; the next sync sends its membership", userId);
+                LOGGER.infof("SCIM membership send: user %s has no mapping; the next sync sends its membership", userId);
             } else {
                 ops.add(Map.entry(userMapping.get(0).getExternalId(), isAdd));
             }
@@ -273,7 +274,7 @@ final class ScimMembership {
             return true;
         }
         if (status == 404) {
-            LOGGER.warnf("SCIM group lane: group %s is gone on the server; its membership changes are dropped",
+            LOGGER.warnf("SCIM membership send: group %s is gone on the server; its membership changes are dropped",
                 adapter.getId());
             return false;
         }
@@ -282,11 +283,11 @@ final class ScimMembership {
                 "PATCH members of group " + adapter.getId() + ": " + response.detail());
         }
         if (ops.size() == 1) {
-            LOGGER.warnf("SCIM group lane: the server rejected the %s of one member of group %s (%d): %s",
+            LOGGER.warnf("SCIM membership send: the server rejected the %s of one member of group %s (%d): %s",
                 ops.get(0).getValue() ? "add" : "remove", adapter.getId(), status, response.detail());
             return true;
         }
-        LOGGER.infof("SCIM group lane: the server rejected a PATCH of %d members of group %s (%d); "
+        LOGGER.infof("SCIM membership send: the server rejected a PATCH of %d members of group %s (%d); "
             + "sending them one at a time", ops.size(), adapter.getId(), status);
         for (var op : ops) {
             if (!sendMembershipChunk(adapter, List.of(op))) {

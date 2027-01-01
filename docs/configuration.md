@@ -210,7 +210,7 @@ there is a concrete need:
 | `replace-if-match` | boolean | `false` | When on, a PUT of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, and to a PUT in a `/Bulk` request. See [Changes made on the server](#changes-made-on-the-server). |
 | `patch-if-match` | boolean | `false` | As `replace-if-match`, for a PATCH of a user or a group, also in a `/Bulk` request. After a `412`, the PATCH is full. An answer with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. See [Changes made on the server](#changes-made-on-the-server). |
 | `users-bulk-delete` | boolean | `false` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
-| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more, and not larger than the node option `bulk-drain-size`. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -346,9 +346,10 @@ not affected. It already goes out as an ordinary update with
 
 #### Bulk creates
 
-With `users-bulk-create` on, the plugin puts LDAP user **create**
+With `users-bulk-create` on, the outbox sender puts user **create**
 operations into SCIM `/Bulk` requests, instead of one `POST /Users` for
-each user.
+each user. This applies to every create in the outbox: LDAP imports,
+and users that an admin or a flow creates.
 
 - The plugin caps `users-bulk-batch-size` at the server's
   `maxOperations`. See
@@ -361,22 +362,18 @@ each user.
   hour. If a single create then fails with a `5xx`, a `429` or a
   transport error, the rest of the batch is not sent.
 - A `5xx` or a `429` for the whole request, or a transport error after
-  the retries, loses the creates of that batch for that round. The user
-  has no mapping. A later sync with `sync-export` on creates it. With
-  `users-create-on-update` on, the next admin or account update of the
-  user creates it too.
+  the retries, fails the creates of that batch. Their outbox rows wait
+  for their backoff, and the next try sends them again. A user that the
+  server created in the first try has a mapping, so the next try skips
+  it.
 - The plugin retries the whole request after a `5xx` or a transport
   error. A server that applied some creates before it failed sees them
   again, and can answer `409` for them. The plugin then adopts the
   existing server user. See [When a create gets 409](#when-a-create-gets-409).
-- The bulk lane takes up to `bulk-drain-size` operations from its queue
-  at once, for all components. It groups them by component, and sends
-  each group in requests of at most that component's
-  `users-bulk-batch-size`. So a save rejects a `users-bulk-batch-size`
-  larger than the `bulk-drain-size` of the node that handles the save.
-  Set `bulk-drain-size` the same on all nodes. See
-  [Node settings](#node-settings).
-- Only the LDAP create path uses `/Bulk` for creates. For the replaces
+- One outbox pass reads at most 100 rows of one component. It sends
+  their creates in requests of at most `users-bulk-batch-size`. So a
+  value above 100 sends no larger requests for creates.
+- Only the outbox uses `/Bulk` for creates. For the replaces
   of a SCIM sync, see [Bulk replaces](#bulk-replaces). Delete and
   membership operations still go one at a time.
 
@@ -413,8 +410,8 @@ operations are `PATCH`.
   batch costs one refused request and then one request per user. This
   is slow. Lower `users-bulk-batch-size` if you see it. A `5xx` or a
   `429` fails each user of the batch.
-- Creates do not change. They still go one at a time, or through the
-  bulk lane with `users-bulk-create`.
+- Creates do not change. They still go one at a time, or in `/Bulk`
+  requests from the outbox with `users-bulk-create`.
 - Group sends do not use `/Bulk`.
 - The sync uses a 10-second read timeout. Set `users-bulk-batch-size`
   so that the server can answer one batch in that time.
@@ -434,7 +431,7 @@ instead of one request for each user.
   a deactivate with `put` needs a `GET` of each user first, so it still
   goes one user at a time.
 - Each batch runs in one worker task and one transaction. The batches
-  run in parallel in the dispatch pool, as the single removals do.
+  run in parallel on `dispatch-threads` threads, as the single removals do.
 - A `2xx` or a `404` for one operation removes the mapping (delete), or
   flags it as deactivated. Any other result keeps the mapping, and the
   next reconcile tries the user again.
@@ -635,22 +632,25 @@ instead of 100 (`ScimGroupMembershipBurstPerfTest`).
 The changes that the `scim` listener sees go into the outbox table
 `SCIM_OUTBOX`, in the transaction of the Keycloak change: admin and
 account changes, internal membership and role events, user deletes,
-brokered logins, and workflow steps. A rollback writes nothing. The
-change survives a crash or a restart of the node. The LDAP mapper, a
-sync, the reconciler, and Send now do not use the outbox.
+brokered logins, and workflow steps. The `scim-ldap-sync` mapper puts
+its imports there too. A rollback writes nothing. The change survives
+a crash or a restart of the node, so a stopping node has no queue to
+send first. A sync, the reconciler, and Send now do not use the outbox.
 
 - One node sends the rows of one component: the node that holds the
   component's outbox lease (columns on `SCIM_SYNC_LEASE`). It renews the
   lease each 10 s. When a node stops, it gives back its leases, and
   another node takes them. A lease that is not renewed for 60 s is free.
-- The sender looks for rows each second while it finds work, and up to
-  each 5 s when there is none. A commit on the node that holds the lease
-  wakes it at once.
+- After a pass that sent rows, the next pass starts at once. While rows
+  only wait for `groups-coalesce-seconds`, the sender looks each second,
+  and up to each 5 s when there are none. A commit on the node that
+  holds the lease wakes it at once.
 - The rows of one user or group become one send, from the Keycloak state
   at send time. One resource goes to one of the `dispatch-threads`
   worker threads, so its sends never overlap.
 - A pass sends user and group updates first, then membership changes,
-  then deletes.
+  then deletes. With `users-bulk-create`, the user creates of a pass go
+  in `/Bulk` requests. See [Bulk creates](#bulk-creates).
 - A send gets three tries. After that, the rows wait: 1 s, 2 s, 4 s, and
   so on, up to 5 minutes. After 10 failed sends, the rows are `failed`,
   and no pass sends them again. An error inside the plugin that is only
@@ -1337,8 +1337,13 @@ has no settings of its own.** Its presence is the configuration: when
 attached, LDAP-imported users propagate to every SCIM provider
 component in the realm that has `users-enabled=true`.
 
-The mapper can provision users on first import. It never recovers missing
-mappings on re-import, including manual full sync. To provision existing
+The mapper records each imported user in the [outbox](#the-outbox), in
+the import transaction. The outbox sender sends the user after the
+commit: a create on the first import, else a replace. It also sends the
+groups that the user joined or left since the last import, as
+single-member PATCHes. The mapper can provision users on first import.
+It never recovers missing mappings on re-import, including manual full
+sync. To provision existing
 users in bulk, see [LDAP imports and SCIM refresh](missing-user-mappings.md#ldap-imports-and-scim-refresh).
 
 This mapper also stamps the `ldap-federation-last-seen` attribute on
@@ -1374,7 +1379,7 @@ the user. The realm must use the `scim` listener.
 - An admin API change fires both an admin event and an internal event.
   Both record the same change, so it is sent once.
 - LDAP imports are not sent a second time either. The `scim-ldap-sync`
-  mapper sends their memberships.
+  mapper records their memberships in the outbox itself.
 - A failure after the commit stays in the outbox, and a later pass tries
   again. See [The outbox](#the-outbox).
 
@@ -1876,13 +1881,10 @@ cost almost nothing and show nowhere.
 | Prometheus series | Type | Tags | Meaning |
 | --- | --- | --- | --- |
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
-| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work that is queued or running: on this node, dispatch pool tasks, bulk lane creates, and running role refreshes; for the whole cluster, the outbox rows whose time has come. A role refresh that waits for its delay does not count, and neither does an outbox row that waits for its next try. |
-| `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
+| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work that is queued or running: the role refreshes that run on this node, and, for the whole cluster, the outbox rows whose time has come. A role refresh that waits for its delay does not count, and neither does an outbox row that waits for its next try. |
 | `keycloak_scim_drift_resources` | Gauge | `realm`, `component`, `resource`, `kind` | What the last complete drift check on this node found. `kind` is `unmapped`, `gone`, or `members_differ`. See [Detect drift](#detect-drift). |
 | `keycloak_scim_conflicts_total` | Counter | `realm`, `component`, `resource` | PUTs and PATCHes that got `412`, because the resource changed on the SCIM server. Only with `replace-if-match=true` or `patch-if-match=true`. See [Changes made on the server](#changes-made-on-the-server). |
 | `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create`, `bulk_replace`, `bulk_delete`, or `bulk_deactivate`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
-| `keycloak_scim_backpressure_warnings_total` | Counter | `queue` (`dispatch` or `bulk`) | Warnings that a full queue blocked a caller. A rising value means that the SCIM server is slow or down. |
-| `executor_*{name="scim-dispatch"}` | Micrometer executor meters | `name` | The dispatch pool: active threads, queued tasks, completed tasks. They show after the first async task. |
 
 Tag values:
 
@@ -1936,20 +1938,20 @@ restart, not a rebuild (`kc.sh build`).
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes and the reconciler's deletes. The bulk lane and the outbox sender each have their own pool of the same size. Each lane starts its pool at its first use. So with `users-bulk-create` on, the node has about twice this many SCIM threads, and with the outbox sender, about three times. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
-| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
-| `dispatch-block-warn-seconds` | `10` | How long a producer waits on a full queue before each back-pressure WARN. Many WARNs mean a slow SCIM server holds up the sync. |
+| `dispatch-threads` | `8` | Worker threads of the outbox sender. The reconciler's parallel deletes have their own pool of the same size, which starts at its first use. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
 | `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |
-| `bulk-drain-size` | `20` | Operations the bulk lane takes from its queue at once, for all components. It bounds the lane's memory for one batch. It must not be larger than `dispatch-queue-capacity`. It must be at least the largest `users-bulk-batch-size`. Set it the same on all nodes. |
-| `shutdown-drain-seconds` | `10` | How long a stopping node waits for its SCIM queues to empty. `0` turns this off. A stopping node stops the intake (a new task runs on the caller's thread), waits up to this many seconds, and logs how many queued tasks it sent and dropped. A task that fails in that time is not retried. The plugin declares the providers a task needs (database, caches, HTTP client, user storage) in `dependsOn()`, so Keycloak closes the plugin before them. On 26.5.7 and 26.8.3, all queued tasks were sent in each of five starts. A task still queued at the limit is lost. The changed users sync repairs what a stop loses. Keep the value well below the time Kubernetes gives a pod to stop (30 seconds by default). |
 | `service-provider-config-ignore` | empty | A comma-separated list of `/ServiceProviderConfig` fields that the plugin ignores on this node, for a server whose document is wrong. Fields: `bulk.supported`, `bulk.maxOperations`, `bulk.maxPayloadSize`, `patch.supported`, `filter.supported`, `filter.maxResults`, `etag.supported`, `sort.supported`. An ignored field counts as absent, so the component settings decide. Any other name stops the start. Example: `KC_SPI_EVENTS_LISTENER_SCIM_SERVICE_PROVIDER_CONFIG_IGNORE=patch.supported`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
 
-Each value must be a whole number greater than zero, except
-`shutdown-drain-seconds`, which can be 0. A bad value stops
+Each value must be a whole number greater than zero. A bad value stops
 Keycloak at startup, with one error that names the option and the
-value. A `bulk-drain-size` larger than `dispatch-queue-capacity` stops
-it too.
+value.
+
+3.0 removed the options `dispatch-queue-capacity`,
+`dispatch-block-warn-seconds`, `bulk-drain-size`, and
+`shutdown-drain-seconds`, with the in-memory queues. A node that still
+sets one logs a WARN at startup, and the value has no effect. See
+[Upgrading to 3.0](upgrading-to-3.0.md).
 
 Set an option in one of these ways. The examples set `dispatch-threads`
 to 16.
@@ -1974,7 +1976,7 @@ came from: `option`, `old -D property`, or `default`. Keycloak does not
 show these options in its server info, so use this line to check them.
 
 ```text
-SCIM node settings: dispatch-threads=16 (option), dispatch-queue-capacity=256 (default), ...
+SCIM node settings: dispatch-threads=16 (option), http-max-concurrent=32 (default), ...
 ```
 
 ### Old -D properties
@@ -1987,11 +1989,13 @@ wins over its -D property. See
 | Old -D property | New option |
 | --- | --- |
 | `scim.dispatch.threads` | `dispatch-threads` |
-| `scim.dispatch.queueCapacity` | `dispatch-queue-capacity` |
-| `scim.dispatch.blockWarnMs` | `dispatch-block-warn-seconds` (the old value is in milliseconds; the plugin rounds it up to seconds) |
 | `scim.http.maxConcurrent` | `http-max-concurrent` |
 | `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` |
-| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. When the -D value is larger than 20, it is also the default of `bulk-drain-size`, up to `dispatch-queue-capacity`. |
+| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. |
+
+`scim.dispatch.queueCapacity` and `scim.dispatch.blockWarnMs` were
+removed in 3.0, with their options. When one is set, the plugin logs a
+WARN, and the value has no effect.
 
 ## JVM system properties
 
@@ -2011,10 +2015,11 @@ Test aids and test settings. Leave them unset in production.
 - **Retry policy.** `ScimClient` retries `ProcessingException` and
   `IORuntimeException` (network-level errors), plus 429 and 5xx (but not 501)
   responses. Background calls make up to 10 attempts, with exponential
-  backoff that starts at 500 ms and has no cap. This covers the LDAP
-  mapper, the bulk lane, and the reconciler. No person waits for them.
-  Every part of a sync, and every admin or account event, makes up to 3
-  attempts instead. Its backoff also starts at 500 ms, but is capped at
+  backoff that starts at 500 ms and has no cap. This covers the
+  reconciler. No person waits for it.
+  Every part of a sync, and every outbox send, makes up to 3 attempts
+  instead. The outbox tries a failed send again later, with its own
+  backoff. Its backoff also starts at 500 ms, but is capped at
   5 s. The smaller budget keeps one failing resource from holding a sync
   transaction open for minutes, and keeps a person from waiting for
   minutes on a failing SCIM server.

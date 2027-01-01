@@ -1,5 +1,7 @@
 package sh.libre.scim.core;
 
+import java.util.List;
+
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.connections.jpa.JpaConnectionProvider;
@@ -28,6 +30,7 @@ public final class OutboxSends {
             OutboxWork.Send send) {
         var settings = ScimSettings.of(component);
         var key = send.key();
+        // LdapGroups sends membership PATCHes, so groups-enabled decides.
         boolean user = ScimOutboxRow.USER.equals(key.type());
         if (!settings.enabled() || (user ? !settings.usersEnabled() : !settings.groupsEnabled())) {
             LOGGER.debugf("SCIM outbox: component %s does not send %s now; dropped", component.getId(), key.type());
@@ -42,6 +45,8 @@ public final class OutboxSends {
                     client.delete(GroupAdapter::new, key.resourceId());
                 }
             }
+            case OutboxWork.Upsert u when ScimOutboxRow.LDAP_GROUPS.equals(key.type()) ->
+                LdapMemberships.send(session, realm, client, key.resourceId());
             case OutboxWork.Upsert u -> {
                 if (user) {
                     upsertUser(session, realm, client, u);
@@ -49,14 +54,31 @@ public final class OutboxSends {
                     upsertGroup(session, realm, client, u);
                 }
             }
-            case OutboxWork.Members m -> {
-                var items = m.changes().stream()
-                    .map(c -> new ScimGroupLane.Item(realm.getId(), component.getId(), key.resourceId(), c.userId(),
-                        c.isAdd(), 0))
-                    .toList();
-                client.sendMembershipBatch(GroupAdapter::new, key.resourceId(), items);
-            }
+            case OutboxWork.Members m -> client.sendMembershipBatch(GroupAdapter::new, key.resourceId(), m.changes());
         }
+    }
+
+    /**
+     * Creates users in /Bulk requests of at most {@code users-bulk-batch-size}
+     * users, capped at the server's maxOperations. A user that has a mapping
+     * already is skipped, so a second try after a failure sends only the
+     * users that the first try did not create.
+     *
+     * @return the users that failed; their rows must be tried again
+     */
+    public static int bulkCreateUsers(KeycloakSession session, RealmModel realm, ComponentModel component,
+            List<String> userIds) {
+        var settings = ScimSettings.of(component);
+        if (!settings.enabled() || !settings.usersEnabled()) {
+            return 0;
+        }
+        var client = ScimClient.forOutbox(component, session);
+        int size = client.serverCapabilities().batchSize(settings.usersBulkBatchSize());
+        int failed = 0;
+        for (int from = 0; from < userIds.size(); from += size) {
+            failed += client.bulkCreateUsers(userIds.subList(from, Math.min(userIds.size(), from + size))).failed();
+        }
+        return failed;
     }
 
     private static void upsertUser(KeycloakSession session, RealmModel realm, ScimClient client,

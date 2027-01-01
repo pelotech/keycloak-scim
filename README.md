@@ -24,8 +24,8 @@ What's added relative to upstream:
   [#35235](https://github.com/keycloak/keycloak/issues/35235)). Users
   deleted from LDAP no longer linger on the SCIM server. An admin API
   route runs a pass on demand.
-- **Prometheus metrics.** SCIM request counts and times, queue sizes,
-  and back-pressure warnings show on Keycloak's `/metrics`. See
+- **Prometheus metrics.** SCIM request counts and times, and the work
+  that waits, show on Keycloak's `/metrics`. See
   [Metrics](docs/configuration.md#metrics).
 - **Optional missing user mapping recovery.** Each destination can enable
   `users-create-on-update` for eligible interactive updates, including
@@ -316,12 +316,11 @@ user-profile prerequisite.
 
 ## Performance: SCIM `/Bulk` batching (opt-in)
 
-By default, the plugin sends one HTTP request per resource change. It
-dispatches these asynchronously over a bounded, back-pressured worker
-pool. So a large federation sync, or a slow SCIM server, paces the
-producer instead of growing Keycloak's heap without limit. For
-federation-sync user creates, you can also combine many `POST /Users`
-calls into one SCIM `/Bulk` request.
+By default, the plugin sends one HTTP request per resource change. The
+changes go into a transactional outbox table, and a sender sends them
+after the commit. So a large federation sync, or a slow SCIM server,
+grows the table, not Keycloak's heap. For user creates, you can also
+combine many `POST /Users` calls into one SCIM `/Bulk` request.
 
 **Turning it on or off.** This is off by default. Per SCIM provider
 component, set `users-bulk-create = true` (*Admin Console → your SCIM

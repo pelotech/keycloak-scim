@@ -27,7 +27,7 @@ import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 
-import sh.libre.scim.core.ScimGroupLane.Item;
+import sh.libre.scim.outbox.OutboxWork.Change;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.wire.WireResponse;
@@ -96,7 +96,7 @@ class ScimClientMembershipBatchTest {
     }
 
     /** Sends the batch. {@code status} answers each PATCH body. */
-    private void send(int batchSize, List<Item> items, Function<JsonNode, Integer> status) {
+    private void send(int batchSize, List<Change> items, Function<JsonNode, Integer> status) {
         var adapter = adapter();
         AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
         var client = ScimClient.withoutBackoff(model(batchSize), session());
@@ -112,12 +112,12 @@ class ScimClientMembershipBatchTest {
         client.sendMembershipBatch(factory, "grp-1", items);
     }
 
-    private static Item add(String userId) {
-        return new Item("realm-1", "comp-1", "grp-1", userId, true, 1);
+    private static Change add(String userId) {
+        return new Change(userId, true);
     }
 
-    private static Item remove(String userId) {
-        return new Item("realm-1", "comp-1", "grp-1", userId, false, 1);
+    private static Change remove(String userId) {
+        return new Change(userId, false);
     }
 
     /** The members that one PATCH body changes: "+ext" for an add, "-ext" for a remove. */

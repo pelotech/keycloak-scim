@@ -326,6 +326,11 @@ over.
 
 ## Memory & worst-case under load (dispatch queue)
 
+> 3.0 replaced the dispatch queue, the bulk lane, and the group lane with
+> the transactional outbox. The numbers in this section and the next
+> ones are from 2.x. They show why the queues were bounded. See
+> [The outbox](configuration.md#the-outbox).
+
 Throughput is not the only axis. Predictable memory and a bounded
 worst case matter at least as much. The async dispatch worker pool is
 `Executors.newFixedThreadPool(8)`, backed by an **unbounded

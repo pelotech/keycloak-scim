@@ -277,15 +277,21 @@ send.
 
 - `ScimBulkLane`, `ScimGroupLane`, `BlockingPolicy`,
   `BackpressureSupport`, `ComponentCounter`, the dispatch executor, and
-  the shutdown drain.
-- The `PendingChanges` marks (`userSent`, `membershipSent`,
-  `handledByLdap`). One change is one row, and the key collapses
-  duplicates.
+  the shutdown drain. The reconciler keeps a small pool of
+  `dispatch-threads` threads for its parallel deletes.
+- The `PendingChanges` marks `userSent` and `membershipSent`. One change
+  is one row, and the key collapses duplicates. `handledByLdap` stays:
+  the LDAP mapper writes an `LdapGroups` row for each imported user,
+  keyed by the user. Its send compares the user's groups with the
+  groups sent before, and sends the difference, as the mapper did
+  before. The membership events of the import have other keys (the
+  groups), so the mark keeps them from being sent a second time.
 - Node options: `dispatch-queue-capacity`, `dispatch-block-warn-seconds`,
   `bulk-drain-size`, `shutdown-drain-seconds`. `dispatch-threads` stays,
   as the number of worker threads.
 - Metrics: `keycloak_scim_async_pending` and
-  `keycloak_scim_backpressure_warnings_total`.
+  `keycloak_scim_backpressure_warnings_total`. The second goes with the
+  queues. The first stays until the outbox metrics replace it.
 
 ## What does not change
 
