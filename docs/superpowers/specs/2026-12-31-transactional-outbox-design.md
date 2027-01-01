@@ -111,7 +111,7 @@ commits before it.
 - Inside the holder, key `k` goes to worker thread
   `hash(k) mod dispatch-threads`.
 
-One node sends all of one component. Today each node uses at most
+One node sends all of one component. This is decided. Today each node uses at most
 `http-max-concurrent` (default 32) connections, and the SCIM server is
 often the limit, so one node is expected to be enough. If the perf test
 shows that it is not, the component can later be split into buckets of
@@ -305,5 +305,3 @@ send.
 3. **Compaction during an outage.** Is "one row for each changed
    resource" a small enough bound, or must there be a cap that drops the
    rows and asks for a full sync?
-4. **One node sends all of one component.** Is that acceptable until the
-   perf test shows a need for buckets?
