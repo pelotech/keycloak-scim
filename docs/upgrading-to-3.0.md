@@ -23,7 +23,8 @@ If you upgrade from 1.11 or earlier, read
    `scim.dispatch.queueCapacity` and `scim.dispatch.blockWarnMs`. See
    [The in-memory queues are removed](#the-in-memory-queues-are-removed).
 4. **Find the tools that read the status route.** `node.pendingAsyncWork`
-   and `node.pendingComponentWork` are removed. See
+   and `node.pendingComponentWork` are removed, and
+   `node.serviceProviderConfig` moved to `serviceProviderConfig`. See
    [The status shows the outbox](#the-status-shows-the-outbox).
 5. **Save each component that still has the keys from before 2.0.**
    3.0 does not read them. A component that a 2.x node started with, or
@@ -141,6 +142,10 @@ gives the values, so each node gives the same answer.
 
 - `node.pendingAsyncWork` and `node.pendingComponentWork` are removed.
   Use `outbox.ready`.
+- `node.serviceProviderConfig` moved to the top level as
+  `serviceProviderConfig`. It now shows the newest read of
+  `/ServiceProviderConfig` by any node, from the database. `readAt`
+  replaces `expiresAt`.
 - New routes list the failed rows and send them again. See
   [Failed outbox rows](configuration.md#failed-outbox-rows).
 - New metrics: `keycloak_scim_outbox_rows{state}` and

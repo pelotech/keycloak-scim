@@ -519,17 +519,18 @@ deferred until a concrete identity provider needs it.
   `GET .../components/{id}/status` returns the lease, the time and
   result of the last sync and reconcile (from the database), and, for
   the node that answers, the pending work, the role refresh state, and
-  the `/ServiceProviderConfig` fields it read.
+  the `/ServiceProviderConfig` fields it read. 3.0 shows the newest read
+  of any node, from the database.
 - **Pending work for each component.** _Done_ in 2.5. The status shows
   `pendingComponentWork` next to the node total. It is still the work
   of the node that answers. 3.0 replaced both with the `outbox` part,
   from the database, so each node gives the same values.
-- **The status shows one node's `/ServiceProviderConfig`.** _Open._
-  Each node reads the document on its own, at its own time. Two nodes
-  can show different values for up to one hour after the server
-  changes it. A fix needs a way to tell each node to read the document
-  again, for example a stored time that each node compares with its
-  own read.
+- **The status shows one node's `/ServiceProviderConfig`.** _Done_ in
+  3.0. Each read goes to the `SCIM_SYNC_LEASE` row, and the status
+  shows the newest read of any node, with its time. Each node still
+  reads and uses the document on its own. So for up to one hour after
+  the server changes it, a node can use older fields than the status
+  shows.
 - **The status does not store the last role refresh.** _Done_ in 2.5.
   `lastRoleRefresh` comes from the database, as `lastSync` does.
 - **Test the connection.** _Done_ in 2.2.

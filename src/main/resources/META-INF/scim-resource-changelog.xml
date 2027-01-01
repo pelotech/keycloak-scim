@@ -227,4 +227,16 @@
             </column>
         </addColumn>
     </changeSet>
+    <changeSet author="keycloak-scim" id="scim-sync-lease-spc-3.0">
+        <!-- The newest read of the server's /ServiceProviderConfig by any
+             node, so the status shows the same fields on each node. -->
+        <addColumn tableName="SCIM_SYNC_LEASE">
+            <column name="SPC_READ_AT" type="BIGINT">
+                <constraints nullable="true" />
+            </column>
+            <column name="SPC_FIELDS" type="VARCHAR(1000)">
+                <constraints nullable="true" />
+            </column>
+        </addColumn>
+    </changeSet>
 </databaseChangeLog>

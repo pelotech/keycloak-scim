@@ -2,7 +2,12 @@ package sh.libre.scim.core;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.Map;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import jakarta.persistence.EntityManager;
 import org.jboss.logging.Logger;
@@ -24,6 +29,7 @@ import sh.libre.scim.jpa.ScimSyncLease;
 public final class ComponentStatus {
 
     private static final Logger LOGGER = Logger.getLogger(ComponentStatus.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     /** The longest result text that the database keeps. */
     static final int MAX_RESULT_LENGTH = 1000;
@@ -50,12 +56,16 @@ public final class ComponentStatus {
 
     /**
      * @param roleRefresh the role refresh state of this component on this node, or null when idle
-     * @param serviceProviderConfig what this node read from {@code /ServiceProviderConfig}, or null
      */
-    public record Node(String roleRefresh, Map<String, Object> serviceProviderConfig) {}
+    public record Node(String roleRefresh) {}
 
+    /**
+     * @param serviceProviderConfig the fields of the newest read of {@code /ServiceProviderConfig}
+     *     by any node, with its time in {@code readAt}, or null
+     */
     public record Status(String componentId, Lease lease, LastRun lastSync, LastRun lastReconcile,
-                         LastRun lastDriftCheck, LastRun lastRoleRefresh, Outbox outbox, Node node) {}
+                         LastRun lastDriftCheck, LastRun lastRoleRefresh, Outbox outbox,
+                         Map<String, Object> serviceProviderConfig, Node node) {}
 
     private ComponentStatus() {
     }
@@ -69,14 +79,14 @@ public final class ComponentStatus {
     // package-private for tests
     static Status read(ScimSyncLease row, String componentId, OutboxStore.Counts counts, Clock clock) {
         var state = RoleRefreshScheduler.stateOf(componentId);
-        var node = new Node(state == null ? null : state.name(), ServerCapabilities.cachedFields(componentId));
+        var node = new Node(state == null ? null : state.name());
         long now = clock.millis();
         String holder = row == null || row.getOutboxRenewedAt() == null
             || now - row.getOutboxRenewedAt() > OutboxLease.STALE_MS ? null : row.getOutboxHolder();
         var outbox = new Outbox(counts.ready(), counts.failed(),
             counts.oldestCreatedAt() == null ? null : Math.max(0, now - counts.oldestCreatedAt()) / 1000, holder);
         if (row == null) {
-            return new Status(componentId, null, null, null, null, null, outbox, node);
+            return new Status(componentId, null, null, null, null, null, outbox, null, node);
         }
         Lease lease = null;
         if (row.getHolder() != null) {
@@ -89,7 +99,36 @@ public final class ComponentStatus {
             lastRun(row.getLastSyncAt(), row.getLastSyncResult()),
             lastRun(row.getLastReconcileAt(), row.getLastReconcileResult()),
             lastRun(row.getLastDriftAt(), row.getLastDriftResult()),
-            lastRun(row.getLastRoleRefreshAt(), row.getLastRoleRefreshResult()), outbox, node);
+            lastRun(row.getLastRoleRefreshAt(), row.getLastRoleRefreshResult()), outbox,
+            serviceProviderConfig(row), node);
+    }
+
+    private static Map<String, Object> serviceProviderConfig(ScimSyncLease row) {
+        if (row.getSpcReadAt() == null || row.getSpcFields() == null) {
+            return null;
+        }
+        try {
+            Map<String, Object> fields = JSON.readValue(row.getSpcFields(), new TypeReference<LinkedHashMap<String, Object>>() {});
+            fields.put("readAt", iso(row.getSpcReadAt()));
+            return fields;
+        } catch (JsonProcessingException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Stores the fields of a read of /ServiceProviderConfig, so the status of
+     * each node shows the newest read. A failure is logged, and never fails
+     * the read.
+     */
+    static void recordServiceProviderConfig(KeycloakSessionFactory sessionFactory, String componentId,
+                                            Map<String, Object> fields) {
+        try {
+            record(sessionFactory, componentId, "spcReadAt", "spcFields", truncate(JSON.writeValueAsString(fields)),
+                "/ServiceProviderConfig");
+        } catch (JsonProcessingException e) {
+            LOGGER.warnf(e, "Cannot store the /ServiceProviderConfig of component %s for the status route", componentId);
+        }
     }
 
     /** Stores the end of a sync run. A failure is logged, and never fails the run. */
@@ -114,21 +153,26 @@ public final class ComponentStatus {
 
     private static void record(KeycloakSessionFactory sessionFactory, String componentId, String kind,
                                String result) {
+        record(sessionFactory, componentId, "last" + kind + "At", "last" + kind + "Result", truncate(result),
+            kind.toLowerCase() + " result");
+    }
+
+    private static void record(KeycloakSessionFactory sessionFactory, String componentId, String atField,
+                               String valueField, String value, String what) {
         try {
             new JpaLeaseStore(sessionFactory).ensureRow(componentId);
             // A bulk update of two columns only. Loading the row and setting
             // fields would write every column, and could undo a lease change
             // that another node made in between.
             KeycloakModelUtils.runJobInTransaction(sessionFactory, session ->
-                em(session).createQuery("update ScimSyncLease l set l.last" + kind + "At = :at, l.last" + kind
-                        + "Result = :result where l.componentId = :component")
+                em(session).createQuery("update ScimSyncLease l set l." + atField + " = :at, l." + valueField
+                        + " = :value where l.componentId = :component")
                     .setParameter("at", System.currentTimeMillis())
-                    .setParameter("result", truncate(result))
+                    .setParameter("value", value)
                     .setParameter("component", componentId)
                     .executeUpdate());
         } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Cannot store the %s result of component %s for the status route",
-                kind.toLowerCase(), componentId);
+            LOGGER.warnf(e, "Cannot store the %s of component %s for the status route", what, componentId);
         }
     }
 

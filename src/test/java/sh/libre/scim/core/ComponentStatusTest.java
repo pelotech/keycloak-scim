@@ -108,4 +108,17 @@ class ComponentStatusTest {
         assertThat(ComponentStatus.read(row, "c1", NONE, CLOCK).outbox())
             .isEqualTo(new ComponentStatus.Outbox(0, 0, null, null));
     }
+
+    @Test
+    void theStoredServiceProviderConfigShowsWithItsReadTime() {
+        var row = row();
+        row.setSpcReadAt(NOW.minusSeconds(60).toEpochMilli());
+        row.setSpcFields("{\"bulk.tried\":true,\"etag.supported\":true}");
+
+        var fields = ComponentStatus.read(row, "c1", NONE, CLOCK).serviceProviderConfig();
+
+        assertThat(fields).containsEntry("bulk.tried", true).containsEntry("etag.supported", true)
+            .containsEntry("readAt", "2026-01-01T00:09:00Z");
+        assertThat(ComponentStatus.read(row(), "c1", NONE, CLOCK).serviceProviderConfig()).isNull();
+    }
 }
