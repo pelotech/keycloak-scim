@@ -3,6 +3,8 @@
 **Status:** draft design. The open questions at the end need a decision.
 **Date:** 2026-12-31
 **Release:** 3.0 (breaking)
+**Database:** PostgreSQL. The SQL stays plain, but only PostgreSQL is
+tuned and tested.
 
 ## Problem
 
@@ -62,15 +64,14 @@ Table `SCIM_OUTBOX`:
 | `RESOURCE_ID` | `VARCHAR(36)` | The Keycloak user or group id |
 | `OP` | `VARCHAR(16)` | `upsert`, `delete`, `add`, or `remove` |
 | `MEMBER_ID` | `VARCHAR(36)`, nullable | For `Members`: the user id |
-| `SHARD` | `INTEGER` | `hash(COMPONENT_ID, TYPE, RESOURCE_ID) mod 16` |
 | `CREATED_AT` | `BIGINT` | Epoch milliseconds |
 | `ATTEMPTS` | `INTEGER` | Failed sends so far |
 | `NEXT_AT` | `BIGINT` | Epoch milliseconds of the next try |
 | `LAST_ERROR` | `VARCHAR(1024)`, nullable | The last failure, cut to length |
 | `STATE` | `VARCHAR(8)` | `ready` or `failed` |
 
-Index: `(SHARD, STATE, NEXT_AT)` for the worker, and
-`(COMPONENT_ID, STATE)` for the status.
+Index: `(COMPONENT_ID, STATE, NEXT_AT)`, for the worker and for the
+status.
 
 The table is append-only for producers. A producer only inserts, so a
 change never gets a unique-key conflict. On PostgreSQL, a conflict would
@@ -91,30 +92,35 @@ ready rows of one key into one send:
 So coalescing is not a feature any more. It is how the worker reads the
 table, and it works across the cluster.
 
-### Who sends: shard leases
+### Who sends: one lease for each component
 
-Only one node sends the rows of one shard at a time. So two sends of one
-key never overlap, and the order problem goes away: each send reads the
-state after all commits before it.
+Only one node sends the rows of one component at a time. Inside that
+node, one thread sends one key. So two sends of one key never overlap,
+and the order problem goes away: each send reads the state after all
+commits before it.
 
-- Table `SCIM_OUTBOX_SHARD`: 16 rows, one for each shard, with
-  `HOLDER`, `ACQUIRED_AT`, `RENEWED_AT`. It uses the rules of the sync
-  lease (see `2026-09-25-sync-lease-design.md`): a heartbeat, a stale
-  time, and a holder that stops on its own when it cannot renew.
-- A node takes free or stale shards up to its fair part:
-  `ceil(16 / live holders)`, where a live holder is one with a recent
-  renewal. It gives back the shards over its part. So the shards spread
-  over the nodes, and move to the others when a node stops.
-- Inside a node, shard `s` goes to worker thread `s mod dispatch-threads`.
-  One thread owns a shard, so the node keeps the order too.
+- The lease is two new columns on the existing `SCIM_SYNC_LEASE` row of
+  the component: `OUTBOX_HOLDER` and `OUTBOX_RENEWED_AT`. It uses the
+  rules of the sync lease (see `2026-09-25-sync-lease-design.md`): a
+  heartbeat each 30 s, a stale time, and a holder that stops on its own
+  when it cannot renew. It is a lease of its own, not the sync lease, so
+  a sync and the outbox can run at the same time, as today.
+- Each node tries to take the free or stale leases. Different
+  components can have different holders, so the work of many components
+  spreads over the nodes.
+- Inside the holder, key `k` goes to worker thread
+  `hash(k) mod dispatch-threads`.
 
-The claim is a lease on a shard, not a lock on a row. It uses only plain
-`UPDATE ... WHERE`, so it works on each database that Keycloak supports.
-It does not need `SKIP LOCKED`.
+One node sends all of one component. Today each node uses at most
+`http-max-concurrent` (default 32) connections, and the SCIM server is
+often the limit, so one node is expected to be enough. If the perf test
+shows that it is not, the component can later be split into buckets of
+keys, each with its own lease. The table does not need to change for
+that.
 
 ### The worker loop
 
-For each shard it holds, a worker:
+For each component whose lease its node holds, a worker:
 
 1. Reads at most `outbox-batch-size` (default 100) ready rows with
    `NEXT_AT <= now`, oldest first.
@@ -127,12 +133,14 @@ For each shard it holds, a worker:
    again, with the newest state.
 5. On failure, sets `ATTEMPTS + 1`, `LAST_ERROR`, and `NEXT_AT` with
    exponential backoff, or the server's `Retry-After`. A `Retry-After`
-   pauses all keys of that component in the shard, not only one call.
+   pauses all keys of that component, not only one call.
    After `outbox-max-attempts` (default 10), the state is `failed`.
 
-A commit on this node wakes its own worker for the shard, if it holds
-it. Otherwise the worker polls each second. So the delay after a commit
-is short on the owner node, and at most about one second on the others.
+A commit on this node wakes its own worker, if this node holds the
+lease. Otherwise the holder polls: each second while it finds rows, and
+up to each 5 s while the table of its components is empty. So the delay
+after a commit is short on the holder, and at most about 5 s on the
+other nodes of a quiet cluster.
 
 ### Delivery
 
@@ -175,6 +183,60 @@ the delete, and the next holder sends the key again. This is safe:
 - The worst case is a long outage during a large LDAP sync: one row for
   each user, for example 100,000 rows of about 300 bytes, which is
   30 MB in the database, and no heap.
+- Compaction also applies to `failed` rows, so that retries during a
+  long outage cannot grow the table without a limit.
+
+### Database load (PostgreSQL)
+
+These are estimates. The perf test must confirm them.
+
+For each change:
+
+- One insert of about 300 bytes, and one index entry, in the Keycloak
+  transaction. Keycloak itself writes many rows for one user change.
+- One delete after the send. The worker deletes by `ID` in batches, one
+  statement for each batch.
+- One select for each batch of up to 100 rows.
+- The writes of a send today (the mapping row, the body hash, the
+  version) do not change.
+
+So the outbox adds about two small writes for each change.
+
+When nothing changes, only the holder reads: one indexed query for all
+its components, each 1 to 5 s, and one lease renewal each 30 s for each
+component.
+
+The load gets lower in one place. Today an admin change sends inside
+the request, so its transaction and its connection stay open during the
+HTTP call, which is seconds against a slow server. With the outbox, the
+admin transaction commits at once. Only the worker threads of the
+holder (`dispatch-threads`, default 8) hold a connection during a send,
+as the async workers do today.
+
+Concerns:
+
+- **Dead rows.** A queue table with many inserts and deletes leaves dead
+  rows. The default autovacuum starts at 20% of the table plus 50 rows,
+  so on a table that grows to 100,000 rows and then empties, it can lag.
+  A PostgreSQL change set sets table storage parameters:
+  `autovacuum_vacuum_scale_factor = 0`,
+  `autovacuum_vacuum_threshold = 1000`, and the same for analyze. So
+  vacuum starts after a fixed number of dead rows, whatever the size.
+- **Index bloat.** After a large sync, the index can stay large after the
+  rows are gone. Vacuum makes the space free for new entries, but does
+  not shrink the file. The upgrade guide says how to run
+  `REINDEX TABLE CONCURRENTLY` if that matters.
+- **A large LDAP sync.** 100,000 users give 100,000 more inserts for each
+  SCIM component, in Keycloak's import transactions. The estimate is 5
+  to 10% more sync time. The perf test measures it.
+- **Status and metrics.** `COUNT` and `MIN(CREATED_AT)` use the index, at
+  most once each 10 s. On a very large table the count still reads the
+  index.
+
+Not chosen: `LISTEN`/`NOTIFY` to wake the holder on another node. It
+needs a connection that stays open outside the Keycloak pool. The poll
+is simpler, and a delay of up to 5 s is acceptable for a background
+send.
 
 ## What goes away
 
@@ -201,7 +263,9 @@ the delete, and the next holder sends the key again. This is safe:
 
 ## Upgrade from 2.x
 
-- A Liquibase change set adds the two tables and the 16 shard rows.
+- A Liquibase change set adds `SCIM_OUTBOX` and the two lease columns.
+  A second change set, for PostgreSQL only, sets the autovacuum
+  parameters.
 - 2.x nodes drain their queues at shutdown. A rolling upgrade from 2.x to
   3.0 can mix nodes: a 2.x node sends from memory, and a 3.0 node from
   the table. Each sends the current state, so the result is the same.
@@ -210,19 +274,22 @@ the delete, and the next holder sends the key again. This is safe:
 
 ## Tests
 
-- Unit: the collapse rules for each mix of rows, the fair part of the
-  shards, backoff and `Retry-After`, and the compaction.
+- Unit: the collapse rules for each mix of rows, the key-to-thread
+  split, backoff and `Retry-After`, and the compaction.
 - IT, one node: a change is sent after commit. A rollback sends nothing.
   A failed send becomes `failed` and the retry route sends it.
 - IT, two nodes (the `ScimScheduleClusterIT` setup): a node that stops
-  with rows gives its shards to the other node, which sends them.
+  with rows gives its leases to the other node, which sends them.
   Membership changes on both nodes for one group go in one PATCH.
 - `ScimConcurrentAdminIT`: the last value always wins. The test then
   asserts this, and the note about the order goes away.
 - The existing ITs wait for an empty outbox instead of
   `pendingAsyncWork() == 0`.
-- Perf: a 10,000-user LDAP sync with the server stopped, then started.
-  Check the table size, the heap, and the time to empty the table.
+- Perf, on PostgreSQL: a 10,000-user LDAP sync with the server stopped,
+  then started. Measure the inserts per second, the time the outbox adds
+  to the sync, the table and index size after the sync and after
+  vacuum, the heap, the time to empty the table, and the admin request
+  latency before and after.
 
 ## Open questions
 
@@ -238,6 +305,5 @@ the delete, and the next holder sends the key again. This is safe:
 3. **Compaction during an outage.** Is "one row for each changed
    resource" a small enough bound, or must there be a cap that drops the
    rows and asks for a full sync?
-4. **16 shards, fixed.** This allows up to 16 nodes to share the work. A
-   setting could change it later, but a change moves keys between
-   shards while rows wait.
+4. **One node sends all of one component.** Is that acceptable until the
+   perf test shows a need for buckets?
