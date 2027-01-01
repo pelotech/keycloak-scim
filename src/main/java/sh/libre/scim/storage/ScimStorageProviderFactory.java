@@ -803,6 +803,11 @@ public class ScimStorageProviderFactory
                     LOGGER.warn("Could not move the SCIM setting keys at startup", e);
                 }
                 scheduleReconcilersForExistingComponents(factory);
+                try {
+                    sh.libre.scim.outbox.OutboxSender.start(factory);
+                } catch (RuntimeException e) {
+                    LOGGER.error("Cannot start the SCIM outbox sender; outbox changes are sent after a restart", e);
+                }
             }
         });
     }

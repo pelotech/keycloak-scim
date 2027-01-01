@@ -22,6 +22,10 @@ import jakarta.persistence.Table;
 @NamedQueries({
     @NamedQuery(name = "outboxReady", query = "from ScimOutboxRow r where r.componentId = :componentId"
         + " and r.state = 'ready' and r.nextAt <= :now order by r.id"),
+    @NamedQuery(name = "outboxDueComponents", query = "select distinct r.realmId, r.componentId from ScimOutboxRow r"
+        + " where r.state = 'ready' and r.nextAt <= :now"),
+    @NamedQuery(name = "outboxDueCount", query = "select count(r) from ScimOutboxRow r"
+        + " where r.state = 'ready' and r.nextAt <= :now"),
     @NamedQuery(name = "outboxKeyRows", query = "from ScimOutboxRow r where r.componentId = :componentId"
         + " and r.type = :type and r.resourceId = :resourceId order by r.id"),
     @NamedQuery(name = "outboxDelete", query = "delete from ScimOutboxRow r where r.id in :ids"),

@@ -38,6 +38,17 @@ public final class OutboxStore {
             .getResultList();
     }
 
+    /** The realm and component ids that have ready rows whose time has come. */
+    public List<String[]> dueComponents(long now) {
+        return em.createNamedQuery("outboxDueComponents", Object[].class).setParameter("now", now)
+            .getResultList().stream().map(r -> new String[] {(String) r[0], (String) r[1]}).toList();
+    }
+
+    /** The ready rows of all components whose time has come. Rows in their backoff do not count. */
+    public long dueCount(long now) {
+        return em.createNamedQuery("outboxDueCount", Long.class).setParameter("now", now).getSingleResult();
+    }
+
     /** Deletes the rows of a send that succeeded. A row added during the send stays. */
     public int delete(List<Long> ids) {
         if (ids.isEmpty()) {

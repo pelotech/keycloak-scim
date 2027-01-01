@@ -609,17 +609,13 @@ By default, each membership change sends one request. If you add 4,500
 users to one group, the plugin sends 4,500 group requests. With
 `groups-coalesce-seconds` above 0, the plugin collects the changes:
 
-- Admin API and internal membership changes go to the group lane after
-  the commit. A user update for a SCIM role still goes out at once.
-- The lane has `dispatch-threads` workers. One group always goes to the
-  same worker, so its changes stay in order. Each worker has a queue of
-  `dispatch-queue-capacity` changes. A full queue blocks the caller after
-  its commit. It drops nothing.
-- A worker takes the first change to a group, waits up to
-  `groups-coalesce-seconds`, and then takes all queued changes. A full
-  queue ends the wait at once, so a burst of changes is not held back by
-  the wait. One worker can then send a batch as soon as its queue fills.
-- The worker sends the state that the database has at send time. A
+- Admin API and internal membership changes go into the
+  [outbox](#the-outbox) in the transaction of the change. A user update
+  for a SCIM role still goes out at once.
+- The outbox sender waits `groups-coalesce-seconds` after the first
+  change to a group, and then sends all changes to the group that it has
+  (at most 100 rows of the component in one pass).
+- The sender sends the state that the database has at send time. A
   member gets an add, and a user who is not a member gets a remove. A
   user who joined and left in the wait gets nothing.
 - With `patch`, one PATCH has one `add` with all added members, and one
@@ -630,20 +626,44 @@ users to one group, the plugin sends 4,500 group requests. With
   the server answers 400 or 409, the plugin sends the members one at a
   time. A member that still fails is logged and skipped. A 404 for the
   group drops the changes. A 429, a 5xx, or a transport failure after
-  the retries is logged, and the changes are dropped. The next sync with
-  `sync-export=true`, or the changed users sync, sends the group again.
+  three tries stays in the outbox, and a later pass tries again.
 - A group whose members Keycloak reads from LDAP gets its changes one at
-  a time, as without the lane.
-- Each node collects only its own changes. The nodes do not coordinate.
-  If two nodes change one membership at the same moment, the server can
-  keep the wrong state for a short time. Each membership change clears
-  the group's body hash, so the next changed users sync sends the group
-  again.
+  a time, in order.
+- The changes of all nodes go into one outbox, and one node sends them
+  all. So the changes to one group are sent in order, one request after
+  the other, also when two nodes change one membership at the same
+  moment.
 
 With 100 joins in one second, `groups-coalesce-seconds=1` sent 1 PATCH
 instead of 100 (`ScimGroupMembershipBurstPerfTest`).
 
-### Failures during admin changes
+### The outbox
+
+Some changes go into the outbox table `SCIM_OUTBOX`, in the transaction
+of the Keycloak change: internal membership and role events, brokered
+logins, workflow steps, and membership changes with
+`groups-coalesce-seconds` above 0. A rollback writes nothing. The
+change survives a crash or a restart of the node.
+
+- One node sends the rows of one component: the node that holds the
+  component's outbox lease (columns on `SCIM_SYNC_LEASE`). It renews the
+  lease each 10 s. When a node stops, it gives back its leases, and
+  another node takes them. A lease that is not renewed for 60 s is free.
+- The sender looks for rows each second while it finds work, and up to
+  each 5 s when there is none. A commit on the node that holds the lease
+  wakes it at once.
+- The rows of one user or group become one send, from the Keycloak state
+  at send time. One resource goes to one of the `dispatch-threads`
+  worker threads, so its sends never overlap.
+- A pass sends user and group updates first, then membership changes,
+  then deletes.
+- A send gets three tries. After that, the rows wait: 1 s, 2 s, 4 s, and
+  so on, up to 5 minutes. After 10 failed sends, the rows are `failed`,
+  and no pass sends them again. An error inside the plugin that is only
+  logged counts as sent, as before.
+- While a resource cannot be sent, the sender keeps only the rows that
+  change the result, so that the table does not grow with each change.
+
 
 By default, the plugin keeps a Keycloak change when a SCIM call fails,
 and logs the failure. Some deployments treat the SCIM server as the
@@ -1409,21 +1429,20 @@ an immediate update. Changes affecting many users can request a
 fire for every membership change, not only for the admin API. Examples:
 an identity provider mapper in `FORCE` mode, a workflow `join-group` or
 `leave-group` step, or another provider. The listener records each
-change, and the plugin sends it once, after the transaction commits, on
-the worker pool. A join and a leave of the same group in one transaction
+change in the [outbox](#the-outbox), in the transaction of the change,
+and the outbox sender sends it after the commit. A join and a leave of
+the same group in one transaction
 send nothing. When the group grants a SCIM role, the plugin also updates
 the user. The realm must use the `scim` listener.
 
 - Admin API changes still go out at once, inside the request, so that
   `admin-on-failure` works. They are not sent a second time. With
-  `groups-coalesce-seconds` above 0, both go to the group lane after the
-  commit. See [Collected membership changes](#collected-membership-changes).
+  `groups-coalesce-seconds` above 0, both go into the outbox. See
+  [Collected membership changes](#collected-membership-changes).
 - LDAP imports are not sent a second time either. The `scim-ldap-sync`
   mapper sends their memberships.
-- A failure after the commit is logged as a warning and not retried.
-  With `groups-update-method=put`, the next group update or sync with
-  `sync-export=true` sends the full member list and corrects it. This is
-  true for both values of `groups-update-method`.
+- A failure after the commit stays in the outbox, and a later pass tries
+  again. See [The outbox](#the-outbox).
 
 **Role changes and workflow steps.** Keycloak fires internal events for
 these changes. The workflow step event exists from Keycloak 26.6. The
@@ -1924,7 +1943,7 @@ cost almost nothing and show nowhere.
 | Prometheus series | Type | Tags | Meaning |
 | --- | --- | --- | --- |
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
-| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work on this node that is queued or running: dispatch pool tasks, bulk lane creates, group lane changes, and running role refreshes. A role refresh that waits for its delay does not count. |
+| `keycloak_scim_async_pending` | Gauge | none | Async SCIM work that is queued or running: on this node, dispatch pool tasks, bulk lane creates, and running role refreshes; for the whole cluster, the outbox rows whose time has come. A role refresh that waits for its delay does not count, and neither does an outbox row that waits for its next try. |
 | `keycloak_scim_bulk_queue_size` | Gauge | none | User creates that wait in the bulk lane queue. |
 | `keycloak_scim_drift_resources` | Gauge | `realm`, `component`, `resource`, `kind` | What the last complete drift check on this node found. `kind` is `unmapped`, `gone`, or `members_differ`. See [Detect drift](#detect-drift). |
 | `keycloak_scim_conflicts_total` | Counter | `realm`, `component`, `resource` | PUTs and PATCHes that got `412`, because the resource changed on the SCIM server. Only with `replace-if-match=true` or `patch-if-match=true`. See [Changes made on the server](#changes-made-on-the-server). |
@@ -1984,8 +2003,8 @@ restart, not a rebuild (`kc.sh build`).
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes, commit-time changes, and the reconciler's deletes. The bulk lane and the group lane each have their own pool of the same size. Each lane starts its pool at its first use. So with `users-bulk-create` on, the node has about twice this many SCIM threads, and with `groups-coalesce-seconds` above 0 too, about three times. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
-| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one, and each worker of the group lane has one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
+| `dispatch-threads` | `8` | Worker threads of the dispatch pool. The pool sends LDAP import changes and the reconciler's deletes. The bulk lane and the outbox sender each have their own pool of the same size. Each lane starts its pool at its first use. So with `users-bulk-create` on, the node has about twice this many SCIM threads, and with the outbox sender, about three times. More threads send more requests in parallel, and open more connections. Most SCIM servers accept 8 to 16. |
+| `dispatch-queue-capacity` | `256` | Tasks that can wait in each queue (the dispatch pool and the bulk lane each have one). When a queue is full, the producer **blocks** (back-pressure). The queue does not grow. This bounds the memory of waiting work to about this many tasks, whatever the sync size. |
 | `dispatch-block-warn-seconds` | `10` | How long a producer waits on a full queue before each back-pressure WARN. Many WARNs mean a slow SCIM server holds up the sync. |
 | `http-max-concurrent` | `32` | The most SCIM requests open at once on Keycloak's HTTP client, for all components on this node. A request that waits longer than its pool-lease timeout for a slot fails as a temporary fault and is retried. This limits Keycloak's shared HTTP pool and the memory for response bodies. Keycloak's `spi-connections-http-client-default-*` options set the connection pool, the proxy, the truststore, and the hostname check for these requests. |
 | `role-refresh-delay-seconds` | `60` | Seconds between a role change and the role refresh it requests. Changes within this time make one refresh. See [Periodic sync and role refresh](#periodic-sync-and-role-refresh). |

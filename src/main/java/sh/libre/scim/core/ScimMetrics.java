@@ -40,7 +40,8 @@ public final class ScimMetrics {
         // A running role refresh counts, so a wait for zero does not start a sync that its lease refuses.
         // The shutdown drain does not wait for it: the refresh stops at the next user by itself.
         Gauge.builder("keycloak.scim.async.pending",
-                () -> ScimDispatcher.pendingAsyncWork() + RoleRefreshScheduler.runningRefreshes())
+                () -> ScimDispatcher.pendingAsyncWork() + RoleRefreshScheduler.runningRefreshes()
+                    + sh.libre.scim.outbox.OutboxSender.pendingRows())
             .description("Async SCIM work on this node that is queued or running")
             .register(registry);
         Gauge.builder("keycloak.scim.bulk.queue.size", ScimBulkLane::queuedOps)

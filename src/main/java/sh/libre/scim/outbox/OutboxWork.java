@@ -20,7 +20,7 @@ public final class OutboxWork {
 
     /** The key of a resource: all rows of one key become one send. */
     public record Key(String componentId, String type, String resourceId) {
-        static Key of(ScimOutboxRow row) {
+        public static Key of(ScimOutboxRow row) {
             return new Key(row.getComponentId(), row.getType(), row.getResourceId());
         }
     }

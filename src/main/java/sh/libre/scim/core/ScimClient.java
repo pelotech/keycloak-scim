@@ -92,6 +92,16 @@ public class ScimClient {
             DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
     }
 
+    /**
+     * A client for one outbox send: three tries, as a sync page. The outbox
+     * tries a failed send again on a later pass, with its own backoff, so a
+     * long wait here would only hold a worker thread.
+     */
+    static ScimClient forOutbox(ComponentModel model, KeycloakSession session) {
+        return new ScimClient(model, session, new ScimAuthHeaders(model, session), ScimRetryPolicy.syncRetryConfig(),
+            DEFAULT_REQUEST_TIMEOUT_SECONDS, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_SOCKET_TIMEOUT_SECONDS);
+    }
+
     // package-private for tests: the default retry policy with 1 ms waits, so
     // a test of a failure that exhausts the retries does not wait ~37 s.
     static ScimClient withoutBackoff(ComponentModel model, KeycloakSession session) {
