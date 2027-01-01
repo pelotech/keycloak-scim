@@ -24,7 +24,11 @@ guide.
 1. **The transactional outbox.** This is the core of 3.0. See
    [A transactional outbox](#resilience). It replaces the in-memory
    queues, the shutdown drain, the back-pressure code, and the pending
-   work counters. These items then become small changes on top of it:
+   work counters. See the
+   [design](design/2026-12-31-transactional-outbox-design.md).
+   It removes the `admin-on-failure` setting, because a send after the
+   commit cannot undo the commit. These items then
+   become small changes on top of it:
    - [The repair runs inside the admin request](#scim-protocol-features).
    - [Coalescing across the cluster](#performance--observability).
    - [A long `Retry-After` during a sync, and `Retry-After` holds a lane
