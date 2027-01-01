@@ -61,9 +61,8 @@ guide.
      `if-match`, `users-patch-changed-only`, `users-bulk-replace`,
      `users-bulk-delete`, and `groups-bulk-delete`. A stored `false`
      keeps the 2.x behavior.
-4. **Split `ScimClient` again.** See [Code quality](#code-quality). It
-   has about 1,870 lines. The replace path (If-Match, the PATCH diff,
-   and the chain of group PATCHes) is the most complex part.
+4. **Split `ScimClient` again.** _Done_ in 3.0. See [Code
+   quality](#code-quality).
 5. **Close the open hardening items.** _Done_ in 3.0. The new limits
    that these items found are in their sections, as _Open._
    - [The status shows one node's
@@ -738,8 +737,12 @@ add:
 
 ## Code quality
 
-- **Split `ScimClient` again.** _Open, planned for 3.0._ It grew back
-  to about 1,870 lines in 2.3 to 2.5.
+- **Split `ScimClient` again.** _Done_ in 3.0. It grew back to about
+  1,900 lines in 2.3 to 2.5. The replace path (If-Match and the 412
+  handling, the PATCH diff, the chain of group PATCHes, the re-create
+  after a 404, and the stored version) moved to `ScimReplace` (about 500
+  lines). The adopt on 409 moved to `ScimAdoption` (about 180 lines).
+  `ScimClient` now has about 1,310 lines.
 - **Split `ScimClient` further.** _Done_ in 2.2. The retry policy moved
   to `ScimRetryPolicy`, the /Bulk work to `ScimBulkOps`, the import to
   `ScimImporter`, and group membership to `ScimMembership`. `ScimClient`

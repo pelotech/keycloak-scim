@@ -104,7 +104,7 @@ final class ScimBulkOps {
         var batch = List.copyOf(client.userReplaces);
         client.userReplaces.clear();
         boolean usePatch = client.usesPatch("User");
-        boolean ifMatch = client.sendsIfMatch();
+        boolean ifMatch = new ScimReplace(client).sendsIfMatch();
         var operations = new ArrayList<BulkRequestOperation>(batch.size());
         for (var p : batch) {
             p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path
@@ -192,7 +192,7 @@ final class ScimBulkOps {
                 .findFirst());
             Integer status = op.map(o -> o.getStatus()).orElse(null);
             recordBulkOperation("bulk_replace", status);
-            if (status != null && (ScimClient.recreatesAfterFailedReplace(status) || status == 412)) {
+            if (status != null && (ScimReplace.recreatesAfterFailedReplace(status) || status == 412)) {
                 // The single path gets the 404 and re-creates the user, or gets the 412 and reads the new version.
                 return replaceOne(p, syncRes, policy);
             }
@@ -210,10 +210,10 @@ final class ScimBulkOps {
                 }
                 // shortcut: an answer with no version clears it, so the next write has no If-Match; read it if servers do that.
                 var version = op.get().path("version");
-                client.writeVersion(p.mapping(), version.isTextual() ? version.asText() : null);
+                new ScimReplace(client).writeVersion(p.mapping(), version.isTextual() ? version.asText() : null);
                 if (client.usesPatch("User")) {
                     // A bulk PATCH is always full, so it is the state of the next diff.
-                    client.writePatchState(p.mapping(), p.adapter().toPatch());
+                    new ScimReplace(client).writePatchState(p.mapping(), p.adapter().toPatch());
                 }
                 return true;
             }, syncRes, policy);
@@ -555,7 +555,7 @@ final class ScimBulkOps {
     /** A 409 operation in a /Bulk create: adopt the server user, as on the single path. */
     private boolean adoptInBulk(UserAdapter adapter) {
         try {
-            return client.adoptOnConflict(adapter);
+            return new ScimAdoption(client).adoptOnConflict(adapter);
         } catch (ScimPropagationException e) {
             LOGGER.warnf(e, "Adopt of user %s after a /Bulk 409 failed", adapter.getId());
             return false;

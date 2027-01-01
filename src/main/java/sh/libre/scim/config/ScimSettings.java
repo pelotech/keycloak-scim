@@ -71,9 +71,9 @@ public final class ScimSettings {
     public enum AuthMethod { NONE, BASIC, BEARER, OAUTH_CLIENT_CREDENTIALS }
     public enum OAuthClientAuth { BASIC, POST }
     public enum UpdateMethod { PUT, PATCH }
-    /** What a user create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
+    /** What a user create does when the server answers 409. See {@code ScimAdoption.adoptOnConflict}. */
     public enum AdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_USERNAME }
-    /** What a group create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
+    /** What a group create does when the server answers 409. See {@code ScimAdoption.adoptOnConflict}. */
     public enum GroupAdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_DISPLAY_NAME }
     public enum SyncImportMode { OFF, MATCH_ONLY, CREATE_LOCAL, DELETE_REMOTE }
 

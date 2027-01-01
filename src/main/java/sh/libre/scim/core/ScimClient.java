@@ -36,10 +36,8 @@ import io.github.resilience4j.retry.RetryRegistry;
 
 import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.core.exceptions.InconsistentScimMappingException;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
-import sh.libre.scim.core.exceptions.TransientScimMappingException;
 import sh.libre.scim.jpa.ScimProvisionLock;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.wire.KeycloakWireTransport;
@@ -241,15 +239,6 @@ public class ScimClient {
         return false;
     }
 
-    /**
-     * Whether a failed replace re-creates the resource. Only a 404 means the
-     * remote resource is gone. A 400 means the server rejected the body, so a
-     * create would not fix it.
-     */
-    static boolean recreatesAfterFailedReplace(int status) {
-        return status == 404;
-    }
-
     /** The PATCH that deactivates a user. RFC 7643 defines active as a boolean. */
     static PatchOpRequest deactivatePatch() {
         return new PatchOpRequest(List.of(
@@ -399,7 +388,7 @@ public class ScimClient {
     }
 
     /** A provisioning attempt either sent the state or found a mapping to update. */
-    private record ProvisioningOutcome(boolean stateSent, ScimResource mapping) {
+    record ProvisioningOutcome(boolean stateSent, ScimResource mapping) {
         ProvisioningOutcome {
             if (!stateSent) {
                 Objects.requireNonNull(mapping, "an unsent state requires a mapping to update");
@@ -408,7 +397,7 @@ public class ScimClient {
     }
 
     /** The caller has ruled out duplicates. A null mapping means no row was found. */
-    private <S extends ResourceNode> ProvisioningOutcome provisionResolved(
+    <S extends ResourceNode> ProvisioningOutcome provisionResolved(
             Adapter<?, S> adapter, ScimResource mapping) {
         if (mapping != null) {
             // A live mapping needs no create. A tombstone preserves the existing
@@ -461,7 +450,7 @@ public class ScimClient {
      * create holds at most one batch of members ({@code groups-patch-batch-size}),
      * so a large group does not go out in one request.
      */
-    private de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode createBody(Adapter<?, ?> adapter) {
+    de.captaingoldfish.scim.sdk.common.resources.base.ScimObjectNode createBody(Adapter<?, ?> adapter) {
         if (adapter instanceof GroupAdapter group && usesPatch("Group")) {
             return group.toCreate(ScimSettings.of(model).groupsPatchBatchSize());
         }
@@ -483,7 +472,7 @@ public class ScimClient {
         for (var patch : group.remainingMemberPatches(ScimSettings.of(model).groupsPatchBatchSize())) {
             WireResult<Group> response;
             try {
-                response = sendMemberPatch(group, mapping, "group_member_batch", retry, patch);
+                response = new ScimReplace(this).sendMemberPatch(group, mapping, "group_member_batch", retry, patch);
             } catch (RuntimeException e) {
                 throw classifyCrudFailure("create " + adapter.getId() + " (more members)", e);
             }
@@ -534,10 +523,10 @@ public class ScimClient {
         }
         WireResult<Group> response = postResource(adapter);
         if (!response.isOk()) {
-            String serverId = response.status() == 409 ? findAdoptable(adapter) : null;
+            String serverId = response.status() == 409 ? new ScimAdoption(this).findAdoptable(adapter) : null;
             if (serverId != null) {
                 // No replace: this adapter has no members, and reading them can re-import LDAP users.
-                adoptMapping(adapter, serverId);
+                new ScimAdoption(this).adoptMapping(adapter, serverId);
                 return;
             }
             LOGGER.warnf("Failed to provision group %s: HTTP %d %s",
@@ -587,7 +576,7 @@ public class ScimClient {
      * id; see {@link #purgeDeactivatedTombstones}.
      *
      * <p>A user or group create that got 409 can adopt the existing server
-     * resource instead; see {@link #adoptOnConflict}.
+     * resource instead; see {@link ScimAdoption#adoptOnConflict}.
      *
      * @return true if the mapping was applied and saved.
      * @throws InvalidResponseFromScimEndpointException if the POST was rejected
@@ -596,7 +585,7 @@ public class ScimClient {
     // package-private for tests
     <S extends ResourceNode> boolean handleCreateResponse(Adapter<?, S> adapter, WireResult<S> response) {
         if (!response.isOk()) {
-            if (response.status() == 409 && adoptOnConflict(adapter)) {
+            if (response.status() == 409 && new ScimAdoption(this).adoptOnConflict(adapter)) {
                 return true;
             }
             throw new InvalidResponseFromScimEndpointException(
@@ -615,162 +604,10 @@ public class ScimClient {
         // id is needed; optional response fields must not prevent mapping it.
         adapter.setExternalId(remoteId);
         adapter.saveMapping();
-        storeVersion(adapter.getMapping(), created);
+        new ScimReplace(this).storeVersion(adapter.getMapping(), created);
         purgeDeactivatedTombstones(adapter);
         warnOnActiveDisagreement(adapter, created);
         return true;
-    }
-
-    /**
-     * Links a user or group whose create got 409 to the server resource that
-     * already exists (see {@link #findAdoptable}). Saves the mapping and sends
-     * a replace, so the server resource matches Keycloak. A group replace
-     * sends the full member list, as a sync does. The body hash stays empty,
-     * as after a create.
-     *
-     * @return true when the mapping is saved and the replace sent; false after
-     *     a WARN that names the reason
-     * @throws ScimPropagationException if a lookup has a transport failure or
-     *     the replace fails. The mapping is saved in the caller's transaction.
-     */
-    boolean adoptOnConflict(Adapter<?, ?> adapter) {
-        String serverId = findAdoptable(adapter);
-        if (serverId == null) {
-            return false;
-        }
-        adoptMapping(adapter, serverId);
-        if (adapter instanceof GroupAdapter group) {
-            group.patchMembers = true;
-        }
-        replaceApplied(adapter, adapter.toMapping());
-        return true;
-    }
-
-    private void adoptMapping(Adapter<?, ?> adapter, String serverId) {
-        adapter.setExternalId(serverId);
-        adapter.saveMapping();
-        LOGGER.infof("SCIM create of %s %s got 409; adopted the server resource %s",
-            adapter.getType(), adapter.getId(), serverId);
-    }
-
-    /**
-     * Finds the server resource that a create got 409 for. Looks it up by
-     * externalId, which the plugin sets to the Keycloak id, and then by
-     * userName or displayName when the setting allows it. Accepts only one
-     * match that no other resource of this component owns. At most two
-     * lookups, each with the create retries; no loop.
-     *
-     * @return the server id to adopt; null after a WARN that names the reason
-     * @throws ScimPropagationException if a lookup has a transport failure
-     */
-    private String findAdoptable(Adapter<?, ?> adapter) {
-        var settings = ScimSettings.of(model);
-        String secondAttribute = null;
-        String secondValue = null;
-        if (adapter instanceof UserAdapter user) {
-            var mode = settings.usersAdoptOnConflict();
-            if (mode == ScimSettings.AdoptOnConflict.OFF) {
-                return null;
-            }
-            if (mode == ScimSettings.AdoptOnConflict.EXTERNAL_ID_OR_USERNAME) {
-                secondAttribute = "userName";
-                secondValue = user.toSCIM(false).getUserName().orElse(null);
-            }
-        } else if (adapter instanceof GroupAdapter group) {
-            var mode = settings.groupsAdoptOnConflict();
-            if (mode == ScimSettings.GroupAdoptOnConflict.OFF) {
-                return null;
-            }
-            if (mode == ScimSettings.GroupAdoptOnConflict.EXTERNAL_ID_OR_DISPLAY_NAME) {
-                secondAttribute = "displayName";
-                secondValue = group.getDisplayName();
-            }
-        } else {
-            return null;
-        }
-        List<? extends ResourceNode> found = findResources(adapter, "externalId", adapter.getId());
-        // A server that rejects the externalId filter can still accept the second filter.
-        if ((found == null || found.isEmpty()) && secondAttribute != null) {
-            found = findResources(adapter, secondAttribute, secondValue);
-        }
-        if (found == null) {
-            return notAdopted(adapter, "the lookup failed");
-        }
-        if (found.size() != 1) {
-            return notAdopted(adapter, found.isEmpty() ? "no server resource matches" : "more than one server resource matches");
-        }
-        var serverResource = found.getFirst();
-        String serverId = serverResource.getId().orElse(null);
-        if (serverId == null || serverId.isBlank()) {
-            return notAdopted(adapter, "the server resource has no id");
-        }
-        String owner = serverResource.getExternalId().orElse("");
-        if (!owner.isEmpty() && !owner.equals(adapter.getId())) {
-            return notAdopted(adapter, "the server resource " + serverId + " has the externalId of another " + adapter.getType());
-        }
-        if (!adapter.query("findByExternalId", serverId).getResultList().isEmpty()) {
-            return notAdopted(adapter, "another " + adapter.getType() + " of this component maps to the server resource " + serverId);
-        }
-        return serverId;
-    }
-
-    private String notAdopted(Adapter<?, ?> adapter, String reason) {
-        LOGGER.warnf("SCIM create of %s %s got 409 on component %s; not adopting: %s",
-            adapter.getType(), adapter.getId(), model.getId(), reason);
-        return null;
-    }
-
-    /**
-     * Finds the server resources whose {@code attribute} equals {@code value}.
-     * Asks for at most two: enough to see that a match is not unique. A server
-     * that ignores the filter can list a resource that does not match, so one
-     * listed resource must have the value. Only externalId compares with case;
-     * RFC 7643 sets caseExact false for userName and a group's displayName.
-     *
-     * @return the listed resources; empty when none matches; null when the
-     *     server rejects the lookup
-     */
-    private <S extends ResourceNode> List<S> findResources(Adapter<?, S> adapter, String attribute, String value) {
-        if (value == null || value.isEmpty()) {
-            return List.of();
-        }
-        var capabilities = serverCapabilities();
-        if (!capabilities.allowsFilter()) {
-            LOGGER.debugf("SCIM lookup of %s %s by %s skipped: the server says filter.supported=false",
-                adapter.getType(), adapter.getId(), attribute);
-            return null;
-        }
-        // With filter.maxResults=1, one listed resource cannot show that the match is not unique.
-        var request = ScimWire.find(adapter.getSCIMEndpoint(), attribute, value, capabilities.findCount(2));
-        var retry = registry.retry("create");
-        WireResult<ListResponse<S>> response;
-        try {
-            response = timed(adapter.getType(), "find", () -> retry.executeSupplier(
-                () -> ScimWire.parseList(request, transport().send(request, timeouts), adapter.getResourceClass())));
-        } catch (RuntimeException e) {
-            throw classifyCrudFailure("find " + adapter.getId(), e);
-        }
-        if (!response.isOk() || response.resource() == null) {
-            LOGGER.warnf("SCIM lookup of %s %s by %s failed: HTTP %d %s",
-                adapter.getType(), adapter.getId(), attribute, response.status(), response.detail());
-            return null;
-        }
-        var listed = response.resource().getListedResources();
-        if (listed.size() == 1 && response.resource().getTotalResults() > 1) {
-            // A server with filter.maxResults=1 lists one of several matches.
-            LOGGER.warnf("SCIM lookup of %s %s by %s: the server has %d matches and lists one",
-                adapter.getType(), adapter.getId(), attribute, response.resource().getTotalResults());
-            return List.of(listed.getFirst(), listed.getFirst());
-        }
-        if (listed.size() == 1) {
-            var node = listed.getFirst().get(attribute);
-            String actual = node == null ? null : node.textValue();
-            boolean matches = "externalId".equals(attribute) ? value.equals(actual) : value.equalsIgnoreCase(actual);
-            if (!matches) {
-                return List.of();
-            }
-        }
-        return listed;
     }
 
     /**
@@ -920,445 +757,10 @@ public class ScimClient {
         return replaceBody(adapter, applyModel, null, true);
     }
 
-    /**
-     * Records a successful re-create. The server gave the resource a new
-     * remote id, and the adapter still holds the old one. So this sets the
-     * new id on purpose, drops the old mapping row and saves a new one. The
-     * remote id is part of the row key, so the row cannot be updated in
-     * place. Only the id is read from the response, so a partial response
-     * cannot stop the row from moving to the new id.
-     *
-     * @throws InvalidResponseFromScimEndpointException if the response has no id
-     */
-    // package-private for tests
-    <S extends ResourceNode> void applyRecreate(
-            Adapter<?, S> adapter, ScimResource oldRow, WireResult<S> createResponse) {
-        var created = createResponse.resource();
-        var newId = created == null ? null : created.getId().orElse(null);
-        if (newId == null || newId.isBlank()) {
-            throw new InvalidResponseFromScimEndpointException(
-                createResponse.status(),
-                "re-create " + adapter.getId() + ": the response has no id");
-        }
-        var oldId = adapter.getExternalId();
-        if (oldRow != null && newId.equals(oldRow.getExternalId())) {
-            // The server gave the same id back. The row is still right.
-            oldRow.setDeactivatedAt(null);
-            storeVersion(oldRow, created);
-            LOGGER.infof("Re-created %s %s: the remote id is the same, %s",
-                adapter.getType(), adapter.getId(), newId);
-            return;
-        }
-        // The response is not applied to the adapter. Only the id is needed,
-        // and a partial response must not stop the new id from being kept.
-        adapter.replaceExternalId(newId);
-        if (oldRow != null) {
-            // remove() needs a managed entity, so merge a detached row first.
-            getEM().remove(getEM().contains(oldRow) ? oldRow : getEM().merge(oldRow));
-        }
-        adapter.saveMapping();
-        storeVersion(adapter.getMapping(), created);
-        LOGGER.infof("Re-created %s %s: remote id changed from %s to %s",
-            adapter.getType(), adapter.getId(), oldId, newId);
-    }
-
-    /**
-     * The body of a replace. {@code applyModel} carries the work the public
-     * entry point must still do, so both entry points share one span and one
-     * set of error handlers. An applied adapter passes an empty step.
-     *
-     * <p>{@code knownMapping} holds the mapping row when the caller has it. A
-     * caller that applies the model here has no row yet, because the model
-     * carries the id the row is found by, so it passes null.
-     *
-     * @return true when this call pushed the resource to the endpoint
-     * @throws ScimPropagationException if the push failed
-     */
+    /** See {@link ScimReplace#replaceBody}. */
     <S extends ResourceNode> boolean replaceBody(
             Adapter<?, S> adapter, Runnable applyModel, ScimResource knownMapping, boolean allowRecovery) {
-        try (var span = TRACING.startSpan("scim.replace", adapter.getType(), scimApplicationBaseUrl)) {
-            try {
-                applyModel.run();
-                // Only a caller that applies the model here can find this flag.
-                // A caller with an applied adapter is stopped before this point.
-                if (adapter.skip) {
-                    return false;
-                }
-                var resource = knownMapping;
-                if (resource == null) {
-                    var outcome = resolveMappingForUpdate(adapter, allowRecovery);
-                    if (outcome.stateSent()) {
-                        return true;
-                    }
-                    resource = outcome.mapping();
-                }
-                adapter.apply(resource);
-                String endpoint = adapter.getSCIMEndpoint();
-                String externalId = adapter.getExternalId();
-                Class<S> type = adapter.getResourceClass();
-                var retry = registry.retry("replace");
-                // A group with many members goes out in more than one PATCH.
-                List<PatchOpRequest> patches = adapter instanceof GroupAdapter group
-                    ? group.toPatches(ScimSettings.of(this.model).groupsPatchBatchSize())
-                    : null;
-                boolean usePatch = usesPatch(adapter.getType());
-                boolean patched = usePatch;
-                String ifMatch = sendsIfMatch() ? resource.getVersion() : null;
-                // A user PATCH with users-patch-changed-only sends only what changed since the last one.
-                PatchOpRequest userPatch = usePatch && patches == null ? adapter.toPatch() : null;
-                String patchState = null;
-                if (userPatch != null && ScimSettings.of(model).usersPatchChangedOnly()) {
-                    patchState = PatchDiff.encode(PatchDiff.stateOf(userPatch));
-                    var old = PatchDiff.decode(resource.getPatchState());
-                    if (old != null) {
-                        userPatch = PatchDiff.diff(userPatch, old);
-                        if (userPatch.getOperations().isEmpty()) {
-                            LOGGER.debugf("No attribute of %s %s changed since the last PATCH; sent nothing",
-                                adapter.getType(), adapter.getId());
-                            return true;
-                        }
-                    }
-                }
-                PatchOpRequest firstPatch = userPatch != null ? userPatch : patches == null ? null : patches.get(0);
-                WireResult<S> response;
-                boolean recreated = false;
-                try {
-                    response = sendRetried(adapter.getType(), "replace", retry,
-                        () -> usePatch
-                            ? ScimWire.patch(endpoint, externalId, firstPatch).ifMatch(ifMatch)
-                            : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(ifMatch),
-                        type);
-                    if (ifMatch != null && response.status() == 412) {
-                        // After a conflict, a user PATCH is full, so that each attribute is the Keycloak one.
-                        PatchOpRequest fullPatch = userPatch != null ? adapter.toPatch() : firstPatch;
-                        response = replaceAfterConflict(adapter, resource, retry, version -> usePatch
-                            ? ScimWire.patch(endpoint, externalId, fullPatch).ifMatch(version)
-                            : ScimWire.replace(endpoint, externalId, adapter.toSCIM(false)).ifMatch(version));
-                    }
-                } catch (RuntimeException e) {
-                    span.recordError(e);
-                    throw classifyCrudFailure("replace " + adapter.getId(), e);
-                }
-                if (!response.isOk()) {
-                    int statusCode = response.status();
-                    if (statusCode == 405 && "Group".equals(adapter.getType()) && !usePatch) {
-                        LOGGER.infof("PUT not supported (405) for group %s, falling back to PATCH", adapter.getId());
-                        response = send(ScimWire.patch(endpoint, externalId, patches.get(0)), type);
-                        patched = true;
-                    }
-                    if (!response.isOk()) {
-                        int currentStatus = response.status();
-                        if (recreatesAfterFailedReplace(currentStatus)) {
-                            LOGGER.infof("Remote resource %s not found (%d), re-creating", adapter.getId(), currentStatus);
-                            WireResult<S> createResponse =
-                                send(ScimWire.create(endpoint, createBody(adapter)), type);
-                            if (createResponse.isOk()) {
-                                applyRecreate(adapter, resource, createResponse);
-                                recreated = true;
-                                sendRemainingMembers(adapter);
-                            }
-                            response = createResponse;
-                        }
-                    }
-                    if (!response.isOk()) {
-                        throw new InvalidResponseFromScimEndpointException(
-                            response.status(),
-                            "replace " + adapter.getId() + ": " + response.detail(), response.retryAfter());
-                    }
-                }
-                // A re-create sent its members in its POST and in sendRemainingMembers.
-                if (patches != null && patched && !recreated) {
-                    if (patches.size() > 1) {
-                        // The next PATCH sends this version in If-Match. Each PATCH keeps the version of its answer.
-                        storeVersion(resource, response.resource());
-                    }
-                    for (var patch : patches.subList(1, patches.size())) {
-                        WireResult<Group> more;
-                        try {
-                            more = sendMemberPatch((GroupAdapter) adapter, resource, "replace", retry, patch);
-                        } catch (RuntimeException e) {
-                            span.recordError(e);
-                            throw classifyCrudFailure("replace " + adapter.getId(), e);
-                        }
-                        if (!more.isOk()) {
-                            throw new InvalidResponseFromScimEndpointException(more.status(),
-                                "replace " + adapter.getId() + " (more members): " + more.detail(), more.retryAfter());
-                        }
-                    }
-                }
-                if (patchState != null && patched && !recreated) {
-                    resource.setPatchState(patchState);
-                }
-                if (!recreated && ScimSettings.of(model).ifMatch()) {
-                    // After more PATCHes, the last one kept its version. A PATCH with no body gives none.
-                    String version = patches != null && patches.size() > 1 && patched
-                        ? resource.getVersion() : versionOf(response.resource());
-                    if (version == null && patched && sendsIfMatch()) {
-                        version = readVersion(adapter, retry);
-                    }
-                    resource.setVersion(version);
-                }
-                // A re-create removed the old row. The new row has no flag.
-                if (!recreated && resource.getDeactivatedAt() != null) {
-                    // A successful replace means the user is back (re-import or
-                    // an explicit admin action). Sync-refresh skips flagged
-                    // rows, so it never lands here.
-                    resource.setDeactivatedAt(null);
-                    LOGGER.infof("Cleared deactivation flag for %s %s", adapter.getType(), adapter.getId());
-                }
-                span.setHttpStatus(response.status());
-                return true;
-            } catch (ScimPropagationException e) {
-                // Already classified (e.g. the final-failure throw above) — must
-                // not be caught + downgraded by the generic Exception handler below.
-                span.recordError(e);
-                throw e;
-            } catch (Exception e) {
-                span.recordError(e);
-                LOGGER.error(e);
-                // The fault is logged and not raised, so only the return value
-                // tells the caller that nothing reached the endpoint.
-                return false;
-            }
-        }
-    }
-
-    /** Whether a PUT or a PATCH sends If-Match: the setting is on, and the server says it has ETags. */
-    boolean sendsIfMatch() {
-        return ScimSettings.of(model).ifMatch() && serverCapabilities().supportsEtag();
-    }
-
-    /**
-     * Reads the version of a resource after a PATCH whose answer had none.
-     * A failed read returns null: the next PATCH then sends no If-Match.
-     */
-    private String readVersion(Adapter<?, ?> adapter, Retry retry) {
-        try {
-            var read = sendRetried(adapter.getType(), "get", retry,
-                () -> ScimWire.get(adapter.getSCIMEndpoint(), adapter.getExternalId()), adapter.getResourceClass());
-            return read.isOk() ? versionOf(read.resource()) : null;
-        } catch (RuntimeException e) {
-            LOGGER.debugf(e, "Could not read the version of %s %s", adapter.getType(), adapter.getId());
-            return null;
-        }
-    }
-
-    /**
-     * Sends a PATCH of group members. When {@link #sendsIfMatch} allows it,
-     * the PATCH sends the stored version in If-Match. A 412 reads the group,
-     * counts the conflict, and sends the same PATCH with the new version: an
-     * add or a remove of a member is right for any state of the server. A
-     * success keeps the version of the answer, so the next If-Match does not
-     * see the plugin's own change as a conflict. An answer with no version
-     * clears it, and the next PATCH sends no If-Match.
-     *
-     * @param mapping the row of the group that keeps its version, or null
-     * @throws RuntimeException from the send, for the caller to classify
-     */
-    WireResult<Group> sendMemberPatch(GroupAdapter adapter, ScimResource mapping, String op, Retry retry,
-            PatchOpRequest patch) {
-        if (!ScimSettings.of(model).ifMatch()) {
-            mapping = null;
-        }
-        String ifMatch = mapping != null && sendsIfMatch() ? mapping.getVersion() : null;
-        String endpoint = adapter.getSCIMEndpoint();
-        String externalId = adapter.getExternalId();
-        WireResult<Group> response = sendRetried("Group", op, retry,
-            () -> ScimWire.patch(endpoint, externalId, patch).ifMatch(ifMatch), Group.class);
-        if (ifMatch != null && response.status() == 412) {
-            response = replaceAfterConflict(adapter, mapping, retry,
-                version -> ScimWire.patch(endpoint, externalId, patch).ifMatch(version));
-        }
-        if (response.isOk() && mapping != null) {
-            mapping.setVersion(versionOf(response.resource()));
-        }
-        return response;
-    }
-
-    /**
-     * After a 412: someone changed the resource on the server since the
-     * plugin last sent or read it. Reads the resource for its new version,
-     * logs and counts the conflict, and sends {@code request} once more with
-     * that version. Keycloak is the source of the data, so the write wins. A
-     * read that gets 404 returns that answer, so the caller re-creates the
-     * resource. A failed read returns the 412.
-     */
-    private <S extends ResourceNode> WireResult<S> replaceAfterConflict(
-            Adapter<?, S> adapter, ScimResource mapping, Retry retry,
-            java.util.function.Function<String, WireRequest> request) {
-        String endpoint = adapter.getSCIMEndpoint();
-        String externalId = adapter.getExternalId();
-        Class<S> type = adapter.getResourceClass();
-        WireResult<S> read = sendRetried(adapter.getType(), "get", retry,
-            () -> ScimWire.get(endpoint, externalId), type);
-        if (read.status() == 404) {
-            return read;
-        }
-        if (!read.isOk()) {
-            return new WireResult.Rejected<>(412, null,
-                "the resource changed on the server, and the read for its new version got "
-                    + read.status() + ": " + read.detail());
-        }
-        String version = versionOf(read.resource());
-        var realm = session.getContext().getRealm();
-        ScimMetrics.recordConflict(realm == null ? "" : realm.getName(), model.getId(), adapter.getType());
-        LOGGER.warnf("SCIM %s %s changed on the server since the last send (server id %s, version %s, now %s);"
-            + " sending the Keycloak state again", adapter.getType(), adapter.getId(), externalId,
-            mapping.getVersion(), version);
-        mapping.setVersion(version);
-        return sendRetried(adapter.getType(), "replace", retry, () -> request.apply(version), type);
-    }
-
-    /** The {@code meta.version} of a server resource, or null. */
-    static String versionOf(com.fasterxml.jackson.databind.JsonNode resource) {
-        if (resource == null) {
-            return null;
-        }
-        var version = resource.path("meta").path("version");
-        return version.isTextual() && !version.asText().isBlank() ? version.asText() : null;
-    }
-
-    /** Only with the setting on, so that a replace writes no extra column by default. */
-    private void storeVersion(ScimResource mapping, com.fasterxml.jackson.databind.JsonNode resource) {
-        if (mapping != null && ScimSettings.of(model).ifMatch()) {
-            mapping.setVersion(versionOf(resource));
-        }
-    }
-
-    /**
-     * Stores the state of a full user PATCH that a /Bulk replace sent, in a
-     * transaction of its own. A failure only logs: the stored state is then
-     * older, and the next PATCH sends more than it needs.
-     */
-    void writePatchState(ScimResource mapping, PatchOpRequest fullPatch) {
-        if (!ScimSettings.of(model).usersPatchChangedOnly()) {
-            return;
-        }
-        String state = PatchDiff.encode(PatchDiff.stateOf(fullPatch));
-        try {
-            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), s ->
-                s.getProvider(JpaConnectionProvider.class).getEntityManager()
-                    .createNamedQuery("updatePatchState")
-                    .setParameter("state", state)
-                    .setParameter("realmId", mapping.getRealmId())
-                    .setParameter("componentId", mapping.getComponentId())
-                    .setParameter("type", mapping.getType())
-                    .setParameter("id", mapping.getId())
-                    .setParameter("externalId", mapping.getExternalId())
-                    .executeUpdate());
-        } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Could not store the PATCH state of %s %s", mapping.getType(), mapping.getId());
-        }
-    }
-
-    /**
-     * Stores the version that a /Bulk operation gave, in a transaction of its
-     * own, as {@link #writeBodyHash} does. A failure only logs: the next PUT
-     * then gets one 412 and reads the resource again.
-     */
-    void writeVersion(ScimResource mapping, String version) {
-        // A server without ETags never gets If-Match, so skip the extra transaction for each user.
-        if (!sendsIfMatch()) {
-            return;
-        }
-        try {
-            KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), s ->
-                s.getProvider(JpaConnectionProvider.class).getEntityManager()
-                    .createNamedQuery("updateVersion")
-                    .setParameter("version", version)
-                    .setParameter("realmId", mapping.getRealmId())
-                    .setParameter("componentId", mapping.getComponentId())
-                    .setParameter("type", mapping.getType())
-                    .setParameter("id", mapping.getId())
-                    .setParameter("externalId", mapping.getExternalId())
-                    .executeUpdate());
-        } catch (RuntimeException e) {
-            LOGGER.warnf(e, "Could not store the version of %s %s", mapping.getType(), mapping.getId());
-        }
-    }
-
-    /**
-     * Resolves an already-applied adapter to a mapping or a completed push.
-     * Called when the caller has no known mapping. Looks it up and, if absent,
-     * attempts provisioning only when the user recovery policy allows it.
-     * A mapping found by provisioning's recheck is returned directly, without
-     * another lookup. The caller must update it unless the state was already sent.
-     *
-     * @return an outcome indicating state already sent, or the mapping to update
-     * @throws ScimPropagationException if lookup or provisioning fails, or a
-     *     missing mapping cannot be recovered under this destination's policy
-     */
-    private <S extends ResourceNode> ProvisioningOutcome resolveMappingForUpdate(
-            Adapter<?, S> adapter, boolean allowRecovery) {
-        boolean recoveryEligible = allowRecovery && "User".equals(adapter.getType())
-            && ScimSettings.of(model).usersCreateOnUpdate();
-        var mapping = findMappingForReplace(adapter, recoveryEligible);
-        if (mapping != null) return new ProvisioningOutcome(false, mapping);
-        if (!recoveryEligible) throw missingMappingForReplace(adapter);
-        return provisionUnmappedUserOnUpdate(adapter);
-    }
-
-    /**
-     * Provisions an eligible user and returns either state already sent or the
-     * mapping found by provisioning's recheck. Failures remain classified errors.
-     */
-    private <S extends ResourceNode> ProvisioningOutcome provisionUnmappedUserOnUpdate(Adapter<?, S> adapter) {
-        LOGGER.infof("SCIM mapping recovery started: realm=%s component=%s user=%s",
-            getRealmId(), model.getId(), adapter.getId());
-        try {
-            // Recheck in case another worker established the mapping after the first lookup.
-            var existing = findMappingsForCreate(adapter);
-            if (existing.size() > 1) {
-                throw new InconsistentScimMappingException(
-                    "ambiguous SCIM mapping for User " + adapter.getId() + " during recovery");
-            }
-            var outcome = provisionResolved(adapter, existing.isEmpty() ? null : existing.getFirst());
-            if (outcome.stateSent()) {
-                LOGGER.infof("SCIM mapping recovery provisioned: realm=%s component=%s user=%s",
-                    getRealmId(), model.getId(), adapter.getId());
-            }
-            return outcome;
-        } catch (RuntimeException e) {
-            LOGGER.warnf("SCIM mapping recovery failed: realm=%s component=%s user=%s category=%s",
-                getRealmId(), model.getId(), adapter.getId(), e.getClass().getSimpleName());
-            throw classifyMappingFailure("failed to establish SCIM mapping for User " + adapter.getId(), e);
-        }
-    }
-
-    private InconsistentScimMappingException missingMappingForReplace(Adapter<?, ?> adapter) {
-        return new InconsistentScimMappingException(
-            "no SCIM mapping for " + adapter.getType() + " " + adapter.getId() + " on replace",
-            new NoResultException("mapping absent after provisioning check"));
-    }
-
-    /**
-     * Looks up the adapter's mapping, scoped to its realm, destination, and
-     * resource type. Only an absent row returns null; an ambiguous result or
-     * other lookup failure is raised so it cannot trigger accidental provisioning.
-     * This method does not attempt recovery or send a SCIM request.
-     *
-     * @return the existing mapping, or null when no row exists
-     * @throws ScimPropagationException for a failed lookup during eligible recovery
-     */
-    private ScimResource findMappingForReplace(Adapter<?, ?> adapter, boolean recoveryEligible) {
-        try {
-            return adapter.query("findById", adapter.getId()).getSingleResult();
-        } catch (NoResultException e) {
-            return null;
-        } catch (RuntimeException e) {
-            // Outside recovery, preserve replaceBody's log-and-return-false behavior.
-            // Only NoResultException above can lead to a provisioning attempt.
-            if (!recoveryEligible) throw e;
-            throw classifyMappingFailure("cannot read SCIM mapping for User " + adapter.getId(), e);
-        }
-    }
-
-    private static ScimPropagationException classifyMappingFailure(String message, RuntimeException cause) {
-        if (cause instanceof ScimPropagationException classified) return classified;
-        if (TransientScimMappingException.isTransientDatabaseFailure(cause)) {
-            return new TransientScimMappingException(message, cause);
-        }
-        return new InconsistentScimMappingException(message, cause);
+        return new ScimReplace(this).replaceBody(adapter, applyModel, knownMapping, allowRecovery);
     }
 
     public <M extends RoleMapperModel, S extends ResourceNode, A extends Adapter<M, S>> void delete(

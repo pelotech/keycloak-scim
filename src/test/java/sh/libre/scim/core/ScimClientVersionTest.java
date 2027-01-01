@@ -11,15 +11,15 @@ class ScimClientVersionTest {
 
     @Test
     void theVersionIsReadFromMeta() throws Exception {
-        assertThat(ScimClient.versionOf(JSON.readTree("{\"meta\":{\"version\":\"W/\\\"3\\\"\"}}")))
+        assertThat(ScimReplace.versionOf(JSON.readTree("{\"meta\":{\"version\":\"W/\\\"3\\\"\"}}")))
             .isEqualTo("W/\"3\"");
     }
 
     @Test
     void aMissingOrBlankVersionIsNull() throws Exception {
-        assertThat(ScimClient.versionOf(null)).isNull();
-        assertThat(ScimClient.versionOf(JSON.readTree("{}"))).isNull();
-        assertThat(ScimClient.versionOf(JSON.readTree("{\"meta\":{\"version\":\" \"}}"))).isNull();
-        assertThat(ScimClient.versionOf(JSON.readTree("{\"meta\":{\"version\":3}}"))).isNull();
+        assertThat(ScimReplace.versionOf(null)).isNull();
+        assertThat(ScimReplace.versionOf(JSON.readTree("{}"))).isNull();
+        assertThat(ScimReplace.versionOf(JSON.readTree("{\"meta\":{\"version\":\" \"}}"))).isNull();
+        assertThat(ScimReplace.versionOf(JSON.readTree("{\"meta\":{\"version\":3}}"))).isNull();
     }
 }

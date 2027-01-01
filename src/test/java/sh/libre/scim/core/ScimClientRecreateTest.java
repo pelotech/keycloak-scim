@@ -88,7 +88,7 @@ class ScimClientRecreateTest {
 
     @Test
     void recreateKeepsTheNewRemoteId() {
-        client.applyRecreate(adapter, oldRow, createResponse(user("new-id")));
+        new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(user("new-id")));
 
         assertThat(adapter.getExternalId()).isEqualTo("new-id");
         verify(em).remove(oldRow);
@@ -103,7 +103,7 @@ class ScimClientRecreateTest {
 
     @Test
     void recreateWithoutAnOldRowOnlySavesTheNewOne() {
-        client.applyRecreate(adapter, null, createResponse(user("new-id")));
+        new ScimReplace(client).applyRecreate(adapter, null, createResponse(user("new-id")));
 
         verify(em, never()).remove(any());
         var saved = ArgumentCaptor.forClass(ScimResource.class);
@@ -113,7 +113,7 @@ class ScimClientRecreateTest {
 
     @Test
     void recreateFailsWhenTheResponseHasNoId() {
-        assertThatThrownBy(() -> client.applyRecreate(adapter, oldRow, createResponse(user(null))))
+        assertThatThrownBy(() -> new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(user(null))))
             .isInstanceOf(InvalidResponseFromScimEndpointException.class);
 
         verify(em, never()).remove(any());
@@ -126,7 +126,7 @@ class ScimClientRecreateTest {
         var partial = new User();
         partial.setId("new-id");
 
-        client.applyRecreate(adapter, oldRow, createResponse(partial));
+        new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(partial));
 
         verify(em).remove(oldRow);
         var saved = ArgumentCaptor.forClass(ScimResource.class);
@@ -139,7 +139,7 @@ class ScimClientRecreateTest {
     void sameIdKeepsTheRowAndClearsTheFlag() {
         oldRow.setDeactivatedAt(123L);
 
-        client.applyRecreate(adapter, oldRow, createResponse(user("old-id")));
+        new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(user("old-id")));
 
         verify(em, never()).remove(any());
         verify(em, never()).persist(any());
@@ -154,7 +154,7 @@ class ScimClientRecreateTest {
         when(em.contains(oldRow)).thenReturn(false);
         when(em.merge(oldRow)).thenReturn(managed);
 
-        client.applyRecreate(adapter, oldRow, createResponse(user("new-id")));
+        new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(user("new-id")));
 
         verify(em).remove(managed);
         verify(em, never()).remove(oldRow);
@@ -164,7 +164,7 @@ class ScimClientRecreateTest {
     void removeSkipsTheMergeForAManagedRow() {
         when(em.contains(oldRow)).thenReturn(true);
 
-        client.applyRecreate(adapter, oldRow, createResponse(user("new-id")));
+        new ScimReplace(client).applyRecreate(adapter, oldRow, createResponse(user("new-id")));
 
         verify(em).remove(oldRow);
         verify(em, never()).merge(any());
