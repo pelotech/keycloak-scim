@@ -147,6 +147,10 @@ class ScimChangedSyncIT extends IntegrationTestBase {
         } finally {
             wireMock.removeStub(failing);
         }
+        // The outbox sends the failed remove again after its backoff. The idle wait does not see a row
+        // that waits, so let that send end before the counts.
+        sleepQuietly(3);
+        awaitScimIdle();
         int aSends = memberListSends(method, aExternalId);
         int bSends = memberListSends(method, bExternalId);
 
