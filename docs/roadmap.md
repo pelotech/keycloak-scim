@@ -241,7 +241,7 @@ deferred until a concrete identity provider needs it.
   them. On 26.5.7 and 26.8.3, every queued task was sent in each start.
   The changed users sync repairs what a stop still loses, memberships
   included. See the
-  [release 2.0 design](superpowers/specs/2026-12-24-release-2.0-design.md),
+  [release 2.0 design](design/2026-12-24-release-2.0-design.md),
   part 5.
 - **SCIM-endpoint 5xx/429 retry.** _Done._ The SCIM SDK returns a 5xx
   response as a `ServerResponse` with `isSuccess()=false`, instead of
