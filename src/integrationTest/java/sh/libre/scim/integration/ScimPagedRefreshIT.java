@@ -462,15 +462,11 @@ class ScimPagedRefreshIT extends IntegrationTestBase {
     }
 
     @Test
-    void rollbackStrategyDoesNotAffectASync() {
-        // A sync no longer runs through the dispatcher, so admin-on-failure
-        // cannot mark a page transaction rollback-only. Were it still able to,
-        // the first failed push would end the page and the run.
+    void aFailedPushDoesNotEndThePageOrTheRun() {
         var r = newRealmWithScimAndLdapAndConfig(cfg -> {
             cfg.putSingle("sync-export", "true");
             cfg.putSingle("sync-export-page-size", "2");
             cfg.putSingle("sync-on-failure", "continue");
-            cfg.putSingle("admin-on-failure", "undo-change");
             cfg.putSingle("users-bulk-create", "false");
         });
         for (String n : List.of("roll-a", "roll-b", "roll-c", "roll-d")) {

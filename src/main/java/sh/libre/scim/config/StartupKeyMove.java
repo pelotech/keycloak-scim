@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.jboss.logging.Logger;
+import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
 
@@ -19,6 +20,7 @@ public final class StartupKeyMove {
             session.realms().getRealmsStream().forEach(realm ->
                 realm.getComponentsStream()
                     .filter(c -> ScimStorageProviderFactory.ID.equals(c.getProviderId()))
+                    .peek(c -> warnRemovedUndo(c.getId(), c.getConfig()))
                     .filter(c -> KeyMove.needsMove(c.getConfig()))
                     .forEach(c -> todo.add(new String[] {realm.getId(), c.getId()}))));
         for (String[] t : todo) {
@@ -38,6 +40,24 @@ public final class StartupKeyMove {
                     + "The next startup or save moves them if they still need it", t[1]);
             }
         }
+    }
+
+    /**
+     * 3.0 removed admin-on-failure: a failed send no longer undoes the admin
+     * change. Say so once at startup for each component that asked for an undo.
+     * Returns true if it warned.
+     */
+    static boolean warnRemovedUndo(String componentId, MultivaluedHashMap<String, String> cfg) {
+        String value = cfg.getFirst("admin-on-failure");
+        String old = cfg.getFirst("rollback-strategy");
+        boolean undo = (value != null && !"keep-change".equals(value))
+            || (value == null && old != null && !"never".equals(old));
+        if (undo) {
+            LOGGER.warnf("SCIM component %s asks to undo an admin change when its send fails "
+                + "(admin-on-failure=%s). 3.0 removed this setting. The change is kept, and the outbox "
+                + "retries the send. See docs/upgrading-to-3.0.md", componentId, value != null ? value : old);
+        }
+        return undo;
     }
 
     private StartupKeyMove() {}

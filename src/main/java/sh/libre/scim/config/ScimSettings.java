@@ -51,7 +51,6 @@ public final class ScimSettings {
     public static final int MIN_DRIFT_CHECK_INTERVAL_SECONDS = 300;
     public static final String GROUPS_PATCH_BATCH_SIZE = "groups-patch-batch-size";
     public static final String GROUPS_ADOPT_ON_CONFLICT = "groups-adopt-on-conflict";
-    public static final String ADMIN_ON_FAILURE = "admin-on-failure";
     public static final String SYNC_IMPORT_MODE = "sync-import-mode";
     public static final String SYNC_IMPORT_PAGE_SIZE = "sync-import-page-size";
     public static final String SYNC_EXPORT = "sync-export";
@@ -68,7 +67,6 @@ public final class ScimSettings {
     public enum AuthMethod { NONE, BASIC, BEARER, OAUTH_CLIENT_CREDENTIALS }
     public enum OAuthClientAuth { BASIC, POST }
     public enum UpdateMethod { PUT, PATCH }
-    public enum AdminOnFailure { KEEP_CHANGE, UNDO_CHANGE, UNDO_IF_TEMPORARY }
     /** What a user create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
     public enum AdoptOnConflict { OFF, EXTERNAL_ID, EXTERNAL_ID_OR_USERNAME }
     /** What a group create does when the server answers 409. See {@code ScimClient.adoptOnConflict}. */
@@ -233,7 +231,6 @@ public final class ScimSettings {
             model.getId(), GROUPS_COALESCE_SECONDS, forMessage(value));
         return 0;
     }
-    public AdminOnFailure adminOnFailure() { return choice(ADMIN_ON_FAILURE, AdminOnFailure.class, AdminOnFailure.KEEP_CHANGE); }
     public SyncImportMode syncImportMode() { return choice(SYNC_IMPORT_MODE, SyncImportMode.class, SyncImportMode.OFF); }
     public boolean syncExport() { return bool(SYNC_EXPORT, false); }
     public boolean syncExportChangedGroups() { return bool(SYNC_EXPORT_CHANGED_GROUPS, true); }

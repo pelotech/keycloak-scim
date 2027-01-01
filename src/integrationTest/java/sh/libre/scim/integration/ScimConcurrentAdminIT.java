@@ -28,8 +28,7 @@ import sh.libre.scim.config.ScimSettings;
 /**
  * Admin changes that run at the same time on one component. The server is
  * scim2-server, which keeps state, so each test reads the end state back:
- * one server user for each Keycloak user, with the Keycloak values after a
- * changed-users sync.
+ * one server user for each Keycloak user, with the Keycloak values.
  */
 class ScimConcurrentAdminIT extends IntegrationTestBase {
 
@@ -128,7 +127,8 @@ class ScimConcurrentAdminIT extends IntegrationTestBase {
         pool.shutdown();
         assertEquals(Map.of(), errors, "the admin calls did not fail");
 
-        // Overlapping changes to one user can arrive out of order; the changed sync repairs them.
+        // A sync sends outside the outbox, from the state of its page. So a
+        // page can send an older value after the outbox. The changed sync repairs that.
         awaitScimIdle();
         t.realm().userStorage().syncUsers(t.componentId(), "triggerChangedUsersSync");
         awaitScimIdle();
@@ -159,23 +159,20 @@ class ScimConcurrentAdminIT extends IntegrationTestBase {
         pool.shutdown();
         assertEquals(Map.of(), errors, "the admin calls did not fail");
 
-        // Overlapping changes to one user can arrive out of order; the changed sync repairs them.
-        awaitScimIdle();
-        t.realm().userStorage().syncUsers(t.componentId(), "triggerChangedUsersSync");
+        // The outbox sends after the commit, from the state at send time. So
+        // the last commit wins, with no sync.
         awaitScimIdle();
         await().atMost(30, SECONDS).untilAsserted(() ->
             assertEquals(keycloakEmails(t.realm()), serverEmails(t.name()), "the server has the last value"));
     }
 
     /**
-     * An admin update sends the PUT inside the request, before the commit.
-     * When the PUT of the first admin is slow, the second admin sends and
-     * commits first. Keycloak then keeps the value of the first admin, which
-     * commits last, but the server got the value of the second admin last.
-     * The event clears the body hash, so a changed sync sends the user again.
+     * The PUT of the first change is slow. The second change commits while
+     * the first send is still open. Its row stays in the outbox, and the next
+     * send has the newest value. So the server gets the Keycloak value last.
      */
     @Test
-    void aSendThatOvertakesAnotherIsRepairedByTheChangedSync() throws Exception {
+    void aChangeDuringASlowSendIsSentAfterIt() throws Exception {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
         wireMock.stubFor(put(urlMatching("/Users/.*"))
@@ -192,23 +189,27 @@ class ScimConcurrentAdminIT extends IntegrationTestBase {
         String id = createAdminUser(r.realm(), "conc-race", "conc-race@test.local");
         awaitUserPostFor("conc-race");
 
-        var slow = CompletableFuture.runAsync(() -> setEmail(r.realm(), id, "conc-slow@test.local"));
-        await().atMost(10, SECONDS).until(() -> lastPutEmail() != null && lastPutEmail().startsWith("conc-slow@"));
+        setEmail(r.realm(), id, "conc-slow@test.local");
+        await().atMost(10, SECONDS).until(() -> lastPutEmailNow() != null && lastPutEmailNow().startsWith("conc-slow@"));
         setEmail(r.realm(), id, "conc-fast@test.local");
-        slow.get(30, SECONDS);
 
-        assertEquals("conc-slow@test.local", r.realm().users().get(id).toRepresentation().getEmail(),
-            "the slow admin commits last");
-        assertEquals("conc-fast@test.local", lastPutEmail(), "the server got the older value last");
-
-        r.realm().userStorage().syncUsers(scimComponent(r.realm()).getId(), "triggerChangedUsersSync");
+        assertEquals("conc-fast@test.local", r.realm().users().get(id).toRepresentation().getEmail());
         awaitScimIdle();
-        assertEquals("conc-slow@test.local", lastPutEmail(), "the changed sync sent the Keycloak value");
+        assertEquals("conc-fast@test.local", lastPutEmail(), "the server got the Keycloak value last");
+    }
+
+    /** Like {@link #lastPutEmail()}, with no wait for the outbox: for a poll while a send is open. */
+    private static String lastPutEmailNow() {
+        return lastPutEmail(wireMock.getServeEventsNow());
     }
 
     /** The email of the PUT to /Users that WireMock got last, or null. */
     private static String lastPutEmail() {
-        return wireMock.getAllServeEvents().stream()
+        return lastPutEmail(wireMock.getAllServeEvents());
+    }
+
+    private static String lastPutEmail(List<com.github.tomakehurst.wiremock.stubbing.ServeEvent> events) {
+        return events.stream()
             .filter(e -> "PUT".equals(e.getRequest().getMethod().getName())
                 && e.getRequest().getUrl().startsWith("/Users/"))
             .max(java.util.Comparator.comparing(e -> e.getRequest().getLoggedDate()))

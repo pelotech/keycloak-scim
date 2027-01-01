@@ -44,27 +44,6 @@ class ScimDispatcherTest {
         dispatcher = new ScimDispatcher(session);
     }
 
-    @Test
-    void runDoesNothingWhenNoProvidersConfigured() {
-        when(realm.getComponentsStream()).thenReturn(Stream.empty());
-
-        var invoked = new AtomicBoolean(false);
-        dispatcher.run(ScimDispatcher.SCOPE_USER, client -> invoked.set(true));
-
-        assertFalse(invoked.get(), "consumer should not be invoked when no providers are configured");
-    }
-
-    @Test
-    void runDoesNothingWhenProviderIdDoesNotMatch() {
-        when(unrelatedComponent.getProviderId()).thenReturn("some-other-provider");
-        when(realm.getComponentsStream()).thenReturn(Stream.of(unrelatedComponent));
-
-        var invoked = new AtomicBoolean(false);
-        dispatcher.run(ScimDispatcher.SCOPE_USER, client -> invoked.set(true));
-
-        assertFalse(invoked.get(), "consumer should not be invoked for non-SCIM providers");
-    }
-
     @Mock KeycloakTransactionManager transactionManager;
     @Mock KeycloakTransaction userCacheInvalidation;
     @Mock UserCache userCache;

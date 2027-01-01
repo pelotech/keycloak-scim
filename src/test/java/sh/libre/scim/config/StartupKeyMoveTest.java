@@ -1,5 +1,6 @@
 package sh.libre.scim.config;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -9,6 +10,8 @@ import static org.mockito.Mockito.when;
 
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.component.ComponentModel;
 import org.keycloak.models.KeycloakSession;
@@ -93,5 +96,29 @@ class StartupKeyMoveTest {
         StartupKeyMove.run(factory);
 
         verify(realm, never()).updateComponent(any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "admin-on-failure, undo-change, true",
+        "admin-on-failure, undo-if-temporary, true",
+        "admin-on-failure, keep-change, false",
+        "rollback-strategy, always, true",
+        "rollback-strategy, critical-only, true",
+        "rollback-strategy, never, false",
+        "other-key, undo-change, false"
+    })
+    void aStoredUndoValueWarns(String key, String value, boolean warns) {
+        var cfg = new MultivaluedHashMap<String, String>();
+        cfg.putSingle(key, value);
+        assertThat(StartupKeyMove.warnRemovedUndo("c1", cfg)).isEqualTo(warns);
+    }
+
+    @Test
+    void theNewKeyWinsOverTheOldKey() {
+        var cfg = new MultivaluedHashMap<String, String>();
+        cfg.putSingle("admin-on-failure", "keep-change");
+        cfg.putSingle("rollback-strategy", "always");
+        assertThat(StartupKeyMove.warnRemovedUndo("c1", cfg)).isFalse();
     }
 }

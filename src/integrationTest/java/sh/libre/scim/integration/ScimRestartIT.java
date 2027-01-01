@@ -114,6 +114,8 @@ class ScimRestartIT extends IntegrationTestBase {
                 lastSync = status(first, admin, tenant, componentId).path("lastSync").path("at").asText();
                 assertTrue(!lastSync.isEmpty(), "the sync result is stored");
             }
+            // A graceful stop, as in a real restart. close() alone kills the container.
+            first.getDockerClient().stopContainerCmd(first.getContainerId()).withTimeout(30).exec();
         }
 
         try (var second = node()) {
@@ -127,6 +129,8 @@ class ScimRestartIT extends IntegrationTestBase {
                 var rep = user.toRepresentation();
                 rep.setEmail("restart-ann-2@test.local");
                 user.update(rep);
+                // The first node stopped and gave back its outbox lease, so the
+                // second node sends at once, not after the 60 s stale time.
                 await().atMost(30, SECONDS).untilAsserted(() -> {
                     var found = server.find(tenant, "Users", "userName eq \"restart-ann\"");
                     assertEquals(1, found.size(), "no second server user: " + found);

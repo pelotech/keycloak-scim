@@ -146,18 +146,6 @@ class ScimGroupCoalesceIT extends IntegrationTestBase {
         assertEquals(remoteIds, singles, "then each member goes in a request of its own");
     }
 
-    @Test
-    void aSaveThatCanUndoAChangeIsRejected() {
-        var r = realm("patch", "1");
-        var c = scimComponent(r.realm());
-        c.getConfig().putSingle("admin-on-failure", "undo-change");
-
-        var e = assertThrows(BadRequestException.class,
-            () -> r.realm().components().component(c.getId()).update(c));
-        String body = e.getResponse().readEntity(String.class);
-        assertTrue(body.contains("groups-coalesce-seconds"), body);
-    }
-
     /**
      * The net-out rule of the lane needs this: Keycloak fires no admin event
      * for a join of a direct member, nor for a leave of a user who is not a

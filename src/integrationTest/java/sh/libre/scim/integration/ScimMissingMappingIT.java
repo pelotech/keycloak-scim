@@ -128,36 +128,31 @@ class ScimMissingMappingIT extends IntegrationTestBase {
             .withRequestBody(matchingJsonPath("$.active", equalTo("true"))));
     }
 
+    /** The change is kept. The outbox tries the create again, and no mapping is left behind. */
     @ParameterizedTest
-    @CsvSource({"keep-change,409,false", "undo-change,409,true", "undo-if-temporary,409,false",
-        "keep-change,503,false", "undo-change,503,true", "undo-if-temporary,503,true"})
-    void recoveryFailureUsesRollbackPolicyAndLeavesNoMapping(String policy, int status, boolean rollback) {
+    @org.junit.jupiter.params.provider.ValueSource(ints = {409, 503})
+    void aRecoveryFailureKeepsTheChangeAndLeavesNoMapping(int status) {
         wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(status)
             .withHeader("Content-Type", "application/scim+json")
             .withBody("{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"status\":\"" + status + "\"}")));
-        var setup = unmapped(true, cfg -> cfg.putSingle("admin-on-failure", policy));
+        var setup = unmapped(true, cfg -> {});
         enable(setup);
-        assertEquals(rollback ? 400 : 204, touchStatus(setup, "Failed"));
-        assertEquals(rollback ? "Before" : "Failed",
-            setup.realm().users().get(setup.userId()).toRepresentation().getFirstName());
-        if (status == 409) wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users")));
-        wireMock.resetRequests();
+        touch(setup, "Failed");
+        assertEquals("Failed", setup.realm().users().get(setup.userId()).toRepresentation().getFirstName());
+        wireMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/Users")));
         acceptCreate("/Users", "retry-id");
+        wireMock.resetRequests();
         touch(setup, "Retry");
-        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users")));
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users"))
+            .withRequestBody(matchingJsonPath("$.name.givenName", equalTo("Retry"))));
     }
 
+    /** The change is kept, and the outbox sends the newest state once the server works. */
     @ParameterizedTest
-    @CsvSource({"keep-change,409,false,false", "keep-change,503,false,false", "undo-change,409,true,false",
-        "undo-change,503,true,false", "undo-if-temporary,409,false,false", "undo-if-temporary,503,true,false",
-        "keep-change,409,false,true", "keep-change,503,false,true", "undo-change,409,true,true",
-        "undo-change,503,true,true", "undo-if-temporary,409,false,true", "undo-if-temporary,503,true,true"})
-    void mappedUpdateFailureUsesRollbackPolicy(String policy, int status, boolean rollback, boolean usePatch) {
+    @CsvSource({"409,false", "503,false", "409,true", "503,true"})
+    void aMappedUpdateFailureKeepsTheChange(int status, boolean usePatch) {
         acceptCreate("/Users", "mapped-id");
-        var setup = unmapped(true, cfg -> {
-            cfg.putSingle("admin-on-failure", policy);
-            cfg.putSingle("users-update-method", (usePatch ? "patch" : "put"));
-        });
+        var setup = unmapped(true, cfg -> cfg.putSingle("users-update-method", (usePatch ? "patch" : "put")));
         enable(setup);
         touch(setup, "Mapped");
         wireMock.stubFor(put(urlPathEqualTo("/Users/mapped-id"))
@@ -165,14 +160,10 @@ class ScimMissingMappingIT extends IntegrationTestBase {
         wireMock.stubFor(patch(urlPathEqualTo("/Users/mapped-id"))
             .willReturn(aResponse().withStatus(status)));
 
-        assertEquals(rollback ? 400 : 204, touchStatus(setup, "Failed"));
-        assertEquals(rollback ? "Mapped" : "Failed",
-            setup.realm().users().get(setup.userId()).toRepresentation().getFirstName());
-        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users")));
-        if (status == 409) {
-            if (usePatch) wireMock.verify(1, patchRequestedFor(urlPathEqualTo("/Users/mapped-id")));
-            else wireMock.verify(1, putRequestedFor(urlPathEqualTo("/Users/mapped-id")));
-        }
+        touch(setup, "Failed");
+        assertEquals("Failed", setup.realm().users().get(setup.userId()).toRepresentation().getFirstName());
+        if (usePatch) wireMock.verify(moreThanOrExactly(1), patchRequestedFor(urlPathEqualTo("/Users/mapped-id")));
+        else wireMock.verify(moreThanOrExactly(1), putRequestedFor(urlPathEqualTo("/Users/mapped-id")));
 
         wireMock.stubFor(put(urlPathEqualTo("/Users/mapped-id"))
             .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/scim+json")
@@ -193,7 +184,7 @@ class ScimMissingMappingIT extends IntegrationTestBase {
                 .withBody("{\"id\":\"first-id\",\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"]}")));
         wireMock.stubFor(post(urlPathEqualTo("/second/Users"))
             .willReturn(aResponse().withStatus(409)));
-        var setup = unmapped(true, cfg -> cfg.putSingle("admin-on-failure", "keep-change"));
+        var setup = unmapped(true, cfg -> {});
         var second = scimComponent(setup.realm());
         second.setId(null);
         second.setName("second-destination");
@@ -203,10 +194,13 @@ class ScimMissingMappingIT extends IntegrationTestBase {
         }
         enable(setup);
         touch(setup, "First");
+        // Else the outbox sends both edits as one.
+        awaitScimIdle();
         touch(setup, "Second");
         wireMock.verify(1, postRequestedFor(urlPathEqualTo("/Users")));
         wireMock.verify(1, putRequestedFor(urlPathEqualTo("/Users/first-id")));
-        wireMock.verify(2, postRequestedFor(urlPathEqualTo("/second/Users")));
+        // The outbox tries the failed create again.
+        wireMock.verify(moreThanOrExactly(1), postRequestedFor(urlPathEqualTo("/second/Users")));
     }
 
     @ParameterizedTest
