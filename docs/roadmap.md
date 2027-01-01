@@ -30,12 +30,12 @@ guide.
    commit cannot undo the commit. These items then
    become small changes on top of it:
    - [The repair runs inside the admin request](#scim-protocol-features).
-     Still open: the outbox does not cover it.
+     _Done_ in 3.0.
    - [Coalescing across the cluster](#performance--observability). _Done._
    - [A long `Retry-After` during a sync, and `Retry-After` holds a lane
      thread](#resilience). _Done_ for the outbox; the sync part is open.
    - [Two admin changes to one user can arrive out of
-     order](#resilience).
+     order](#resilience). _Done._
 2. **Remove the compatibility code.** Each item is a breaking change.
    - The setting keys from before 2.0 (`Renames`, `KeyMove`). _Done_ in
      3.0. See [Upgrading to 3.0](upgrading-to-3.0.md#the-setting-keys-from-before-20-are-removed).
@@ -448,15 +448,22 @@ deferred until a concrete identity provider needs it.
   resource is gone, the mapping moves to the unmapped copy. When both
   exist, `duplicates=delete` deletes the unmapped copy, inside the
   repair guard.
-- **The repair runs inside the admin request.** _Open._ The outbox in
-  3.0 sends admin events, not this repair. `?repair=true` still runs
-  the drift check and all fixes inside the request. As the check, it
-  can take minutes on a large server. The outbox alone does not fix
-  this: most of the time is the check, which lists the server. A
-  duplicate delete has a server id and no Keycloak id, so it has no
-  outbox key. What remains: run the check and the repair in the
-  background, as the timed drift check does, and let the repair write
-  outbox rows for the re-creates and the group sends.
+- **The repair runs inside the admin request.** _Done_ in 3.0.
+  `?repair=true` starts the check and the repair in the background on
+  the node that gets the request, and answers `202`. It takes the
+  cluster lock of the timed drift check, so a second request gives
+  `409`. The result goes to `lastDriftCheck` in the status. The repair
+  writes outbox rows for the re-creates and the group sends. A
+  duplicate delete has no outbox key, so the repair still sends it.
+  The timed check now keys its lock by component: Keycloak's
+  cluster-aware runner keyed it by class name, so the checks of all
+  components shared one lock.
+- **A long repair loses its lock.** _Open._ The repair holds the lock
+  for at most one hour, so a node that stops in a repair does not block
+  the next one for long. A repair that runs longer lets a timed check
+  run next to it. The check is read-only, so this costs one more list
+  of the server. The repair also runs in one database transaction, as
+  it did inside the request.
 - **Run the drift check in the background.** _Done_ in 2.3.
   `drift-check-interval-seconds` (0 or at least 300) runs the check on
   one node at that interval. The result goes to `lastDriftCheck` in the

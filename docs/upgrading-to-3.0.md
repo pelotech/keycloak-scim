@@ -47,7 +47,11 @@ If you upgrade from 1.11 or earlier, read
 9. **Rename `replace-if-match` and `patch-if-match`** to `if-match` in
    realm JSON, Terraform, and scripts. See
    [If-Match is one setting](#if-match-is-one-setting).
-10. **Upgrade all nodes together.** A 2.x node sends admin changes inside
+10. **Find the scripts that call the drift route with `repair=true`.**
+   The route now answers `202` at once, and the result goes to the
+   status route. See
+   [The drift repair runs in the background](#the-drift-repair-runs-in-the-background).
+11. **Upgrade all nodes together.** A 2.x node sends admin changes inside
    the request, and a 3.0 node writes them to the outbox. With both
    versions on one database, the two paths can send one user in the
    wrong order.
@@ -258,3 +262,28 @@ With `if-match` on, a PATCH of group members now sends
 `412`, one read, and the same member change again. The conflict counts
 in `keycloak_scim_conflicts_total`. See [Changes made on the
 server](configuration.md#changes-made-on-the-server).
+
+## The drift repair runs in the background
+
+`POST .../components/{componentId}/drift?repair=true` no longer runs the
+repair inside the request. On a large server, that took minutes.
+
+- The route starts the check and the repair in the background on the
+  node that gets the request. It answers `202` at once, with
+  `{"status": "started"}`.
+- If a check or a repair of the component runs already, on any node,
+  the route answers `409` and starts nothing. The timed drift check
+  uses the same lock.
+- The answer has no report. When the repair ends, `lastDriftCheck` in
+  the status route shows its result. It starts with `repair done.`,
+  `repair refused:`, or `repair failed:`. A refused repair no longer
+  answers `409`, and a failed list no longer answers `502`.
+- The repair writes the re-creates and the group sends to the outbox.
+  The outbox sends them after the repair commits. The duplicate deletes
+  are still sent by the repair.
+- The `problems` list is gone. The log has a WARN line for each skipped
+  or failed item.
+
+Change your scripts: after the `202`, read the status route until
+`lastDriftCheck` shows the repair. See
+[Repair drift](configuration.md#repair-drift).

@@ -1478,7 +1478,7 @@ The plugin adds routes to Keycloak's admin API, under
 | `POST` | `/admin/realms/{realm}/scim/components/{componentId}/groups/{groupId}/send` | none | Sends one group to the server now, and returns its mapping. |
 | `POST` | `/admin/realms/{realm}/scim/users/{userId}/send` | none | Sends one user to each SCIM component of the realm now. |
 | `POST` | `/admin/realms/{realm}/scim/groups/{groupId}/send` | none | Sends one group to each SCIM component of the realm now. |
-| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/drift` | none | Lists the server's users and groups, and compares them with the mappings. Sends no write. See [Detect drift](#detect-drift). |
+| `POST` | `/admin/realms/{realm}/scim/components/{componentId}/drift` | none | Lists the server's users and groups, and compares them with the mappings. Sends no write. With `repair=true`, starts a repair in the background and answers `202`. See [Detect drift](#detect-drift). |
 
 Without `staleThresholdSeconds`, the pass uses the component's
 `ldap-reconciler-stale-threshold-seconds`, the same value as the timed
@@ -1596,7 +1596,9 @@ these parts, so each node gives the same answer:
   with its reason. A dry run is not stored.
 - `lastDriftCheck`: the end time and the counts of the last drift
   check, timed or from the endpoint. A failed check shows
-  `failed: <reason>`. See [Detect drift](#detect-drift).
+  `failed: <reason>`. After a repair, it shows the repair result, which
+  starts with `repair done.`, `repair refused:`, or `repair failed:`.
+  See [Detect drift](#detect-drift).
 - `lastRoleRefresh`: the end time and the result of the last role
   refresh, from any node. The result starts with `finished:` when the
   refresh visited every user, or `stopped:` when it stopped early, for
@@ -1870,8 +1872,9 @@ Set `drift-check-interval-seconds` to run the check at an interval.
 `0`, the default, turns the timed check off. The lowest interval is
 `300` (5 minutes), because each check lists the whole server.
 
-- One node of the cluster runs each check. Keycloak's cluster-aware
-  task runner makes sure of this.
+- One node at a time runs the check of a component. A Keycloak cluster
+  lock for each component makes sure of this. A repair takes the same
+  lock.
 - The timed check changes nothing on the server. To repair, call the
   endpoint with `repair=true`.
 - The result goes to `lastDriftCheck` in the
@@ -1887,8 +1890,11 @@ Set `drift-check-interval-seconds` to run the check at an interval.
 
 #### Repair drift
 
-`POST .../components/{componentId}/drift?repair=true` runs the check,
-and then repairs what it found:
+`POST .../components/{componentId}/drift?repair=true` starts the check
+and the repair in the background on the node that gets the request. It
+answers `202` at once, with `{"status": "started"}`. If a check or a
+repair of the component runs already, on any node, it answers `409` and
+starts nothing. The repair repairs what the check found:
 
 - `unmapped`: the plugin writes the mapping to the server resource, as
   a create that gets `409` adopts it. It leaves the resource if the
@@ -1901,23 +1907,35 @@ and then repairs what it found:
     unmapped duplicate on the server (`duplicatesDeleted`), and keeps
     the mapping that it has. The delete ignores `users-removal`: a
     deactivated duplicate would stay unmapped.
-- `gone`: the plugin sends a replace. The server answers `404`, and the
-  plugin re-creates the resource. A mapping whose Keycloak resource is
+- `gone`: the plugin writes a replace to the outbox. The outbox sends
+  it, the server answers `404`, and the plugin re-creates the resource. A mapping whose Keycloak resource is
   gone, or which is flagged as deactivated, is dropped instead, so
   nothing that was removed comes back. This part runs only when the
   server sorts its lists (`sort.supported`), because an unsorted page
   can make a resource look gone.
-- `membersDiffer`: the plugin sends the group again, with all its
-  members.
+- `membersDiffer`: the plugin writes a replace of the group to the
+  outbox. The outbox sends the group again, with all its members.
 
-The answer has the check, and for each type the counts `adopted`,
-`moved`, `duplicatesDeleted`, `recreated`, `dropped`, `membersSent`, `skipped` and `failed`.
-`problems` lists at most 100 skipped or failed items, with the reason.
+The mapping changes and the outbox rows commit together, at the end of
+the repair. The duplicate deletes are sent by the repair itself, because
+they have no outbox key.
+
+The result goes to `lastDriftCheck` in the
+[status endpoint](#status-endpoint), and to a log line. It has the check
+counts from before the repair, and for each type the counts: adopted,
+moved, duplicates deleted, re-creates queued, dropped, group sends
+queued, skipped and failed. It names the first skipped or failed item.
+The log has a WARN line for each skipped or failed item, with the
+reason. A failed send of a queued row shows in the `outbox` part of the
+status, as for each outbox row.
+
+The repair holds the lock for at most one hour. If the node stops during
+the repair, the next repair can start after one hour.
 
 The repair has the same guard as the reconcile: if more than 10 users,
 or groups, are gone, and more than
 `ldap-reconciler-max-removal-percent` percent of the mappings, the
-repair changes nothing and answers `409`. A broken server list can make
+repair changes nothing. The result starts with `repair refused:`. A broken server list can make
 most resources look gone. With `duplicates=delete`, the guard counts
 the duplicates to delete in the same way. `force=true` skips the
 guard. Another value of `duplicates` gives `400`.

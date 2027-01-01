@@ -68,7 +68,7 @@ class ScheduleWatcherTest {
         ScheduleWatcher.check(factory, session);
         ScheduleWatcher.check(factory, session);
 
-        verify(timer, times(1)).schedule(any(Runnable.class), eq(300_000L), eq(driftTask()));
+        verify(timer, times(1)).scheduleTask(any(org.keycloak.timer.ScheduledTask.class), eq(300_000L), eq(driftTask()));
     }
 
     @Test
@@ -78,7 +78,7 @@ class ScheduleWatcherTest {
 
         ScheduleWatcher.check(factory, session);
 
-        verify(timer).schedule(any(Runnable.class), eq(600_000L), eq(driftTask()));
+        verify(timer).scheduleTask(any(org.keycloak.timer.ScheduledTask.class), eq(600_000L), eq(driftTask()));
     }
 
     @Test
@@ -88,7 +88,7 @@ class ScheduleWatcherTest {
 
         ScheduleWatcher.check(factory, session);
 
-        verify(timer, times(1)).schedule(any(Runnable.class), anyLong(), eq(driftTask()));
+        verify(timer, times(1)).scheduleTask(any(org.keycloak.timer.ScheduledTask.class), anyLong(), eq(driftTask()));
     }
 
     @Test

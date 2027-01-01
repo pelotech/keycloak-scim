@@ -36,4 +36,21 @@ class DriftRepairTest {
         assertThat(DriftRepair.guardDuplicates("users", gone(0, 200), 11, 10)).isEmpty();
         assertThat(DriftRepair.guardDuplicates("groups", null, 50, 10)).isEmpty();
     }
+
+    @Test
+    void theSummaryGivesTheCheckAndTheRepairCounts() {
+        var check = new DriftCheck.Report(true, null, true, gone(1, 5), null, List.of(), 0);
+        var users = new DriftRepair.Fixed(2, 0, 0, 1, 0, 0, 1, 0,
+            List.of(new DriftRepair.Problem("kc-1", "srv-1", "the Keycloak resource is gone")));
+
+        assertThat(DriftRepair.summary(new DriftRepair.Report(check, null, users, null, List.of())))
+            .isEqualTo("repair done. Before it: users: 0 unmapped, 1 gone. Repaired users: 2 adopted, 0 moved, "
+                + "0 duplicates deleted, 1 re-creates queued, 0 dropped, 0 group sends queued, 1 skipped, "
+                + "0 failed (first: kc-1: the Keycloak resource is gone)");
+        assertThat(DriftRepair.summary(new DriftRepair.Report(check, "too many", null, null, List.of())))
+            .isEqualTo("repair refused: too many");
+        var failed = new DriftCheck.Report(false, "403", false, null, null, List.of(), 0);
+        assertThat(DriftRepair.summary(new DriftRepair.Report(failed, null, null, null, List.of())))
+            .isEqualTo("repair failed: 403");
+    }
 }

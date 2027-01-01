@@ -5,6 +5,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.deleteRequestedFor
 import static com.github.tomakehurst.wiremock.client.WireMock.putRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,7 +21,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * The drift route lists the server's users and compares them with the
- * mapping table. The send route makes the mappings, so nothing is async.
+ * mapping table. The send route makes the mappings. A repair runs in the
+ * background, so the tests read its result from the status route.
  */
 class ScimDriftIT extends IntegrationTestBase {
 
@@ -33,6 +36,30 @@ class ScimDriftIT extends IntegrationTestBase {
             .header("Authorization", "Bearer " + reconcileToken(realmName))
             .build();
         return http.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private JsonNode status(String realmName, String componentId) throws Exception {
+        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
+        var status = http.send(HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/"
+                + realmName + "/scim/components/" + componentId + "/status"))
+            .GET().header("Authorization", "Bearer " + reconcileToken(realmName)).build(),
+            HttpResponse.BodyHandlers.ofString());
+        return JSON.readTree(status.body());
+    }
+
+    /** Starts a repair, waits for its result in the status and for the outbox, and returns the result. */
+    private String repair(String realmName, String componentId, String query) throws Exception {
+        String before = status(realmName, componentId).path("lastDriftCheck").path("at").asText();
+        var response = post(realmName, "components/" + componentId + "/drift?repair=true" + query);
+        assertEquals(202, response.statusCode(), "repair body was: " + response.body());
+        String[] result = {null};
+        await().atMost(30, SECONDS).until(() -> {
+            var last = status(realmName, componentId).path("lastDriftCheck");
+            result[0] = last.path("result").asText();
+            return result[0].startsWith("repair") && !last.path("at").asText().equals(before);
+        });
+        awaitScimIdle();
+        return result[0];
     }
 
     private void sendWithRemoteId(String realmName, String componentId, String userId, String remoteId)
@@ -76,13 +103,9 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals("srv-carol", users.path("goneListed").path(0).path("serverId").asText(), "got: " + users);
 
         // The status endpoint keeps the counts of the last check.
-        var http = HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).build();
-        var status = http.send(HttpRequest.newBuilder(URI.create(keycloak().getAuthServerUrl() + "/admin/realms/"
-                + r.name() + "/scim/components/" + componentId + "/status"))
-            .GET().header("Authorization", "Bearer " + reconcileToken(r.name())).build(),
-            HttpResponse.BodyHandlers.ofString());
-        JsonNode lastDrift = JSON.readTree(status.body()).path("lastDriftCheck");
-        assertTrue(lastDrift.path("result").asText().startsWith("users: 1 unmapped, 1 gone"), "got: " + status.body());
+        JsonNode status = status(r.name(), componentId);
+        assertTrue(status.path("lastDriftCheck").path("result").asText().startsWith("users: 1 unmapped, 1 gone"),
+            "got: " + status);
     }
 
     @Test
@@ -189,13 +212,11 @@ class ScimDriftIT extends IntegrationTestBase {
             .willReturn(aResponse().withStatus(404)));
         stubScimUserCreateOk("srv-carol-new");
 
-        var response = post(r.name(), "components/" + componentId + "/drift?repair=true");
+        String result = repair(r.name(), componentId, "");
 
-        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
-        var users = JSON.readTree(response.body()).path("users");
-        assertEquals(1, users.path("adopted").asInt(), "got: " + users);
-        assertEquals(1, users.path("recreated").asInt(), "got: " + users);
-        assertEquals(0, users.path("failed").asInt(), "got: " + users);
+        assertTrue(result.contains("Repaired users: 1 adopted, 0 moved, 0 duplicates deleted, 1 re-creates queued"),
+            "got: " + result);
+        assertTrue(result.endsWith("0 skipped, 0 failed"), "got: " + result);
 
         wireMock.stubFor(get(urlPathEqualTo("/Users")).willReturn(aResponse()
             .withStatus(200)
@@ -259,18 +280,13 @@ class ScimDriftIT extends IntegrationTestBase {
         wireMock.stubFor(com.github.tomakehurst.wiremock.client.WireMock.delete(urlPathEqualTo("/Users/srv-dana-2"))
             .willReturn(aResponse().withStatus(204)));
 
-        var left = JSON.readTree(post(r.name(), "components/" + componentId + "/drift?repair=true").body())
-            .path("users");
-        assertEquals(1, left.path("skipped").asInt(), "got: " + left);
-        assertEquals(0, left.path("duplicatesDeleted").asInt(), "got: " + left);
-        assertTrue(left.path("problems").toString().contains("duplicates=delete"), "got: " + left);
+        String left = repair(r.name(), componentId, "");
+        assertTrue(left.contains(" 0 duplicates deleted, ") && left.contains(" 1 skipped, "), "got: " + left);
+        assertTrue(left.contains("duplicates=delete"), "the result names the way to delete it, got: " + left);
         wireMock.verify(0, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana-2")));
 
-        var response = post(r.name(), "components/" + componentId + "/drift?repair=true&duplicates=delete");
-        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
-        var deleted = JSON.readTree(response.body()).path("users");
-        assertEquals(1, deleted.path("duplicatesDeleted").asInt(), "got: " + deleted);
-        assertEquals(0, deleted.path("adopted").asInt(), "got: " + deleted);
+        String deleted = repair(r.name(), componentId, "&duplicates=delete");
+        assertTrue(deleted.contains("Repaired users: 0 adopted, 0 moved, 1 duplicates deleted"), "got: " + deleted);
         wireMock.verify(1, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana-2")));
         wireMock.verify(0, deleteRequestedFor(urlPathEqualTo("/Users/srv-dana")));
 
@@ -290,14 +306,11 @@ class ScimDriftIT extends IntegrationTestBase {
             .withHeader("Content-Type", "application/scim+json")
             .withBody(userList("srv-erin-new", erin))));
 
-        var response = post(r.name(), "components/" + componentId + "/drift?repair=true");
+        String result = repair(r.name(), componentId, "");
 
-        assertEquals(200, response.statusCode(), "repair body was: " + response.body());
-        var users = JSON.readTree(response.body()).path("users");
-        assertEquals(1, users.path("moved").asInt(), "got: " + users);
-        assertEquals(1, users.path("adopted").asInt(), "got: " + users);
-        assertEquals(0, users.path("recreated").asInt(), "the gone copy is not created again, got: " + users);
-        assertEquals(0, users.path("skipped").asInt(), "got: " + users);
+        assertTrue(result.contains("Repaired users: 1 adopted, 1 moved, 0 duplicates deleted, 0 re-creates queued"),
+            "the gone copy is not created again, got: " + result);
+        assertTrue(result.contains(" 0 skipped, "), "got: " + result);
         wireMock.verify(0, putRequestedFor(urlPathEqualTo("/Users/srv-erin-old")));
         var again = JSON.readTree(post(r.name(), "components/" + componentId + "/drift").body()).path("users");
         assertEquals(0, again.path("unmapped").asInt(), "got: " + again);
