@@ -1006,7 +1006,7 @@ public class ScimClient {
                     : null;
                 boolean usePatch = usesPatch(adapter.getType());
                 boolean patched = usePatch;
-                String ifMatch = sendsIfMatch(usePatch) ? resource.getVersion() : null;
+                String ifMatch = sendsIfMatch() ? resource.getVersion() : null;
                 // A user PATCH with users-patch-changed-only sends only what changed since the last one.
                 PatchOpRequest userPatch = usePatch && patches == null ? adapter.toPatch() : null;
                 String patchState = null;
@@ -1089,11 +1089,11 @@ public class ScimClient {
                 if (patchState != null && patched && !recreated) {
                     resource.setPatchState(patchState);
                 }
-                if (!recreated && ScimSettings.of(model).keepsVersions()) {
+                if (!recreated && ScimSettings.of(model).ifMatch()) {
                     // After more PATCHes, or a PATCH with no body, the version is unknown.
                     String version = patches != null && patches.size() > 1 && patched
                         ? null : versionOf(response.resource());
-                    if (version == null && patched && sendsIfMatch(true)) {
+                    if (version == null && patched && sendsIfMatch()) {
                         version = readVersion(adapter, retry);
                     }
                     resource.setVersion(version);
@@ -1123,10 +1123,9 @@ public class ScimClient {
         }
     }
 
-    /** Whether a PUT or a PATCH sends If-Match: its setting is on, and the server says it has ETags. */
-    boolean sendsIfMatch(boolean patch) {
-        var settings = ScimSettings.of(model);
-        return (patch ? settings.patchIfMatch() : settings.replaceIfMatch()) && serverCapabilities().supportsEtag();
+    /** Whether a PUT or a PATCH sends If-Match: the setting is on, and the server says it has ETags. */
+    boolean sendsIfMatch() {
+        return ScimSettings.of(model).ifMatch() && serverCapabilities().supportsEtag();
     }
 
     /**
@@ -1150,7 +1149,7 @@ public class ScimClient {
      */
     void keepMemberPatchVersion(Adapter<?, ?> adapter, WireResult<? extends com.fasterxml.jackson.databind.JsonNode> response) {
         // shortcut: a server change just before the member PATCH is not seen as a conflict, upgrade if that matters.
-        if (ScimSettings.of(model).keepsVersions()) {
+        if (ScimSettings.of(model).ifMatch()) {
             var mapping = adapter.getMapping();
             if (mapping != null) {
                 mapping.setVersion(versionOf(response.resource()));
@@ -1203,7 +1202,7 @@ public class ScimClient {
 
     /** Only with the setting on, so that a replace writes no extra column by default. */
     private void storeVersion(ScimResource mapping, com.fasterxml.jackson.databind.JsonNode resource) {
-        if (mapping != null && ScimSettings.of(model).keepsVersions()) {
+        if (mapping != null && ScimSettings.of(model).ifMatch()) {
             mapping.setVersion(versionOf(resource));
         }
     }
@@ -1240,7 +1239,8 @@ public class ScimClient {
      * then gets one 412 and reads the resource again.
      */
     void writeVersion(ScimResource mapping, String version) {
-        if (!ScimSettings.of(model).keepsVersions()) {
+        // A server without ETags never gets If-Match, so skip the extra transaction for each user.
+        if (!sendsIfMatch()) {
             return;
         }
         try {

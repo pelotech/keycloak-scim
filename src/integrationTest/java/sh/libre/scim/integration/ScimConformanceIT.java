@@ -70,6 +70,7 @@ class ScimConformanceIT extends IntegrationTestBase {
             cfg.putSingle(ScimSettings.ENDPOINT, server.endpoint(name));
             cfg.putSingle(ScimSettings.AUTH_METHOD, "bearer");
             cfg.putSingle(ScimSettings.AUTH_BEARER_TOKEN, TOKEN);
+            OFF_BEFORE_3_0.forEach(cfg::remove); // a real server: test the 3.0 defaults
             customizer.accept(cfg);
         });
         enableScimEventListener(realm);
@@ -210,7 +211,7 @@ class ScimConformanceIT extends IntegrationTestBase {
 
     @Test
     void anEditOnTheServerGives412AndThePluginSendsTheKeycloakStateAgain() throws Exception {
-        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.REPLACE_IF_MATCH, "true"));
+        var t = newTenant(cfg -> cfg.putSingle(ScimSettings.IF_MATCH, "true"));
         String series = "keycloak_scim_conflicts_total{component=\"" + t.componentId()
             + "\",realm=\"" + t.name() + "\",resource=\"User\"}";
 
@@ -241,7 +242,7 @@ class ScimConformanceIT extends IntegrationTestBase {
         var t = newTenant(cfg -> {
             cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch");
             cfg.putSingle(ScimSettings.USERS_PATCH_CHANGED_ONLY, "true");
-            cfg.putSingle(ScimSettings.PATCH_IF_MATCH, "true");
+            cfg.putSingle(ScimSettings.IF_MATCH, "true");
         });
         String series = conflicts(t, "User");
         String id = createAdminUser(t.realm(), "conf-gil", "conf-gil@test.local");
@@ -275,7 +276,7 @@ class ScimConformanceIT extends IntegrationTestBase {
     void aMemberPatchIsNotAConflictForTheNextGroupPatch() throws Exception {
         var t = newTenant(cfg -> {
             cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
-            cfg.putSingle(ScimSettings.PATCH_IF_MATCH, "true");
+            cfg.putSingle(ScimSettings.IF_MATCH, "true");
         });
         String series = conflicts(t, "Group");
         String userId = createAdminUser(t.realm(), "conf-hal", "conf-hal@test.local");
@@ -303,7 +304,7 @@ class ScimConformanceIT extends IntegrationTestBase {
         var t = newTenant(cfg -> {
             cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
             cfg.putSingle(ScimSettings.USERS_BULK_REPLACE, "true");
-            cfg.putSingle(ScimSettings.REPLACE_IF_MATCH, "true");
+            cfg.putSingle(ScimSettings.IF_MATCH, "true");
         });
         String series = conflicts(t, "User");
         String id = createAdminUser(t.realm(), "conf-ida", "conf-ida@test.local");
@@ -325,6 +326,8 @@ class ScimConformanceIT extends IntegrationTestBase {
             cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch");
             cfg.putSingle(ScimSettings.USERS_PATCH_CHANGED_ONLY, "true");
             cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
+            // With If-Match, the server edit gives a 412, and the full PATCH overwrites it.
+            cfg.putSingle(ScimSettings.IF_MATCH, "false");
         });
         String id = createAdminUser(t.realm(), "conf-fay", "conf-fay@test.local");
         String serverId = awaitOne(t.name(), "Users", "externalId eq \"" + id + "\"").path("id").asText();

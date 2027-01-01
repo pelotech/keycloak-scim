@@ -39,6 +39,8 @@ public class ScimStorageProviderFactory
         implements UserStorageProviderFactory<ScimStorageProvider>, ImportSynchronization {
     private static final Logger LOGGER = Logger.getLogger(ScimStorageProviderFactory.class);
     public final static String ID = "scim";
+    /** Set by the startup move: the save changes only the If-Match keys. */
+    public static final String IF_MATCH_MOVE_ATTRIBUTE = "scim.ifMatchMove";
 
     public static String reconcilerTaskName(String componentId) {
         return "scim-reconciler-" + componentId;
@@ -167,8 +169,8 @@ public class ScimStorageProviderFactory
                 .name(ScimSettings.USERS_PATCH_CHANGED_ONLY)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Users: PATCH only changed attributes")
-                .helpText("With users-update-method=patch: when on, a user PATCH sends only the attributes that changed since the last PATCH, and a remove for each attribute that is gone. The plugin stores a short hash of each attribute, not its value. The first PATCH of each user is full. Default off.")
-                .defaultValue("false")
+                .helpText("With users-update-method=patch: when on, a user PATCH sends only the attributes that changed since the last PATCH, and a remove for each attribute that is gone. The plugin stores a short hash of each attribute, not its value. The first PATCH of each user is full. Default on.")
+                .defaultValue("true")
                 .add()
                 .property()
                 .name(ScimSettings.USERS_CREATE_ON_UPDATE)
@@ -207,39 +209,32 @@ public class ScimStorageProviderFactory
                 .defaultValue("false")
                 .add()
                 .property()
-                .name(ScimSettings.REPLACE_IF_MATCH)
+                .name(ScimSettings.IF_MATCH)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
-                .label("Replace: send If-Match")
-                .helpText("When on, and the server's /ServiceProviderConfig says etag.supported=true, a PUT of a user or a group sends the server's last version of the resource in If-Match. This includes a PUT in a /Bulk request. If someone changed the resource on the server, the server answers 412. The plugin then reads the resource again, logs a WARN, counts the conflict in keycloak_scim_conflicts_total, and sends the PUT once more with the new version. Keycloak stays the source of the data. Default off.")
-                .defaultValue("false")
-                .add()
-                .property()
-                .name(ScimSettings.PATCH_IF_MATCH)
-                .type(ProviderConfigProperty.BOOLEAN_TYPE)
-                .label("PATCH: send If-Match")
-                .helpText("When on, and the server's /ServiceProviderConfig says etag.supported=true, a PATCH of a user or a group sends the server's last version of the resource in If-Match. This includes a PATCH in a /Bulk request. On 412, the plugin reads the resource again, logs a WARN, counts the conflict in keycloak_scim_conflicts_total, and sends a full PATCH with the new version. When the answer to a PATCH has no version (for example 204), the plugin reads the resource to get it, so each such PATCH costs one more request. Keycloak stays the source of the data. Default off.")
-                .defaultValue("false")
+                .label("Send If-Match")
+                .helpText("When on, and the server's /ServiceProviderConfig says etag.supported=true, a PUT or a PATCH of a user or a group sends the server's last version of the resource in If-Match. This includes a PUT or a PATCH in a /Bulk request. If someone changed the resource on the server, the server answers 412. The plugin then reads the resource again, logs a WARN, counts the conflict in keycloak_scim_conflicts_total, and sends the change once more with the new version. After a 412, a PATCH is full. When the answer to a PATCH has no version (for example 204), the plugin reads the resource to get it, so each such PATCH costs one more request. Keycloak stays the source of the data. Default on.")
+                .defaultValue("true")
                 .add()
                 .property()
                 .name(ScimSettings.USERS_BULK_REPLACE)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Users: replace in bulk on SCIM sync")
-                .helpText("When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM /Bulk requests. Default off. The batch size is \"Users: bulk batch size\", capped at the maxOperations in the server's /ServiceProviderConfig. A server that says it has no /Bulk, or that rejects /Bulk, gets one request per user. A request that the server refuses as too large (413) is sent again as one request per user, which is slow.")
-                .defaultValue("false")
+                .helpText("When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM /Bulk requests. Default on. The batch size is \"Users: bulk batch size\", capped at the maxOperations in the server's /ServiceProviderConfig. A server that says it has no /Bulk, or that rejects /Bulk, gets one request per user. A request that the server refuses as too large (413) is sent again as one request per user, which is slow.")
+                .defaultValue("true")
                 .add()
                 .property()
                 .name(ScimSettings.USERS_BULK_DELETE)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Users: remove in bulk on reconcile")
-                .helpText("When on, the reconciler sends its user removals (DELETE, or a PATCH to active false with \"Users: when a user is removed\" set to deactivate) in SCIM /Bulk requests. Default off. The batch size is \"Users: bulk batch size\", capped at the server's maxOperations. A server that says it has no /Bulk, or that rejects /Bulk, gets one request per user. A deactivate with \"Users: update method\" set to put always goes one user at a time.")
-                .defaultValue("false")
+                .helpText("When on, the reconciler sends its user removals (DELETE, or a PATCH to active false with \"Users: when a user is removed\" set to deactivate) in SCIM /Bulk requests. Default on. The batch size is \"Users: bulk batch size\", capped at the server's maxOperations. A server that says it has no /Bulk, or that rejects /Bulk, gets one request per user. A deactivate with \"Users: update method\" set to put always goes one user at a time.")
+                .defaultValue("true")
                 .add()
                 .property()
                 .name(ScimSettings.GROUPS_BULK_DELETE)
                 .type(ProviderConfigProperty.BOOLEAN_TYPE)
                 .label("Groups: remove in bulk on reconcile")
-                .helpText("When on, the LDAP reconciler sends its group DELETEs in SCIM /Bulk requests, with the batch size of \"Users: bulk batch size\", capped at the maxOperations in the server's /ServiceProviderConfig. A server that says it has no /Bulk, or that rejects /Bulk, gets one DELETE per group. Default off.")
-                .defaultValue("false")
+                .helpText("When on, the LDAP reconciler sends its group DELETEs in SCIM /Bulk requests, with the batch size of \"Users: bulk batch size\", capped at the maxOperations in the server's /ServiceProviderConfig. A server that says it has no /Bulk, or that rejects /Bulk, gets one DELETE per group. Default on.")
+                .defaultValue("true")
                 .add()
                 .property()
                 .name(ScimSettings.USERS_BULK_BATCH_SIZE)
@@ -457,6 +452,14 @@ public class ScimStorageProviderFactory
         ComponentModel storedModel = model.getId() == null ? null : realm.getComponent(model.getId());
         MultivaluedHashMap<String, String> stored = storedModel == null ? null : storedModel.getConfig();
         MultivaluedHashMap<String, String> cfg = model.getConfig();
+        String ifMatch = ScimSettings.moveOldIfMatch(cfg);
+        if (ifMatch != null) {
+            LOGGER.infof("SCIM component %s: moved replace-if-match and patch-if-match into %s=%s",
+                model.getId(), ScimSettings.IF_MATCH, ifMatch);
+        }
+        if (Boolean.TRUE.equals(session.getAttribute(IF_MATCH_MOVE_ATTRIBUTE))) {
+            return; // the startup move: change only the If-Match keys
+        }
         // Store both switches: the form shows them on, and the reader reads a missing switch as off.
         // An update that leaves out a switch keeps the stored value.
         for (String key : List.of(ScimSettings.USERS_ENABLED, ScimSettings.GROUPS_ENABLED)) {

@@ -52,12 +52,15 @@ guide.
      and not shown in the form. One of them, `auth-pass`, holds a copy of
      the secret. A later change can remove the old keys on save.
 3. **Audit the settings.** A component has 48 settings.
-   - Merge the settings that do one job. For example,
-     `replace-if-match` and `patch-if-match` can become one setting.
-   - Remove the settings that no deployment needs.
-   - _To be decided:_ which opt-ins that proved safe in 2.x are on by
-     default, for example `users-patch-changed-only`. Each default that
-     changes is a behavior change for current users.
+   - Merge the settings that do one job. _Done_ in 3.0:
+     `replace-if-match` and `patch-if-match` are now `if-match`. The
+     startup move stores the new key.
+   - Remove the settings that no deployment needs. _Done_ in 3.0: the
+     audit found none. Each setting has a reader and a use.
+   - Turn on the opt-ins that proved safe in 2.x. _Done_ in 3.0:
+     `if-match`, `users-patch-changed-only`, `users-bulk-replace`,
+     `users-bulk-delete`, and `groups-bulk-delete`. A stored `false`
+     keeps the 2.x behavior.
 4. **Split `ScimClient` again.** See [Code quality](#code-quality). It
    has about 1,870 lines. The replace path (If-Match, the PATCH diff,
    and the chain of group PATCHes) is the most complex part.
@@ -390,7 +393,8 @@ deferred until a concrete identity provider needs it.
   reads the resource when the answer has no version. A `/Bulk` operation
   sends `version`, and a `412` in it sends that user again on its own.
   The answer to a member PATCH gives the next version, so the plugin's
-  own member change is not a conflict.
+  own member change is not a conflict. 3.0 merged `replace-if-match` and
+  `patch-if-match` into `if-match`, on by default.
 - **`If-Match` on member PATCHes.** _Open._ A member PATCH, the more
   PATCHes of a large group, and a deactivate send no `If-Match`. A
   server change just before one of them is not seen as a conflict. A
@@ -456,10 +460,25 @@ deferred until a concrete identity provider needs it.
 
 - **SCIM `/Bulk` batching.** _Partly done._ User creates from a
   federation sync can use `/Bulk` (opt-in, `users-bulk-create`; see the
-  README). The user replaces of a SCIM sync can use `/Bulk` too (opt-in,
-  `users-bulk-replace`), and so can the reconciler's user removals
-  (opt-in, `users-bulk-delete`). Every other change still sends one
-  HTTP request.
+  README). The user replaces of a SCIM sync use `/Bulk` too
+  (`users-bulk-replace`), and so do the reconciler's user and group
+  removals (`users-bulk-delete`, `groups-bulk-delete`). These three are
+  on by default since 3.0. Every other change still sends one HTTP
+  request.
+- **A `/Bulk` refusal other than 404, 405 or 501 is not kept.** _Open._
+  A server that refuses `/Bulk` with, for example, `400`, `401` or
+  `403` gets one refused `/Bulk` request for each batch, and then one
+  request per user. Only `404`, `405` and `501` mark the component as
+  "no `/Bulk`" for one hour. Since 3.0 turned on `users-bulk-replace`
+  and the bulk removals by default, more servers see this. Such a
+  server needs `bulk.supported: false` in its `/ServiceProviderConfig`,
+  or the settings set to `false`.
+- **`/Bulk` replaces are slower on a server with low latency.** _Open._
+  The sweep in the README measured bulk creates: at a round trip of
+  5 ms, `/Bulk` was slower than one request per user. Replaces are
+  likely the same. Since 3.0, `users-bulk-replace` is on by default, so
+  a local server can get a slower sync. Measure the replaces, and
+  document a threshold.
 - **Adopt an existing server user or group on a create `409`.** _Done._
   A user create that gets `409` looks up the server user by `externalId`
   (and by `userName` with

@@ -103,7 +103,7 @@ final class ScimBulkOps {
         var batch = List.copyOf(client.userReplaces);
         client.userReplaces.clear();
         boolean usePatch = client.usesPatch("User");
-        boolean ifMatch = client.sendsIfMatch(usePatch);
+        boolean ifMatch = client.sendsIfMatch();
         var operations = new ArrayList<BulkRequestOperation>(batch.size());
         for (var p : batch) {
             p.adapter().apply(p.mapping()); // the body carries the remote id, as on the single path

@@ -146,7 +146,8 @@ public final class ScimSync {
                 // Inside the try, so a throw here still releases.
                 lease.startHeartbeat();
             }
-            if (!changedOnly && doRefresh && users && s.usersPatchChangedOnly()) {
+            if (!changedOnly && doRefresh && users && s.usersPatchChangedOnly()
+                    && s.usersUpdateMethod() == ScimSettings.UpdateMethod.PATCH) {
                 clearPatchStates(sessionFactory, realmId, model);
             }
             runStages(sessionFactory, realmId, model, clock, result, lease::reportProgress, lost,

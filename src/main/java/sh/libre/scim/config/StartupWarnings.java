@@ -1,5 +1,8 @@
 package sh.libre.scim.config;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.jboss.logging.Logger;
 import org.keycloak.common.util.MultivaluedHashMap;
 import org.keycloak.models.KeycloakSessionFactory;
@@ -7,11 +10,15 @@ import org.keycloak.models.utils.KeycloakModelUtils;
 
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
-/** Logs a WARN at startup for each SCIM component with a setting that 3.0 no longer reads. */
+/**
+ * Logs a WARN at startup for each SCIM component with a setting that 3.0 no
+ * longer reads, and moves the 2.x If-Match keys into if-match.
+ */
 public final class StartupWarnings {
     private static final Logger LOGGER = Logger.getLogger(StartupWarnings.class);
 
     public static void run(KeycloakSessionFactory factory) {
+        List<String[]> todo = new ArrayList<>(); // {realmId, componentId}
         KeycloakModelUtils.runJobInTransaction(factory, session ->
             session.realms().getRealmsStream().forEach(realm ->
                 realm.getComponentsStream()
@@ -19,7 +26,27 @@ public final class StartupWarnings {
                     .forEach(c -> {
                         warnRemovedUndo(c.getId(), c.getConfig());
                         warnOldKeys(c.getId(), c.getConfig());
+                        if (ScimSettings.hasOldIfMatch(c.getConfig())) {
+                            todo.add(new String[] {realm.getId(), c.getId()});
+                        }
                     })));
+        // Move replace-if-match and patch-if-match now, so that the form does not show the 3.0 default.
+        for (String[] t : todo) {
+            try {
+                KeycloakModelUtils.runJobInTransaction(factory, session -> {
+                    var realm = session.realms().getRealm(t[0]);
+                    var c = realm == null ? null : realm.getComponent(t[1]);
+                    if (c == null || !ScimSettings.hasOldIfMatch(c.getConfig())) {
+                        return; // gone, or another node moved it
+                    }
+                    session.setAttribute(ScimStorageProviderFactory.IF_MATCH_MOVE_ATTRIBUTE, Boolean.TRUE);
+                    realm.updateComponent(c); // validateConfiguration does the move
+                });
+            } catch (RuntimeException e) {
+                LOGGER.warnf(e, "Could not move the If-Match keys of SCIM component %s. "
+                    + "The plugin reads them until the next startup or save moves them", t[1]);
+            }
+        }
     }
 
     /**

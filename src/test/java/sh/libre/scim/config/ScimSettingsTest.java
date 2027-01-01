@@ -119,4 +119,50 @@ class ScimSettingsTest {
         assertThat(ScimSettings.of(model).usersExtensionAttributes()).isEmpty();
         assertThat(settings(Map.of()).usersExtensionAttributes()).isEmpty();
     }
+
+    @Test
+    void theSettingsThat3_0TurnedOn_areOnWhenUnset_andAStoredFalseWins() {
+        var unset = settings(Map.of());
+        assertThat(unset.ifMatch()).isTrue();
+        assertThat(unset.usersPatchChangedOnly()).isTrue();
+        assertThat(unset.usersBulkReplace()).isTrue();
+        assertThat(unset.usersBulkDelete()).isTrue();
+        assertThat(unset.groupsBulkDelete()).isTrue();
+        var off = settings(Map.of("if-match", "false", "users-patch-changed-only", "false",
+            "users-bulk-replace", "false", "users-bulk-delete", "false", "groups-bulk-delete", "false"));
+        assertThat(off.ifMatch()).isFalse();
+        assertThat(off.usersPatchChangedOnly()).isFalse();
+        assertThat(off.usersBulkReplace()).isFalse();
+        assertThat(off.usersBulkDelete()).isFalse();
+        assertThat(off.groupsBulkDelete()).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource(nullValues = "-", value = {
+        // replace-if-match, patch-if-match, if-match, the read value, the stored if-match after the move
+        "-,     -,     -,     true,  -",
+        "false, -,     -,     false, false",
+        "-,     false, -,     false, false",
+        "false, false, -,     false, false",
+        "true,  false, -,     true,  true",
+        "false, TRUE,  -,     true,  true",
+        "false, false, true,  true,  true",
+        "true,  true,  false, false, false",
+    })
+    void theOldIfMatchKeys_areReadAndMoved(String replace, String patch, String ifMatch,
+                                           boolean read, String afterMove) {
+        var model = new ComponentModel();
+        model.setId("c1");
+        if (replace != null) model.put("replace-if-match", replace);
+        if (patch != null) model.put("patch-if-match", patch);
+        if (ifMatch != null) model.put("if-match", ifMatch);
+        assertThat(ScimSettings.of(model).ifMatch()).isEqualTo(read);
+        assertThat(ScimSettings.hasOldIfMatch(model.getConfig())).isEqualTo(replace != null || patch != null);
+
+        ScimSettings.moveOldIfMatch(model.getConfig());
+
+        assertThat(model.getConfig().getFirst("if-match")).isEqualTo(afterMove);
+        assertThat(ScimSettings.hasOldIfMatch(model.getConfig())).isFalse();
+        assertThat(ScimSettings.of(model).ifMatch()).isEqualTo(read);
+    }
 }

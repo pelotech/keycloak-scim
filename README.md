@@ -314,7 +314,7 @@ REST API. All three steps are scriptable. See
 for examples, the multivalued-mapping gotcha, and the Keycloak 25+
 user-profile prerequisite.
 
-## Performance: SCIM `/Bulk` batching (opt-in)
+## Performance: SCIM `/Bulk` batching
 
 By default, the plugin sends one HTTP request per resource change. The
 changes go into a transactional outbox table, and a sender sends them
@@ -322,15 +322,16 @@ after the commit. So a large federation sync, or a slow SCIM server,
 grows the table, not Keycloak's heap. For user creates, you can also
 combine many `POST /Users` calls into one SCIM `/Bulk` request.
 
-**Turning it on or off.** This is off by default. Per SCIM provider
+**Turning it on or off.** Bulk creates are off by default. Per SCIM provider
 component, set `users-bulk-create = true` (*Admin Console → your SCIM
 provider → config*, or the component API). Tune the batch size with
 `users-bulk-batch-size` on the same component. The
 default is `20`. The plugin caps it at the `maxOperations` that the SCIM
-server gives in `/ServiceProviderConfig`. With `users-bulk-replace = true`, a SCIM sync also
-sends its user replaces in `/Bulk` requests of the same size. With
-`users-bulk-delete = true`, the reconciler sends its user removals in
-`/Bulk` requests too. Group calls still go one at a time. Bulk creates,
+server gives in `/ServiceProviderConfig`. Since 3.0, `users-bulk-replace`,
+`users-bulk-delete`, and `groups-bulk-delete` are on by default: a SCIM sync
+sends its user replaces in `/Bulk` requests of the same size, and the
+reconciler sends its user and group removals in `/Bulk` requests too. Set
+them to `false` to send one request per user. Other group calls still go one at a time. Bulk creates,
 replaces, and removals fall back to one request per user when the server has no
 `/Bulk` or rejects the request.
 
@@ -348,7 +349,8 @@ over a 2000-user sync. It runs 5 times per combination:
 The payoff scales with **network distance to your SCIM server**.
 Enable `/Bulk` for remote or high-latency targets. For local or
 very-low-latency servers, the per-op lane is already faster. This is
-why it stays off by default. Peak memory does **not** differ much
+why bulk creates stay off by default. For such a server, also set
+`users-bulk-replace = false`. Peak memory does **not** differ much
 between the two lanes. Both add only single-digit to low-double-digit
 MiB per sync, small compared to Keycloak's own footprint.
 
