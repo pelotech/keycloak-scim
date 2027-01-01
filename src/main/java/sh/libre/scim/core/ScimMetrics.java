@@ -11,6 +11,8 @@ import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 
+import sh.libre.scim.outbox.OutboxSender;
+
 /**
  * The plugin's meters, on Micrometer's global registry.
  *
@@ -36,8 +38,24 @@ public final class ScimMetrics {
         var registry = Metrics.globalRegistry;
         // A running role refresh counts, so a wait for zero does not start a sync that its lease refuses.
         Gauge.builder("keycloak.scim.async.pending",
-                () -> RoleRefreshScheduler.runningRefreshes() + sh.libre.scim.outbox.OutboxSender.pendingRows())
+                () -> RoleRefreshScheduler.runningRefreshes() + OutboxSender.pendingRows())
             .description("Outbox rows that wait to be sent now, and the role refreshes that run on this node")
+            .register(registry);
+        // From the database, for all components, so each node shows the same values. One query each 5 s at most.
+        Gauge.builder("keycloak.scim.outbox.rows", () -> OutboxSender.counts().ready())
+            .description("Outbox rows of all components, by state")
+            .tag("state", "ready")
+            .register(registry);
+        Gauge.builder("keycloak.scim.outbox.rows", () -> OutboxSender.counts().failed())
+            .description("Outbox rows of all components, by state")
+            .tag("state", "failed")
+            .register(registry);
+        Gauge.builder("keycloak.scim.outbox.oldest.age", () -> {
+                Long oldest = OutboxSender.counts().oldestCreatedAt();
+                return oldest == null ? 0 : Math.max(0, System.currentTimeMillis() - oldest) / 1000.0;
+            })
+            .description("Age of the oldest ready outbox row, or 0 when there is none")
+            .baseUnit("seconds")
             .register(registry);
     }
 

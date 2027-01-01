@@ -196,7 +196,7 @@ the delete, and the next holder sends the key again. This is safe:
 - `GET .../components/{id}/outbox/failed?first=&max=` lists failed rows
   with their errors.
 - `POST .../components/{id}/outbox/retry` sets the failed rows back to
-  ready. `?key=` retries one resource.
+  ready. `?type=&resourceId=` retries one resource.
 - Metrics: `keycloak_scim_outbox_rows{state}` and
   `keycloak_scim_outbox_oldest_age_seconds`, from one query, at most
   each 10 s.
@@ -291,7 +291,8 @@ send.
   as the number of worker threads.
 - Metrics: `keycloak_scim_async_pending` and
   `keycloak_scim_backpressure_warnings_total`. The second goes with the
-  queues. The first stays until the outbox metrics replace it.
+  queues. The first stays, next to the outbox metrics: it also counts
+  the running role refreshes, which a wait for an idle node needs.
 
 ## What does not change
 

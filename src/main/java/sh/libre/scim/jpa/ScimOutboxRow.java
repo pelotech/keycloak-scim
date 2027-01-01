@@ -21,7 +21,8 @@ import jakarta.persistence.Table;
 @Table(name = "SCIM_OUTBOX")
 @NamedQueries({
     @NamedQuery(name = "outboxReady", query = "from ScimOutboxRow r where r.componentId = :componentId"
-        + " and r.state = 'ready' and r.nextAt <= :now order by r.id"),
+        + " and r.state = 'ready' and r.nextAt <= :now"
+        + " and (r.type <> 'Members' or r.createdAt <= :membersBefore) order by r.id"),
     @NamedQuery(name = "outboxDueComponents", query = "select distinct r.realmId, r.componentId from ScimOutboxRow r"
         + " where r.state = 'ready' and r.nextAt <= :now"),
     @NamedQuery(name = "outboxDueCount", query = "select count(r) from ScimOutboxRow r"
@@ -37,6 +38,8 @@ import jakarta.persistence.Table;
         + " where r.componentId = :componentId and r.state = 'ready' and r.nextAt < :until"),
     @NamedQuery(name = "outboxCounts", query = "select r.state, count(r), min(r.createdAt) from ScimOutboxRow r"
         + " where r.componentId = :componentId group by r.state"),
+    @NamedQuery(name = "outboxCountsAll", query = "select r.state, count(r), min(r.createdAt) from ScimOutboxRow r"
+        + " group by r.state"),
     @NamedQuery(name = "outboxFailed", query = "from ScimOutboxRow r where r.componentId = :componentId"
         + " and r.state = 'failed' order by r.id"),
     @NamedQuery(name = "outboxRetry", query = "update ScimOutboxRow r set r.state = 'ready', r.attempts = 0,"

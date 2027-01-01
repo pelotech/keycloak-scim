@@ -49,12 +49,8 @@ public final class OutboxWork {
     /** A delete. It wins over any upsert of the same key: a deleted Keycloak id does not come back. */
     public record Delete(Key key, List<Long> rowIds) implements Send {}
 
-    /**
-     * Membership changes of one group, in row order.
-     *
-     * @param oldestCreatedAt the time of the oldest row, for the coalesce wait
-     */
-    public record Members(Key key, List<Change> changes, List<Long> rowIds, long oldestCreatedAt) implements Send {}
+    /** Membership changes of one group, in row order. */
+    public record Members(Key key, List<Change> changes, List<Long> rowIds) implements Send {}
 
     /**
      * The sends for some rows: one for each key, in the order of the first
@@ -76,8 +72,7 @@ public final class OutboxWork {
             var changes = rows.stream()
                 .map(r -> new Change(r.getMemberId(), ScimOutboxRow.ADD.equals(r.getOp())))
                 .toList();
-            long oldest = rows.stream().mapToLong(ScimOutboxRow::getCreatedAt).min().orElse(0);
-            return new Members(key, changes, ids, oldest);
+            return new Members(key, changes, ids);
         }
         boolean delete = rows.stream().anyMatch(r -> ScimOutboxRow.DELETE.equals(r.getOp()));
         if (delete) {

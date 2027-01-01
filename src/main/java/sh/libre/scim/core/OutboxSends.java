@@ -1,6 +1,7 @@
 package sh.libre.scim.core;
 
 import java.util.List;
+import java.util.function.Predicate;
 
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
@@ -54,8 +55,33 @@ public final class OutboxSends {
                     upsertGroup(session, realm, client, u);
                 }
             }
-            case OutboxWork.Members m -> client.sendMembershipBatch(GroupAdapter::new, key.resourceId(), m.changes());
+            case OutboxWork.Members m -> client.sendMembershipBatch(GroupAdapter::new, key.resourceId(),
+                fromState(m.changes(), userId -> isDirectMember(session, realm, userId, key.resourceId())));
         }
+    }
+
+    /**
+     * One change for each user whose membership differs from the server's. The first row of a user
+     * tells the server's state (an add means it was not a member). Keycloak's state now tells the
+     * target. Two nodes can commit their rows in an order other than the row ids, so the last row
+     * can be older than the state.
+     */
+    static List<OutboxWork.Change> fromState(List<OutboxWork.Change> changes, Predicate<String> isMember) {
+        var firstOfUser = new java.util.LinkedHashMap<String, Boolean>();
+        changes.forEach(c -> firstOfUser.putIfAbsent(c.userId(), c.isAdd()));
+        var out = new java.util.ArrayList<OutboxWork.Change>();
+        firstOfUser.forEach((userId, firstIsAdd) -> {
+            boolean member = isMember.test(userId);
+            if (member == firstIsAdd) { // the server had !firstIsAdd
+                out.add(new OutboxWork.Change(userId, member));
+            }
+        });
+        return out;
+    }
+
+    private static boolean isDirectMember(KeycloakSession session, RealmModel realm, String userId, String groupId) {
+        var user = session.users().getUserById(realm, userId);
+        return user != null && user.getGroupsStream().anyMatch(g -> groupId.equals(g.getId()));
     }
 
     /**

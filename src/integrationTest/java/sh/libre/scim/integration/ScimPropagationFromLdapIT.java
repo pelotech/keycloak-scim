@@ -111,8 +111,6 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
 
         createAdminUser(r.realm(), "ref-user", "ref-user@test.local");
         awaitUserPostFor("ref-user");
-        int beforeOptOut = wireMock.countRequestsMatching(
-            postRequestedFor(urlPathEqualTo("/Users")).build()).getCount();
 
         var optedOut = new org.keycloak.representations.idm.UserRepresentation();
         optedOut.setUsername("opted-out");
@@ -127,11 +125,11 @@ class ScimPropagationFromLdapIT extends IntegrationTestBase {
         }
 
         awaitScimIdle();
-        int afterOptOut = wireMock.countRequestsMatching(
-            postRequestedFor(urlPathEqualTo("/Users")).build()).getCount();
-        assertEquals(beforeOptOut, afterOptOut,
-            "scim-skip=true must prevent SCIM POST for the opted-out user "
-            + "(was " + beforeOptOut + " before, now " + afterOptOut + ")");
+        // Count only this user's POSTs: the outbox of another test's realm can still send.
+        int optedOutPosts = wireMock.countRequestsMatching(postRequestedFor(urlPathEqualTo("/Users"))
+            .withRequestBody(com.github.tomakehurst.wiremock.client.WireMock.containing("opted-out@test.local"))
+            .build()).getCount();
+        assertEquals(0, optedOutPosts, "scim-skip=true must prevent SCIM POST for the opted-out user");
     }
 
     @Test

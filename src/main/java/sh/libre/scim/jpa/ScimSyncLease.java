@@ -170,4 +170,20 @@ public class ScimSyncLease {
     public void setLastRoleRefreshResult(String lastRoleRefreshResult) {
         this.lastRoleRefreshResult = lastRoleRefreshResult;
     }
+
+    public String getOutboxHolder() {
+        return outboxHolder;
+    }
+
+    public void setOutboxHolder(String outboxHolder) {
+        this.outboxHolder = outboxHolder;
+    }
+
+    public Long getOutboxRenewedAt() {
+        return outboxRenewedAt;
+    }
+
+    public void setOutboxRenewedAt(Long outboxRenewedAt) {
+        this.outboxRenewedAt = outboxRenewedAt;
+    }
 }

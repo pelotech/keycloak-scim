@@ -47,5 +47,8 @@ class ScimMetricsTest {
         ScimMetrics.register();
 
         assertThat(registry.get("keycloak.scim.async.pending").gauge().value()).isEqualTo((double) RoleRefreshScheduler.runningRefreshes());
+        assertThat(registry.get("keycloak.scim.outbox.rows").tag("state", "ready").gauge().value()).isZero();
+        assertThat(registry.get("keycloak.scim.outbox.rows").tag("state", "failed").gauge().value()).isZero();
+        assertThat(registry.get("keycloak.scim.outbox.oldest.age").gauge().value()).isZero();
     }
 }

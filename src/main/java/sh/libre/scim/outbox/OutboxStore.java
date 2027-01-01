@@ -21,6 +21,7 @@ public final class OutboxStore {
     }
 
     /** The counts of one component, for the status. */
+    /** @param oldestCreatedAt the time of the oldest ready row, or null when there is none */
     public record Counts(long ready, long failed, Long oldestCreatedAt) {}
 
     /** Adds one row. Only an insert, so it never conflicts with another producer. */
@@ -29,11 +30,16 @@ public final class OutboxStore {
         em.persist(new ScimOutboxRow(realmId, componentId, type, resourceId, op, memberId, now));
     }
 
-    /** At most {@code limit} ready rows of one component whose time has come, oldest first. */
-    public List<ScimOutboxRow> ready(String componentId, long now, int limit) {
+    /**
+     * At most {@code limit} ready rows of one component whose time has come,
+     * oldest first. A membership row counts only when it was written at
+     * {@code membersBefore} or earlier.
+     */
+    public List<ScimOutboxRow> ready(String componentId, long now, long membersBefore, int limit) {
         return em.createNamedQuery("outboxReady", ScimOutboxRow.class)
             .setParameter("componentId", componentId)
             .setParameter("now", now)
+            .setParameter("membersBefore", membersBefore)
             .setMaxResults(limit)
             .getResultList();
     }
@@ -99,21 +105,28 @@ public final class OutboxStore {
             .getResultList();
     }
 
+    /** The rows of one component. */
     public Counts counts(String componentId) {
+        return counts(em.createNamedQuery("outboxCounts", Object[].class)
+            .setParameter("componentId", componentId).getResultList());
+    }
+
+    /** The rows of all components. */
+    public Counts counts() {
+        return counts(em.createNamedQuery("outboxCountsAll", Object[].class).getResultList());
+    }
+
+    private static Counts counts(List<Object[]> byState) {
         long ready = 0;
         long failed = 0;
         Long oldest = null;
-        for (var row : em.createNamedQuery("outboxCounts", Object[].class)
-                .setParameter("componentId", componentId).getResultList()) {
+        for (var row : byState) {
             long count = ((Number) row[1]).longValue();
             if (ScimOutboxRow.FAILED.equals(row[0])) {
                 failed = count;
             } else {
                 ready = count;
-            }
-            if (row[2] != null) {
-                long created = ((Number) row[2]).longValue();
-                oldest = oldest == null ? created : Math.min(oldest, created);
+                oldest = row[2] == null ? null : ((Number) row[2]).longValue();
             }
         }
         return new Counts(ready, failed, oldest);

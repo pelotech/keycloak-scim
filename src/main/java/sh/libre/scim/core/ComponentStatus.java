@@ -10,7 +10,8 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
-import sh.libre.scim.outbox.OutboxSender;
+import sh.libre.scim.outbox.OutboxLease;
+import sh.libre.scim.outbox.OutboxStore;
 import sh.libre.scim.jpa.ScimSyncLease;
 
 /**
@@ -37,34 +38,46 @@ public final class ComponentStatus {
     public record LastRun(String at, String result) {}
 
     /**
-     * @param pendingAsyncWork the outbox rows that wait to be sent now, for all components
-     * @param pendingComponentWork the ready outbox rows of this component, also those in their backoff
+     * The outbox rows of the component, from the database, so each node shows
+     * the same values.
+     *
+     * @param ready the rows that wait to be sent, also those in their backoff
+     * @param failed the rows that the sender no longer sends; the retry route sends them again
+     * @param oldestAgeSeconds the age of the oldest ready row, or null when there is none
+     * @param holder the node that sends the rows, or null when no node holds a lease that is not stale
+     */
+    public record Outbox(long ready, long failed, Long oldestAgeSeconds, String holder) {}
+
+    /**
      * @param roleRefresh the role refresh state of this component on this node, or null when idle
      * @param serviceProviderConfig what this node read from {@code /ServiceProviderConfig}, or null
      */
-    public record Node(int pendingAsyncWork, int pendingComponentWork, String roleRefresh, Map<String, Object> serviceProviderConfig) {}
+    public record Node(String roleRefresh, Map<String, Object> serviceProviderConfig) {}
 
     public record Status(String componentId, Lease lease, LastRun lastSync, LastRun lastReconcile,
-                         LastRun lastDriftCheck, LastRun lastRoleRefresh, Node node) {}
+                         LastRun lastDriftCheck, LastRun lastRoleRefresh, Outbox outbox, Node node) {}
 
     private ComponentStatus() {
     }
 
     /** Reads the status. Sends no SCIM request. */
     public static Status read(KeycloakSession session, String componentId) {
-        return read(em(session).find(ScimSyncLease.class, componentId), componentId, Clock.systemUTC());
+        return read(em(session).find(ScimSyncLease.class, componentId), componentId,
+            new OutboxStore(em(session)).counts(componentId), Clock.systemUTC());
     }
 
     // package-private for tests
-    static Status read(ScimSyncLease row, String componentId, Clock clock) {
+    static Status read(ScimSyncLease row, String componentId, OutboxStore.Counts counts, Clock clock) {
         var state = RoleRefreshScheduler.stateOf(componentId);
-        var node = new Node((int) OutboxSender.pendingRows(), (int) OutboxSender.pendingRows(componentId),
-            state == null ? null : state.name(),
-            ServerCapabilities.cachedFields(componentId));
-        if (row == null) {
-            return new Status(componentId, null, null, null, null, null, node);
-        }
+        var node = new Node(state == null ? null : state.name(), ServerCapabilities.cachedFields(componentId));
         long now = clock.millis();
+        String holder = row == null || row.getOutboxRenewedAt() == null
+            || now - row.getOutboxRenewedAt() > OutboxLease.STALE_MS ? null : row.getOutboxHolder();
+        var outbox = new Outbox(counts.ready(), counts.failed(),
+            counts.oldestCreatedAt() == null ? null : Math.max(0, now - counts.oldestCreatedAt()) / 1000, holder);
+        if (row == null) {
+            return new Status(componentId, null, null, null, null, null, outbox, node);
+        }
         Lease lease = null;
         if (row.getHolder() != null) {
             Long renewed = row.getRenewedAt();
@@ -76,7 +89,7 @@ public final class ComponentStatus {
             lastRun(row.getLastSyncAt(), row.getLastSyncResult()),
             lastRun(row.getLastReconcileAt(), row.getLastReconcileResult()),
             lastRun(row.getLastDriftAt(), row.getLastDriftResult()),
-            lastRun(row.getLastRoleRefreshAt(), row.getLastRoleRefreshResult()), node);
+            lastRun(row.getLastRoleRefreshAt(), row.getLastRoleRefreshResult()), outbox, node);
     }
 
     /** Stores the end of a sync run. A failure is logged, and never fails the run. */

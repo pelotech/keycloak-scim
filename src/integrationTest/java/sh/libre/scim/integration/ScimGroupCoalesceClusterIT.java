@@ -297,8 +297,12 @@ class ScimGroupCoalesceClusterIT extends IntegrationTestBase {
     private boolean convergesOrIsRepaired(RealmResource realm, String groupId, String componentId,
             Map<String, String> remoteIds, String label) {
         Set<String> expected = keycloakMembers(realm, groupId, remoteIds);
-        if (expected.equals(serverMembers())) {
+        // The idle wait does not see membership rows that wait for the coalesce time, so wait for them here.
+        try {
+            await().atMost(10, java.util.concurrent.TimeUnit.SECONDS).until(() -> expected.equals(serverMembers()));
             return true;
+        } catch (org.awaitility.core.ConditionTimeoutException e) {
+            // not converged: the changed sync below must repair it
         }
         realm.userStorage().syncUsers(componentId, "triggerChangedUsersSync");
         assertEquals(expected, serverMembers(), label + ": the changed sync gives the server Keycloak's members");

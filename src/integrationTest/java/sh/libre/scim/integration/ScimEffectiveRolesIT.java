@@ -201,7 +201,7 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
             assertTrue(last.path("result").asText().startsWith("finished: "), "got: " + last);
             assertFalse(last.path("at").asText().isEmpty(), "got: " + last);
         });
-        assertEquals(0, status(realm, componentId).path("node").path("pendingComponentWork").asInt(-1),
+        assertEquals(0, status(realm, componentId).path("outbox").path("ready").asInt(-1),
             "nothing waits for the component after the refresh");
     }
 

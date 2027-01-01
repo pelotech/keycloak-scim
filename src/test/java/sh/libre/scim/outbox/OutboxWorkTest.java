@@ -85,7 +85,7 @@ class OutboxWorkTest {
         assertThat(OutboxWork.collapse(rows)).containsExactly(
             new Members(new Key("c", "Members", "g"),
                 List.of(new Change("u1", true), new Change("u1", false), new Change("u2", true)),
-                List.of(1L, 3L, 4L), 1001),
+                List.of(1L, 3L, 4L)),
             new Upsert(new Key("c", "Group", "g"), "replace", List.of(2L)));
     }
 
@@ -139,7 +139,7 @@ class OutboxWorkTest {
         member("g", "u2", ScimOutboxRow.ADD);
         var sent = member("g", "u1", ScimOutboxRow.REMOVE);
         member("g", "u1", ScimOutboxRow.ADD); // added during the send
-        var send = new Members(new Key("c", "Members", "g"), List.of(new Change("u1", false)), List.of(sent.getId()), 0);
+        var send = new Members(new Key("c", "Members", "g"), List.of(new Change("u1", false)), List.of(sent.getId()));
 
         assertThat(OutboxWork.coveredBy(send, rows)).containsExactly(1L);
     }
