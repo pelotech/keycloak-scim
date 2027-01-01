@@ -25,7 +25,7 @@ guide.
    [A transactional outbox](#resilience). It replaces the in-memory
    queues, the shutdown drain, the back-pressure code, and the pending
    work counters. See the
-   [design](superpowers/specs/2026-12-31-transactional-outbox-design.md).
+   [design](design/2026-12-31-transactional-outbox-design.md).
    It removes the `admin-on-failure` setting, because a send after the
    commit cannot undo the commit. These items then
    become small changes on top of it:
