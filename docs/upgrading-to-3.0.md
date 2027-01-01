@@ -74,7 +74,8 @@ If you upgrade from 1.11 or earlier, read
 ## The outbox
 
 The first start of 3.0 adds the table `SCIM_OUTBOX`, its sequence, and
-two columns on `SCIM_SYNC_LEASE`. Keycloak's Liquibase runs the change
+four columns on `SCIM_SYNC_LEASE`: two for the outbox lease, and two for
+the stored `/ServiceProviderConfig` read. Keycloak's Liquibase runs the change
 on its own. On PostgreSQL, the change also sets the autovacuum of the
 table. See [The outbox](configuration.md#the-outbox).
 
