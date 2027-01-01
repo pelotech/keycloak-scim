@@ -67,7 +67,7 @@ class BulkLatencySweepIT extends PerfTestBase {
     /** Repeats per cell. Each repeat is a fresh realm → full N creates. */
     private static final int K_REPEAT = Integer.getInteger("perf.repeat", 5);
 
-    /** Container-side default of scim.dispatch.bulkBatchSize; used only to size
+    /** Default of the users-bulk-batch-size setting; used only to size
      *  the expected-batch await threshold, not to assert exact K. */
     private static final int K_BATCH = 20;
 
@@ -158,7 +158,7 @@ class BulkLatencySweepIT extends PerfTestBase {
         // partial batch (the last drainTo of fewer than K ops) isn't missed.
         int expectedBatchesFloor = N / K_BATCH; // conservative floor (ignores partial)
         runCell("bulk-on", true, delayMs,
-            () -> newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("bulk-enabled", "true")),
+            () -> newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-bulk-create", "true")),
             () -> bulkPostCount() >= expectedBatchesFloor,
             this::awaitBulkStable,
             this::bulkPostCount);
@@ -168,7 +168,7 @@ class BulkLatencySweepIT extends PerfTestBase {
         ensureSeeded();
         stubScimUserCreateOkDelayed(delayMs);
         runCell("bulk-off", false, delayMs,
-            () -> newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("bulk-enabled", "false")),
+            () -> newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-bulk-create", "false")),
             () -> perUserPostCount() >= N,
             () -> { /* per-op count is exact at N; no settle needed */ },
             this::perUserPostCount);

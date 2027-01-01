@@ -24,7 +24,7 @@ class ScimClientThrowTest {
     private ScimClient newClient() {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);
@@ -82,7 +82,7 @@ class ScimClientThrowTest {
         adapter.skip = false;
         when(adapter.getId()).thenReturn("user-1");
         when(adapter.getType()).thenReturn(type);
-        if ("Group".equals(type)) client.model.put("user-provision-on-update", "true");
+        if ("Group".equals(type)) client.model.put("users-create-on-update", "true");
 
         TypedQuery<?> query = mock(TypedQuery.class);
         when(query.getSingleResult()).thenThrow(new NoResultException("no mapping"));

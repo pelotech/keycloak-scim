@@ -31,7 +31,7 @@ class ScimDispatcherRoleRefreshTest {
     private static ComponentModel component(String id, String propagationUser) {
         var m = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("propagation-user", propagationUser);
+        config.putSingle("users-enabled", propagationUser);
         m.setConfig(config);
         m.setId(id);
         m.setProviderId(ScimStorageProviderFactory.ID);

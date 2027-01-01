@@ -106,24 +106,16 @@ public final class ScimSettings {
 
     public static ScimSettings of(ComponentModel model) { return new ScimSettings(model); }
 
-    /** The value of a new key, or of its old key, or null. */
+    /** The value of a key, or null. */
     String raw(String key) {
-        String v = cfg.getFirst(key);
-        if (v != null) {
-            return v;
-        }
-        return Renames.forKey(key)
-            .filter(r -> r.applies(cfg))
-            .map(r -> r.toNew(cfg))
-            .map(l -> l.get(0))
-            .orElse(null);
+        return cfg.getFirst(key);
     }
 
     /** A read-only copy, so a caller cannot change the stored config. */
     List<String> rawList(String key) {
         List<String> v = cfg.get(key);
-        if (v == null || v.isEmpty()) {
-            v = Renames.forKey(key).map(r -> r.toNew(cfg)).orElse(List.of());
+        if (v == null) {
+            v = List.of();
         }
         return Collections.unmodifiableList(new ArrayList<>(v));
     }
@@ -176,11 +168,7 @@ public final class ScimSettings {
     public boolean keepsVersions() { return replaceIfMatch() || patchIfMatch(); }
     public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, false); }
     public boolean groupsBulkDelete() { return bool(GROUPS_BULK_DELETE, false); }
-    /** When unset: the old -Dscim.dispatch.bulkBatchSize, then 20. Startup rejects a bad -D value. */
-    public int usersBulkBatchSize() {
-        return positiveInt(USERS_BULK_BATCH_SIZE,
-            NodeSettings.oldBulkBatchSize(DEFAULT_USERS_BULK_BATCH_SIZE));
-    }
+    public int usersBulkBatchSize() { return positiveInt(USERS_BULK_BATCH_SIZE, DEFAULT_USERS_BULK_BATCH_SIZE); }
     public boolean groupsEnabled() { return bool(GROUPS_ENABLED, false); }
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }
     public String groupsUnder() { return raw(GROUPS_UNDER); }

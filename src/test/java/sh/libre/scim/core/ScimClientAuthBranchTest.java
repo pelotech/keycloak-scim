@@ -34,7 +34,7 @@ class ScimClientAuthBranchTest {
 
     @Test
     void clientCredentials_seedsBearerAuthHeaderFromTokenSource() {
-        var model = componentModelFor("CLIENT_CREDENTIALS");
+        var model = componentModelFor("oauth-client-credentials");
         // Pre-seed the JVM-wide CACHE so construction does not attempt real HTTP.
         var preSeeded = new OAuthClientCredentialsTokenSource(
             model.getId(),
@@ -54,8 +54,8 @@ class ScimClientAuthBranchTest {
     void bearer_doesNotConstructTokenSource() {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "BEARER");
-        config.putSingle("auth-pass", "static-token");
+        config.putSingle("auth-method", "bearer");
+        config.putSingle("auth-bearer-token", "static-token");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);
@@ -71,9 +71,9 @@ class ScimClientAuthBranchTest {
     void basicAuth_buildsHeaderFromConfiguredCredentials() {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "BASIC_AUTH");
-        config.putSingle("auth-user", "scim-user");
-        config.putSingle("auth-pass", "s3cr3t");
+        config.putSingle("auth-method", "basic");
+        config.putSingle("auth-basic-username", "scim-user");
+        config.putSingle("auth-basic-password", "s3cr3t");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);
@@ -91,9 +91,9 @@ class ScimClientAuthBranchTest {
     void basicAuth_matchesTheHeaderTheSdkSentForNonAsciiCredentials() {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "BASIC_AUTH");
-        config.putSingle("auth-user", "jos\u00e9");
-        config.putSingle("auth-pass", "p\u00e4ss:w\u00f6rd");
+        config.putSingle("auth-method", "basic");
+        config.putSingle("auth-basic-username", "jos\u00e9");
+        config.putSingle("auth-basic-password", "p\u00e4ss:w\u00f6rd");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);
@@ -109,7 +109,7 @@ class ScimClientAuthBranchTest {
     @SuppressWarnings("unchecked")
     void sendWithAuthRefresh_retriesOnceOn401() {
         OAuthClientCredentialsTokenSource.resetCacheForTests();
-        var model = componentModelFor("CLIENT_CREDENTIALS");
+        var model = componentModelFor("oauth-client-credentials");
 
         // Use a counting minter injected directly — no HTTP calls.
         var callCount = new AtomicInteger();
@@ -146,7 +146,7 @@ class ScimClientAuthBranchTest {
     @SuppressWarnings("unchecked")
     void sendWithAuthRefresh_retriesOnceOn403() {
         OAuthClientCredentialsTokenSource.resetCacheForTests();
-        var model = componentModelFor("CLIENT_CREDENTIALS");
+        var model = componentModelFor("oauth-client-credentials");
 
         var callCount = new AtomicInteger();
         var ts = new OAuthClientCredentialsTokenSource(
@@ -182,8 +182,8 @@ class ScimClientAuthBranchTest {
     void sendWithAuthRefresh_noTokenSource_doesNotRetry() {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "BEARER");
-        config.putSingle("auth-pass", "tok");
+        config.putSingle("auth-method", "bearer");
+        config.putSingle("auth-bearer-token", "tok");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);
@@ -330,13 +330,13 @@ class ScimClientAuthBranchTest {
         return session;
     }
 
-    static ComponentModel componentModelFor(String authMode) {
+    static ComponentModel componentModelFor(String authMethod) {
         var m = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", authMode);
-        config.putSingle("oauth-client-id", "id");
-        config.putSingle("oauth-client-secret", "secret");
-        config.putSingle("oauth-token-endpoint", "https://kc.example/realms/main/protocol/openid-connect/token");
+        config.putSingle("auth-method", authMethod);
+        config.putSingle("auth-oauth-client-id", "id");
+        config.putSingle("auth-oauth-client-secret", "secret");
+        config.putSingle("auth-oauth-token-url", "https://kc.example/realms/main/protocol/openid-connect/token");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         m.setConfig(config);

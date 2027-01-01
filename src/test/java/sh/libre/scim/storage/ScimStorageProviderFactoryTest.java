@@ -67,16 +67,6 @@ class ScimStorageProviderFactoryTest {
         return m;
     }
 
-    /** The same with the old auth-mode key, as an old release saved it. The save moves it. */
-    private static ComponentModel componentWithAuthMode(String authMode, Map<String, String> extra) {
-        var m = new ComponentModel();
-        m.put(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
-        m.put("auth-mode", authMode);
-        m.put("reconciler-enabled", "false");
-        extra.forEach(m::put);
-        return m;
-    }
-
     /** Mock realm returning an empty getComponentsStream(). */
     private static RealmModel mockRealm() {
         var realm = mock(RealmModel.class);
@@ -197,19 +187,6 @@ class ScimStorageProviderFactoryTest {
             .hasMessageContaining("auth-oauth-token-url");
     }
 
-    @Test
-    void legacyAuthMode_withJunkOauthFields_unaffected() {
-        var factory = new ScimStorageProviderFactory();
-        var model = componentWithAuthMode("BEARER", Map.of(
-            "auth-pass", "t",
-            // oauth-* fields are ignored when auth-mode != CLIENT_CREDENTIALS
-            "oauth-token-endpoint", "not-a-url",
-            "oauth-client-id", ""));
-        assertThatCode(() ->
-                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), model))
-            .doesNotThrowAnyException();
-    }
-
     // ---------------------------------------------------------------------------
     // Task 4.2 — sync-on-error config property
     // ---------------------------------------------------------------------------
@@ -242,24 +219,6 @@ class ScimStorageProviderFactoryTest {
         for (var p : new ScimStorageProviderFactory().getConfigProperties()) {
             assertThat(p.isSecret()).as(p.getName()).isEqualTo(secret.contains(p.getName()));
         }
-    }
-
-    @Test
-    void legacyAuthModes_unchanged() {
-        var factory = new ScimStorageProviderFactory();
-        var none = componentWithAuthMode("NONE", Map.of());
-        var bearer = componentWithAuthMode("BEARER", Map.of("auth-pass", "t"));
-        var basic = componentWithAuthMode("BASIC_AUTH", Map.of("auth-user", "u", "auth-pass", "p"));
-
-        assertThatCode(() ->
-                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), none))
-            .doesNotThrowAnyException();
-        assertThatCode(() ->
-                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), bearer))
-            .doesNotThrowAnyException();
-        assertThatCode(() ->
-                factory.validateConfiguration(mock(KeycloakSession.class), mockRealm(), basic))
-            .doesNotThrowAnyException();
     }
 
     // --- users-patch-changed-only: when the stored PATCH states are cleared ---

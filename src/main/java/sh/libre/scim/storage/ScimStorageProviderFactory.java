@@ -25,10 +25,8 @@ import org.keycloak.storage.UserStorageProviderModel;
 import org.keycloak.storage.user.ImportSynchronization;
 import org.keycloak.storage.user.SynchronizationResult;
 
-import sh.libre.scim.config.KeyMove;
-import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.config.StartupKeyMove;
+import sh.libre.scim.config.StartupWarnings;
 import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
 import sh.libre.scim.core.ScimSync;
@@ -40,12 +38,6 @@ public class ScimStorageProviderFactory
         implements UserStorageProviderFactory<ScimStorageProvider>, ImportSynchronization {
     private static final Logger LOGGER = Logger.getLogger(ScimStorageProviderFactory.class);
     public final static String ID = "scim";
-    /**
-     * A session attribute. When TRUE, a save only moves old keys and runs no
-     * checks. Set it only in a session that does nothing but the startup move:
-     * a session attribute stays for the whole session.
-     */
-    public static final String KEY_MOVE_ATTRIBUTE = "scim.config.keyMove";
 
     public static String reconcilerTaskName(String componentId) {
         return "scim-reconciler-" + componentId;
@@ -252,7 +244,7 @@ public class ScimStorageProviderFactory
                 .name(ScimSettings.USERS_BULK_BATCH_SIZE)
                 .type(ProviderConfigProperty.STRING_TYPE)
                 .label("Users: bulk batch size")
-                .helpText("The most user operations (creates, replaces, and removals) in one /Bulk request. The plugin caps it at the maxOperations in the server's /ServiceProviderConfig. A request that the server refuses as too large (413) falls back to one request per user, which is slow. The outbox sends at most 100 creates of one component in one pass, so a larger value has no effect on creates. Leave empty to use -Dscim.dispatch.bulkBatchSize if set, else 20.")
+                .helpText("The most user operations (creates, replaces, and removals) in one /Bulk request. The plugin caps it at the maxOperations in the server's /ServiceProviderConfig. A request that the server refuses as too large (413) falls back to one request per user, which is slow. The outbox sends at most 100 creates of one component in one pass, so a larger value has no effect on creates. Leave empty for 20.")
                 .add()
                 .property()
                 .name(ScimSettings.GROUPS_ENABLED)
@@ -452,28 +444,19 @@ public class ScimStorageProviderFactory
                                       ComponentModel model)
             throws org.keycloak.component.ComponentValidationException {
         ComponentModel storedModel = model.getId() == null ? null : realm.getComponent(model.getId());
-        MultivaluedHashMap<String, String> stored = null;
-        if (storedModel != null) {
-            // Compare with the stored config as if it were moved already. Else
-            // each key that the move adds counts as changed, and a new check
-            // could block an unrelated save.
-            stored = new MultivaluedHashMap<>(storedModel.getConfig());
-            KeyMove.apply(stored, stored);
-        }
+        MultivaluedHashMap<String, String> stored = storedModel == null ? null : storedModel.getConfig();
         MultivaluedHashMap<String, String> cfg = model.getConfig();
-        if (storedModel != null) {
-            KeyMove.markCleared(cfg, storedModel.getConfig());
-        }
-        for (String oldKey : KeyMove.apply(cfg, stored)) {
-            LOGGER.warnf("SCIM component %s: old setting key %s is moved; use %s",
-                model.getId(), oldKey, Renames.newKeyFor(oldKey, cfg));
-        }
-        if (Boolean.TRUE.equals(session.getAttribute(KEY_MOVE_ATTRIBUTE))) {
-            return; // the startup move: keep the component as it is, only add keys
+        // Store both switches: the form shows them on, and the reader reads a missing switch as off.
+        // An update that leaves out a switch keeps the stored value.
+        for (String key : List.of(ScimSettings.USERS_ENABLED, ScimSettings.GROUPS_ENABLED)) {
+            if (cfg.getFirst(key) == null) {
+                String was = stored == null ? null : stored.getFirst(key);
+                cfg.putSingle(key, was != null ? was : stored == null ? "true" : "false");
+            }
         }
         var s = ScimSettings.of(model);
 
-        // Checks that existed before the key rename. They run on each save.
+        // Old checks. They run on each save.
         var ldapFederations = realm.getComponentsStream()
             .filter(c -> "ldap".equals(c.getProviderId()))
             .toList();
@@ -590,20 +573,25 @@ public class ScimStorageProviderFactory
 
         for (var p : configMetadata) {
             String value = model.get(p.getName());
-            // A blank value reads as the default on new nodes. During a rolling upgrade, old nodes keep the old key.
+            // A blank value reads as the default.
             if (!ProviderConfigProperty.LIST_TYPE.equals(p.getType())
                     || value == null || value.isBlank() || !changed.test(p.getName())) {
                 continue;
             }
-            // Exact match: the runtime reads these values exactly. KeyMove already moved mapped values to lower case.
+            // The runtime reads these values exactly. As in 2.x, these three are stored in lower case.
+            String lower = value.toLowerCase(java.util.Locale.ROOT);
+            if (LOWER_CASED.contains(p.getName()) && !value.equals(lower) && p.getOptions().contains(lower)) {
+                cfg.putSingle(p.getName(), lower);
+                continue;
+            }
             if (!p.getOptions().contains(value)) {
                 throw new ComponentValidationException(
                     p.getName() + " must be one of " + p.getOptions() + " (got '" + forMessage(value) + "')");
             }
         }
 
-        // A changed auth-method needs its own secret: the move does not copy
-        // an old secret from one method to another.
+        // A changed auth-method needs its own secret: the secret of one method
+        // is not used for another.
         List<String> authFields = switch (authMethod == null ? "" : authMethod) {
             case "basic" -> List.of(ScimSettings.AUTH_BASIC_USERNAME, ScimSettings.AUTH_BASIC_PASSWORD);
             case "bearer" -> List.of(ScimSettings.AUTH_BEARER_TOKEN);
@@ -649,6 +637,10 @@ public class ScimStorageProviderFactory
                 + ", the Keycloak transaction timeout (got " + s.syncExportPageMaxSeconds() + ")");
         }
     }
+
+    /** The list settings that a save stores in lower case, as 2.x did. */
+    private static final java.util.Set<String> LOWER_CASED = java.util.Set.of(
+        ScimSettings.AUTH_METHOD, ScimSettings.USERS_UPDATE_METHOD, ScimSettings.GROUPS_UPDATE_METHOD);
 
     /** The value the admin console shows in place of a stored secret. */
     private static final String SECRET_MASK = "**********";
@@ -767,9 +759,9 @@ public class ScimStorageProviderFactory
         factory.register(event -> {
             if (event instanceof PostMigrationEvent) {
                 try {
-                    StartupKeyMove.run(factory);
+                    StartupWarnings.run(factory);
                 } catch (RuntimeException e) {
-                    LOGGER.warn("Could not move the SCIM setting keys at startup", e);
+                    LOGGER.warn("Could not check the SCIM components at startup", e);
                 }
                 scheduleReconcilersForExistingComponents(factory);
                 try {

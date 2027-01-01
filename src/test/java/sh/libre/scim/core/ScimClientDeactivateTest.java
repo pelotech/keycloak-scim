@@ -35,11 +35,11 @@ class ScimClientDeactivateTest {
     private static ComponentModel model(String deleteMode) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         if (deleteMode != null) {
-            config.putSingle("delete-mode", deleteMode);
+            config.putSingle("users-removal", deleteMode);
         }
         model.setConfig(config);
         model.setId("comp-deactivate");

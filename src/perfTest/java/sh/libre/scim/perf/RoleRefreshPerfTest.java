@@ -31,7 +31,7 @@ class RoleRefreshPerfTest extends PerfTestBase {
     void aRoleRefreshWithNoChangeSendsNothing() throws Exception {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         // Without the listener, the role edit below requests nothing.
         enableScimEventListener(r.realm());
         List<String> seeded = new ArrayList<>(seedLdapUsers("rr", USER_COUNT));

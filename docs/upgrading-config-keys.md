@@ -1,5 +1,10 @@
 # Upgrading the SCIM setting keys
 
+> **3.0 removed the old keys and the old -D properties.** 3.0 does not
+> read them and does not move them. This page describes 2.x. Before you
+> upgrade to 3.0, start or save each component on 2.x, so that it has
+> the new keys. See [Upgrading to 3.0](upgrading-to-3.0.md).
+
 Version 2.0 gives the SCIM provider component new setting keys.
 Each key now starts with its area, for example `users-` or `groups-`.
 Some values changed too, for example `auth-mode=BEARER` is now
@@ -322,7 +327,6 @@ jq -r '
 
 ## Removal of the old keys
 
-The next major release removes the old keys and the code that moves them.
-After that release, the plugin does not read an old key. A create or an
-import with old keys then loses those settings. Switch to the new keys
-before that release.
+3.0 removed the old keys and the code that moves them. The plugin does
+not read an old key. A create or an import with old keys loses those
+settings. Switch to the new keys before you upgrade to 3.0.

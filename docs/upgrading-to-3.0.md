@@ -25,7 +25,22 @@ If you upgrade from 1.11 or earlier, read
 4. **Find the tools that read the status route.** `node.pendingAsyncWork`
    and `node.pendingComponentWork` are removed. See
    [The status shows the outbox](#the-status-shows-the-outbox).
-5. **Upgrade all nodes together.** A 2.x node sends admin changes inside
+5. **Save each component that still has the keys from before 2.0.**
+   3.0 does not read them. A component that a 2.x node started with, or
+   saved, has the new keys. To check, look for a SCIM component without
+   `users-enabled` or `groups-enabled` in the realm JSON. Start it on 2.x,
+   or save it on 2.x. Also change realm JSON, Terraform, and scripts to
+   the new keys. See
+   [The setting keys from before 2.0 are removed](#the-setting-keys-from-before-20-are-removed).
+6. **Replace the removed `-D` properties.** Look for
+   `scim.dispatch.threads`, `scim.http.maxConcurrent`,
+   `scim.roles.refreshDelaySeconds`, and `scim.dispatch.bulkBatchSize`
+   in `JAVA_OPTS` and `JAVA_OPTS_APPEND`. See
+   [The old -D properties are removed](#the-old--d-properties-are-removed).
+7. **Find the tools that read `usersToRemove` or `groupsToRemove`** in a
+   reconcile dry run. See
+   [The dry run has no full ID lists](#the-dry-run-has-no-full-id-lists).
+8. **Upgrade all nodes together.** A 2.x node sends admin changes inside
    the request, and a 3.0 node writes them to the outbox. With both
    versions on one database, the two paths can send one user in the
    wrong order.
@@ -35,9 +50,12 @@ If you upgrade from 1.11 or earlier, read
 1. Check the Keycloak log for a `WARN` that names a SCIM component and
    `admin-on-failure`. Each such component asked for an undo. Remove the
    key from your realm JSON and Terraform.
-2. Check the log for a `WARN` that names a removed node option. Remove
-   the option from the node configuration.
-3. Run one changed users sync. A 2.x node that stopped without its
+2. Check the log for a `WARN` that names a removed node option or `-D`
+   property. Remove it from the node configuration.
+3. Check the log for a `WARN` that names a SCIM component with the
+   setting keys from before 2.0. Enter the settings of that component
+   again in the admin console, and save it.
+4. Run one changed users sync. A 2.x node that stopped without its
    shutdown drain can have lost changes that it had in memory.
 
 ## The outbox
@@ -120,3 +138,44 @@ gives the values, so each node gives the same answer.
 - New metrics: `keycloak_scim_outbox_rows{state}` and
   `keycloak_scim_outbox_oldest_age_seconds`. Alert on failed rows, and
   on an oldest age that keeps rising.
+
+## The setting keys from before 2.0 are removed
+
+2.0 renamed the setting keys, and 2.x still read the old keys. 3.0 reads
+only the new keys. See
+[Upgrading the SCIM setting keys](upgrading-config-keys.md) for the old
+and new names.
+
+- On each start and each save, 2.x copied the old keys of a component
+  to the new keys. So a component that ran on 2.x has the new keys.
+- 3.0 does not copy. A component with only old keys uses the defaults:
+  users and groups are off, and the auth method is `none`. At startup,
+  the plugin logs one `WARN` for each such component.
+- A create, an update, or a realm import with old keys does not move
+  them. Keycloak stores the old keys and the plugin ignores them.
+- The old keys that 2.x kept next to the new keys stay stored. The
+  plugin ignores them.
+
+## The old -D properties are removed
+
+2.x read these JVM properties when the node option was not set. 3.0
+does not read them.
+
+| Removed -D property | Use instead |
+| --- | --- |
+| `scim.dispatch.threads` | node option `dispatch-threads` |
+| `scim.http.maxConcurrent` | node option `http-max-concurrent` |
+| `scim.roles.refreshDelaySeconds` | node option `role-refresh-delay-seconds` |
+| `scim.dispatch.bulkBatchSize` | component setting `users-bulk-batch-size` |
+
+A node that sets one logs one `WARN` at startup that names it. The value
+has no effect. A component without `users-bulk-batch-size` now uses 20,
+not the -D value. See [Node settings](configuration.md#node-settings).
+
+## The dry run has no full ID lists
+
+The reconcile dry run no longer returns `usersToRemove` and
+`groupsToRemove`. After an LDAP outage, these lists could hold many
+thousands of IDs. Use `usersToRemoveCount` and `groupsToRemoveCount`,
+and the first 100 named items in `users` and `groups`. See
+[Dry run](configuration.md#dry-run).

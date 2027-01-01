@@ -41,7 +41,7 @@ class UserAdapterExtensionTest {
     private ComponentModel componentWithMappings(List<String> rows) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.put("user-extension-mappings", rows);
+        config.put("users-extension-attributes", rows);
         model.setConfig(config);
         model.setId(COMPONENT_ID);
         return model;

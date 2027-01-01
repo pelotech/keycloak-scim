@@ -88,7 +88,7 @@ class ScimClientListImportTest {
     private ScimClient client(FakeServer server, Predicate<List<User>> importPage, String pageSize) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         if (pageSize != null) {

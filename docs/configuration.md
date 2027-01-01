@@ -43,10 +43,9 @@ starts with its area, for example "Users: update method". The tables
 below give the setting key, which you use in realm JSON, Terraform, and
 the REST API.
 
-The setting keys changed in version 2.0. The plugin still reads the old
-keys until the next major release. See
-[Upgrading the SCIM setting keys](upgrading-config-keys.md) for the old
-names and what to change.
+The setting keys changed in version 2.0. 3.0 does not read the old
+keys. See [Upgrading the SCIM setting keys](upgrading-config-keys.md)
+for the old names and what to change.
 
 ### Checks on save
 
@@ -210,7 +209,7 @@ there is a concrete need:
 | `replace-if-match` | boolean | `false` | When on, a PUT of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, and to a PUT in a `/Bulk` request. See [Changes made on the server](#changes-made-on-the-server). |
 | `patch-if-match` | boolean | `false` | As `replace-if-match`, for a PATCH of a user or a group, also in a `/Bulk` request. After a `412`, the PATCH is full. An answer with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. See [Changes made on the server](#changes-made-on-the-server). |
 | `users-bulk-delete` | boolean | `false` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
-| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more. When it is empty, the plugin uses `-Dscim.dispatch.bulkBatchSize` if it is set, else 20. See [Bulk creates](#bulk-creates). |
+| `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
 component, to admin events, LDAP imports, and SCIM sync. The
@@ -1526,9 +1525,9 @@ removes nothing. A `200` response has this body:
 {"dryRun": true, "usersRemoval": "deactivate",
  "usersToRemoveCount": 2,
  "users": [{"id": "4c1f...", "name": "alice"}, {"id": "9a2e...", "name": null}],
- "usersToRemove": ["4c1f...", "9a2e..."], "usersChecked": 40,
+ "usersChecked": 40,
  "groupsToRemoveCount": 1, "groups": [{"id": "d7b0...", "name": "old-team"}],
- "groupsToRemove": ["d7b0..."], "groupsChecked": 5,
+ "groupsChecked": 5,
  "staleThresholdSeconds": 172800, "maxRemovalPercent": 10}
 ```
 
@@ -1537,10 +1536,6 @@ removes nothing. A `200` response has this body:
 - `users` and `groups`: the first 100 of them, with the Keycloak ID and
   the username or group name. `name` is `null` when the Keycloak user
   or group is gone.
-- `usersToRemove` and `groupsToRemove`: the Keycloak IDs of all the
-  users and groups that the pass would remove. After an LDAP outage,
-  these lists can hold many thousands of IDs. They are deprecated, and
-  release 3.0 removes them. Use the counts and `users` and `groups`.
 - `usersChecked` and `groupsChecked`: the mapped users and groups that
   the pass checked.
 - `maxRemovalPercent`: the component's
@@ -2016,7 +2011,7 @@ plugin uses the default. Use the form with one dash if any node runs a
 version before 26.3.
 
 At startup, the plugin logs one INFO line with each value and where it
-came from: `option`, `old -D property`, or `default`. Keycloak does not
+came from: `option` or `default`. Keycloak does not
 show these options in its server info, so use this line to check them.
 
 ```text
@@ -2025,21 +2020,18 @@ SCIM node settings: dispatch-threads=16 (option), http-max-concurrent=32 (defaul
 
 ### Old -D properties
 
-Before this release, JVM system properties set these values. The -D
-properties still work, with a WARN that names the new option. An option
-wins over its -D property. See
-[Upgrading the setting keys](upgrading-config-keys.md#node-settings).
+Before 2.0, JVM system properties set these values. 3.0 removed them.
+When one is set, the plugin logs a WARN that names it, and the value has
+no effect. See [Upgrading to 3.0](upgrading-to-3.0.md#the-old--d-properties-are-removed).
 
-| Old -D property | New option |
+| Removed -D property | Use instead |
 | --- | --- |
 | `scim.dispatch.threads` | `dispatch-threads` |
 | `scim.http.maxConcurrent` | `http-max-concurrent` |
 | `scim.roles.refreshDelaySeconds` | `role-refresh-delay-seconds` |
-| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size`. A component without it uses the -D value. |
-
-`scim.dispatch.queueCapacity` and `scim.dispatch.blockWarnMs` were
-removed in 3.0, with their options. When one is set, the plugin logs a
-WARN, and the value has no effect.
+| `scim.dispatch.bulkBatchSize` | the component setting `users-bulk-batch-size` |
+| `scim.dispatch.queueCapacity` | none: the option was removed too |
+| `scim.dispatch.blockWarnMs` | none: the option was removed too |
 
 ## JVM system properties
 
@@ -2051,7 +2043,7 @@ Test aids and test settings. Leave them unset in production.
 | `scim.outbox.maxAttempts` | `10` | `OutboxSender` | Test aid. The failed sends after which outbox rows become `failed`. An integration test sets it low, so that it does not wait minutes for the backoff. The plugin logs a warning at startup while it is set. Leave it unset in production. |
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.5.7` | integration and performance tests | Overrides the Keycloak base image. The `integrationTestImage` task builds the test image from it once per run: it adds the plugin JAR and runs the Keycloak build step, so each test container starts with `start --optimized`. The CI matrix uses this to verify both the oldest supported and the latest tested release. Not relevant to production. |
-| `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the old `-Dscim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
+| `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the node option `role-refresh-delay-seconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |
 | `-PitSharedKeycloak` (Gradle) | `true` | `integrationTest` | When `true`, each test fork keeps one Keycloak across test classes, and each class deletes its realms at the end. When `false`, each class runs in a new JVM with its own Keycloak: full isolation, but about 30% slower. The directory server and the SCIM sink start once per class in both modes. Not relevant to production. |
 | `-PitForks` (Gradle) | one per two CPU cores, 1 to 6 | `integrationTest` | How many test forks run at once. Each fork runs its own containers. Use `1` when Docker has little CPU or memory, for example Docker Desktop on a laptop. Not relevant to production. |
 

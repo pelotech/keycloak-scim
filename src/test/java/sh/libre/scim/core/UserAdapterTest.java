@@ -75,7 +75,7 @@ class UserAdapterTest {
     @Test
     void toScimUsesUsernameByDefault() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("username-source", null);
+        config("users-username-source", null);
 
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
@@ -87,7 +87,7 @@ class UserAdapterTest {
     @Test
     void toScimUsesEmailWhenConfigured() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("username-source", "email");
+        config("users-username-source", "email");
 
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
@@ -99,7 +99,7 @@ class UserAdapterTest {
     @Test
     void toScimFallsBackToUsernameWhenEmailSourceConfiguredButEmailMissing() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("username-source", "email");
+        config("users-username-source", "email");
 
         adapter.setUsername("alice");
         // no email set
@@ -150,7 +150,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleBlankDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("propagation-role", "");
+        config("users-required-role", "");
 
         assertFalse(adapter.skippedByPropagationRole(mock(UserModel.class)));
     }
@@ -158,7 +158,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUnsetDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("propagation-role", null);
+        config("users-required-role", null);
 
         assertFalse(adapter.skippedByPropagationRole(mock(UserModel.class)));
     }
@@ -166,7 +166,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUserHasItDoesNotSkip() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("propagation-role", "scim-push");
+        config("users-required-role", "scim-push");
         var role = mock(RoleModel.class);
         when(realm.getRole("scim-push")).thenReturn(role);
         var user = mock(UserModel.class);
@@ -178,7 +178,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleUserLacksItSkips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("propagation-role", "scim-push");
+        config("users-required-role", "scim-push");
         var role = mock(RoleModel.class);
         when(realm.getRole("scim-push")).thenReturn(role);
         var user = mock(UserModel.class);
@@ -190,7 +190,7 @@ class UserAdapterTest {
     @Test
     void propagationRoleNotFoundFailsClosedAndSkips() {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("propagation-role", "typo-role");
+        config("users-required-role", "typo-role");
         when(realm.getRole("typo-role")).thenReturn(null);
 
         assertTrue(adapter.skippedByPropagationRole(mock(UserModel.class)));
@@ -252,7 +252,7 @@ class UserAdapterTest {
     @Test
     void patchUserNameFollowsUsernameSource() throws Exception {
         when(realm.getComponent(COMPONENT_ID)).thenReturn(component);
-        config("username-source", "email");
+        config("users-username-source", "email");
         adapter.setUsername("alice");
         adapter.setEmail("alice@example.com");
 

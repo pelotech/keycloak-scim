@@ -16,10 +16,10 @@ class ScimClientReplaceTest {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
         if (groupPatchOp != null) {
-            config.putSingle("group-patchOp", groupPatchOp);
+            config.putSingle("groups-update-method", "true".equals(groupPatchOp) ? "patch" : "put");
         }
         if (userPatchOp != null) {
-            config.putSingle("user-patchOp", userPatchOp);
+            config.putSingle("users-update-method", "true".equals(userPatchOp) ? "patch" : "put");
         }
         model.setConfig(config);
         return model;

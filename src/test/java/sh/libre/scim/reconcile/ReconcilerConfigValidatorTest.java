@@ -14,9 +14,9 @@ class ReconcilerConfigValidatorTest {
 
     private static ComponentModel scim(String enabled, String interval, String threshold) {
         var c = new ComponentModel();
-        c.put("reconciler-enabled", enabled);
-        if (interval != null) c.put("reconciler-interval-seconds", interval);
-        if (threshold != null) c.put("reconciler-stale-threshold-seconds", threshold);
+        c.put("ldap-reconciler-enabled", enabled);
+        if (interval != null) c.put("ldap-reconciler-interval-seconds", interval);
+        if (threshold != null) c.put("ldap-reconciler-stale-threshold-seconds", threshold);
         return c;
     }
 

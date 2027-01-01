@@ -15,8 +15,7 @@ import org.keycloak.provider.ProviderConfigurationBuilder;
  * The settings of this Keycloak node. They are options of the SPI
  * {@code events-listener}, provider {@code scim}, for example
  * {@code spi-events-listener-scim-dispatch-threads}. The event listener
- * factory reads them once, in {@code init}. The old {@code -D} properties
- * still work, with a WARN.
+ * factory reads them once, in {@code init}.
  */
 public record NodeSettings(int dispatchThreads, int httpMaxConcurrent, int roleRefreshDelaySeconds,
         Set<String> ignoredServiceProviderConfig, String summary) {
@@ -31,10 +30,10 @@ public record NodeSettings(int dispatchThreads, int httpMaxConcurrent, int roleR
     /** The options that 3.0 removed, with the in-memory queues. A node that sets one logs a WARN. */
     static final List<String> REMOVED_OPTIONS = List.of(
         "dispatch-queue-capacity", "dispatch-block-warn-seconds", "bulk-drain-size", "shutdown-drain-seconds");
-    /** The old -D properties of the removed options. */
-    static final List<String> REMOVED_PROPERTIES = List.of("scim.dispatch.queueCapacity", "scim.dispatch.blockWarnMs");
-    /** The old bulk batch size. It is now the default of the component setting users-bulk-batch-size. */
-    public static final String OLD_BULK_BATCH_SIZE = "scim.dispatch.bulkBatchSize";
+    /** The old -D properties that 3.0 removed. A node that sets one logs a WARN. */
+    static final List<String> REMOVED_PROPERTIES = List.of("scim.dispatch.queueCapacity", "scim.dispatch.blockWarnMs",
+        "scim.dispatch.threads", "scim.http.maxConcurrent", "scim.roles.refreshDelaySeconds",
+        "scim.dispatch.bulkBatchSize");
 
     private static final Logger LOGGER = Logger.getLogger(NodeSettings.class);
     private static final String OPTION_PREFIX = "spi-events-listener-scim-";
@@ -82,25 +81,17 @@ public record NodeSettings(int dispatchThreads, int httpMaxConcurrent, int roleR
     }
 
     /**
-     * Reads the settings: the option, then the old {@code -D} property, then
-     * the default. Throws {@link IllegalArgumentException} on a value that is
+     * Reads the settings: the option, else the default. Throws {@link IllegalArgumentException} on a value that is
      * not a whole number greater than zero.
      *
      * @param option reads an option by its short name, for example {@code dispatch-threads}
-     * @param property reads a system property
+     * @param property reads a system property, to warn about a removed {@code -D} property
      */
     public static NodeSettings read(UnaryOperator<String> option, UnaryOperator<String> property) {
         var summary = new StringJoiner(", ", "SCIM node settings: ", "");
-        int threads = read(option, property, summary, DISPATCH_THREADS, "scim.dispatch.threads", false, 8);
-        int http = read(option, property, summary, HTTP_MAX_CONCURRENT, "scim.http.maxConcurrent", false, 32);
-        int roleDelay = read(option, property, summary, ROLE_REFRESH_DELAY_SECONDS, "scim.roles.refreshDelaySeconds", false, 60);
-
-        String oldBatch = property.apply(OLD_BULK_BATCH_SIZE);
-        if (oldBatch != null) {
-            toInt("-D" + OLD_BULK_BATCH_SIZE, oldBatch, parse("-D" + OLD_BULK_BATCH_SIZE, oldBatch));
-            LOGGER.warnf("-D%s is deprecated. Set the component setting users-bulk-batch-size. "
-                + "A component without users-bulk-batch-size still uses the -D value.", OLD_BULK_BATCH_SIZE);
-        }
+        int threads = read(option, summary, DISPATCH_THREADS, 8);
+        int http = read(option, summary, HTTP_MAX_CONCURRENT, 32);
+        int roleDelay = read(option, summary, ROLE_REFRESH_DELAY_SECONDS, 60);
         for (String name : REMOVED_OPTIONS) {
             if (option.apply(name) != null) {
                 LOGGER.warnf("The option %s%s was removed in 3.0 and has no effect. See docs/upgrading-to-3.0.md.",
@@ -131,15 +122,7 @@ public record NodeSettings(int dispatchThreads, int httpMaxConcurrent, int roleR
         return new NodeSettings(threads, http, roleDelay, Set.copyOf(ignored), summary.toString());
     }
 
-    /** The old -D batch size, read with the same rules as at startup, or {@code dflt} when it is not set. */
-    public static int oldBulkBatchSize(int dflt) {
-        String value = System.getProperty(OLD_BULK_BATCH_SIZE);
-        String name = "-D" + OLD_BULK_BATCH_SIZE;
-        return value == null ? dflt : toInt(name, value, parse(name, value));
-    }
-
-    private static int read(UnaryOperator<String> option, UnaryOperator<String> property, StringJoiner summary,
-            String name, String oldProperty, boolean oldIsMillis, int dflt) {
+    private static int read(UnaryOperator<String> option, StringJoiner summary, String name, int dflt) {
         String value = option.apply(name);
         int result;
         String source;
@@ -147,12 +130,6 @@ public record NodeSettings(int dispatchThreads, int httpMaxConcurrent, int roleR
             String label = "option " + OPTION_PREFIX + name;
             result = toInt(label, value, parse(label, value));
             source = "option";
-        } else if ((value = property.apply(oldProperty)) != null) {
-            long parsed = parse("-D" + oldProperty, value);
-            // The old property is in milliseconds. Round up, so a small value does not become zero.
-            result = toInt("-D" + oldProperty, value, oldIsMillis ? (parsed + 999) / 1000 : parsed);
-            source = "old -D property";
-            LOGGER.warnf("-D%s is deprecated. Use the option %s%s.", oldProperty, OPTION_PREFIX, name);
         } else {
             result = dflt;
             source = "default";

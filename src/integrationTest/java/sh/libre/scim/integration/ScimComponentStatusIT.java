@@ -40,7 +40,7 @@ class ScimComponentStatusIT extends IntegrationTestBase {
     void theStatusShowsTheLastSyncAndReconcile() throws Exception {
         stubScimUserCreateOk();
         stubScimUserUpdateOk();
-        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-refresh", "true"));
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("sync-export", "true"));
         String componentId = scimComponent(r.realm()).getId();
 
         var before = status(r.name(), componentId);
