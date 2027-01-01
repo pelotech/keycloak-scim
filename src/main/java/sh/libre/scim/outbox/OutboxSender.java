@@ -39,7 +39,7 @@ public final class OutboxSender {
     /** The most rows that one pass reads for one component. */
     static final int BATCH_SIZE = 100;
     /** Failed tries before a row becomes failed. */
-    static final int MAX_ATTEMPTS = 10;
+    static final int MAX_ATTEMPTS = Integer.getInteger("scim.outbox.maxAttempts", 10);
     /**
      * The poll delay while rows wait for their coalesce time, and the longest
      * delay when there are none. After a pass that sent rows, the next pass
@@ -84,6 +84,10 @@ public final class OutboxSender {
         instance = new OutboxSender(factory, NodeSettings.require().dispatchThreads());
         instance.poller.start();
         LOGGER.infof("SCIM outbox sender started (node %s)", OutboxLease.NODE);
+        if (System.getProperty("scim.outbox.maxAttempts") != null) {
+            LOGGER.warnf("Test aid -Dscim.outbox.maxAttempts=%d is set: outbox rows fail after that many sends. "
+                + "Leave it unset in production.", MAX_ATTEMPTS);
+        }
     }
 
     /** Stops the sender and gives back its leases. A send in progress may end; its rows stay if it does not. */
@@ -132,19 +136,28 @@ public final class OutboxSender {
         }
     }
 
-    /** The ready rows of one component, also those in their backoff, or 0 when the sender has not started. */
-    public static long pendingRows(String componentId) {
+    /** How long the metrics reuse one count, so that a scrape costs at most one query in this time. */
+    static final long COUNTS_TTL_MS = 5_000;
+    private static volatile OutboxStore.Counts cachedCounts = new OutboxStore.Counts(0, 0, null);
+    private static volatile long cachedAt;
+
+    /**
+     * The rows of all components, for the metrics. It reuses one count for
+     * {@link #COUNTS_TTL_MS}. Before the sender starts, or when the count
+     * fails, it gives the last count.
+     */
+    public static OutboxStore.Counts counts() {
         var local = instance;
-        if (local == null) {
-            return 0;
+        long now = System.currentTimeMillis();
+        if (local != null && now - cachedAt >= COUNTS_TTL_MS) {
+            cachedAt = now;
+            try {
+                cachedCounts = KeycloakModelUtils.runJobInTransactionWithResult(local.factory, s -> store(s).counts());
+            } catch (RuntimeException e) {
+                LOGGER.debugf(e, "SCIM outbox: could not count the rows");
+            }
         }
-        try {
-            return KeycloakModelUtils.runJobInTransactionWithResult(local.factory,
-                s -> store(s).counts(componentId).ready());
-        } catch (RuntimeException e) {
-            LOGGER.debugf(e, "SCIM outbox: could not count the rows");
-            return 0;
-        }
+        return cachedCounts;
     }
 
     private void wake() {
@@ -206,27 +219,31 @@ public final class OutboxSender {
      * @param attempts the failed tries so far of each key, the most of its rows
      * @param bulkCreate whether the component sends user creates in /Bulk requests
      */
-    private record Batch(List<OutboxWork.Send> sends, int coalesceSeconds, boolean bulkCreate,
-            Map<OutboxWork.Key, Integer> attempts) {}
+    private record Batch(List<OutboxWork.Send> sends, boolean bulkCreate, Map<OutboxWork.Key, Integer> attempts) {}
 
     private Found sendComponent(String realmId, String componentId) {
         long now = clock.getAsLong();
         Batch batch = KeycloakModelUtils.runJobInTransactionWithResult(factory, s -> {
             var realm = s.realms().getRealm(realmId);
             var component = realm == null ? null : realm.getComponent(componentId);
-            var rows = store(s).ready(componentId, now, BATCH_SIZE);
             if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                 // The foreign keys remove the rows of a removed component. This only covers the time until then.
-                return new Batch(List.of(), 0, false, Map.of());
+                return null;
             }
+            var settings = ScimSettings.of(component);
+            // A membership row waits groups-coalesce-seconds, so that one PATCH carries more changes. The
+            // query leaves out the rows that still wait, so they do not fill the batch and hold back the rest.
+            var rows = store(s).ready(componentId, now, now - settings.groupsCoalesceSeconds() * 1000L, BATCH_SIZE);
             var attempts = new HashMap<OutboxWork.Key, Integer>();
             rows.forEach(r -> attempts.merge(OutboxWork.Key.of(r), r.getAttempts(), Math::max));
-            var settings = ScimSettings.of(component);
-            return new Batch(OutboxWork.collapse(rows), settings.groupsCoalesceSeconds(), settings.usersBulkCreate(),
-                attempts);
+            return new Batch(OutboxWork.collapse(rows), settings.usersBulkCreate(), attempts);
         });
-        if (batch.sends().isEmpty()) {
+        if (batch == null) {
             return Found.NOTHING;
+        }
+        if (batch.sends().isEmpty()) {
+            // The component has due rows, and all of them wait for their coalesce time.
+            return Found.WAITING;
         }
         var creates = new ArrayList<OutboxWork.Upsert>();
         var upserts = new ArrayList<OutboxWork.Send>();
@@ -240,16 +257,8 @@ public final class OutboxSender {
                     && ScimOutboxRow.CREATE.equals(u.op()) -> creates.add(u);
                 case OutboxWork.Upsert u -> upserts.add(u);
                 case OutboxWork.Delete d -> deletes.add(d);
-                case OutboxWork.Members m -> {
-                    // The rows wait groups-coalesce-seconds after the first one, so that one PATCH carries more changes.
-                    if (m.oldestCreatedAt() + batch.coalesceSeconds() * 1000L <= now) {
-                        members.add(m);
-                    }
-                }
+                case OutboxWork.Members m -> members.add(m);
             }
-        }
-        if (creates.isEmpty() && upserts.isEmpty() && members.isEmpty() && deletes.isEmpty()) {
-            return Found.WAITING;
         }
         var bulk = creates.isEmpty() ? CompletableFuture.completedFuture(null)
             : CompletableFuture.runAsync(() -> sendBulk(realmId, componentId, creates, batch.attempts()), workers.get(0));

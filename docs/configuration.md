@@ -643,7 +643,8 @@ send first. A sync, the reconciler, and Send now do not use the outbox.
   another node takes them. A lease that is not renewed for 60 s is free.
 - After a pass that sent rows, the next pass starts at once. While rows
   only wait for `groups-coalesce-seconds`, the sender looks each second,
-  and up to each 5 s when there are none. A commit on the node that
+  and up to each 5 s when there are none. A membership row that still
+  waits is not read, so it does not hold back the other rows. A commit on the node that
   holds the lease wakes it at once.
 - The rows of one user or group become one send, from the Keycloak state
   at send time. One resource goes to one of the `dispatch-threads`
@@ -653,7 +654,7 @@ send first. A sync, the reconciler, and Send now do not use the outbox.
   in `/Bulk` requests. See [Bulk creates](#bulk-creates).
 - A send gets three tries. After that, the rows wait: 1 s, 2 s, 4 s, and
   so on, up to 5 minutes. After 10 failed sends, the rows are `failed`,
-  and no pass sends them again. An error inside the plugin that is only
+  and no pass sends them again. See [Failed outbox rows](#failed-outbox-rows). An error inside the plugin that is only
   logged counts as sent, as before.
 - While a resource cannot be sent, the sender keeps only the rows that
   change the result, so that the table does not grow with each change.
@@ -1563,8 +1564,8 @@ The caller needs an admin API token that may view the realm's users.
                     "result": "users: 0 unmapped, 1 gone; groups: 0 unmapped, 0 gone, 0 with other members"},
  "lastRoleRefresh": {"at": "2026-01-01T09:30:41Z",
                      "result": "finished: 0 imported users, 120 updated users, 0 removed users, 0 users failed sync"},
- "node": {"pendingAsyncWork": 0, "pendingComponentWork": 0,
-          "serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
+ "outbox": {"ready": 0, "failed": 0, "holder": "kc-0-4f1a..."},
+ "node": {"serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
             "bulk.maxPayloadSize": 1048576, "patch.supported": true,
             "filter.supported": true, "filter.maxResults": 200,
             "etag.supported": false, "expiresAt": "2026-01-01T10:30:00Z"}}}
@@ -1588,15 +1589,16 @@ these parts, so each node gives the same answer:
   refresh visited every user, or `stopped:` when it stopped early, for
   example at a node stop. A refresh that another run refused is not
   stored.
+- `outbox`: the [outbox](#the-outbox) rows of the component. `ready`
+  counts the rows that wait to be sent, also the rows that wait for
+  their backoff. `failed` counts the rows that the sender no longer
+  sends; see [Failed outbox rows](#failed-outbox-rows).
+  `oldestAgeSeconds` is the age of the oldest ready row, and is left
+  out when there is none. `holder` is the node that sends the rows, and
+  is left out when no node holds a lease that is not stale.
 
 The `node` part is the memory of the node that answers:
 
-- `pendingAsyncWork`: the SCIM sends that wait on this node, for all
-  components. It is the same value as the `keycloak_scim_async_pending`
-  gauge, without the running role refreshes.
-- `pendingComponentWork`: the part of `pendingAsyncWork` that is for
-  this component. A reconcile pass from the endpoint is not in it: the
-  request waits for its sends.
 - `roleRefresh`: the role refresh state of this component on this node:
   `SCHEDULED`, `RUNNING` or `RUNNING_AGAIN`. It is left out when idle.
 - `serviceProviderConfig`: the fields that this node read from the
@@ -1607,6 +1609,41 @@ The `node` part is the memory of the node that answers:
   See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 
 A component ID that is not a SCIM provider component gives `404`.
+
+3.0 removed `node.pendingAsyncWork` and `node.pendingComponentWork`. Use
+`outbox.ready` instead.
+
+### Failed outbox rows
+
+After 10 failed sends, the rows of a resource are `failed`, and the
+sender no longer sends them. Two routes show them and send them again.
+A component ID that is not a SCIM provider component gives `404`.
+
+`GET /admin/realms/{realm}/scim/components/{componentId}/outbox/failed?first=0&max=100`
+lists the failed rows, oldest first. It sends no SCIM request. The
+caller needs a token that may view the realm's users. `max` is 1 to
+1000, and 100 when it is not given.
+
+```json
+[{"id": 4711, "type": "User", "resourceId": "5e0a...", "op": "create",
+  "attempts": 10, "lastError": "InvalidResponseFromScimEndpointException: ...",
+  "createdAt": "2027-01-01T10:00:00Z"}]
+```
+
+- `type` is `User`, `Group`, `Members` (the membership changes of the
+  group `resourceId`; `memberId` is the user), or `LdapGroups` (the
+  groups of the LDAP user `resourceId`).
+- `lastError` is the error of the last send, cut to 1000 characters.
+
+`POST /admin/realms/{realm}/scim/components/{componentId}/outbox/retry`
+sets all failed rows of the component back to ready, with a new count
+of tries. With `?type=User&resourceId=...`, it sets only the rows of
+that resource. Give both or neither. The caller needs a token that may
+manage the realm's users. The answer is `{"retried": 3}`, and the
+sender looks for the rows at once.
+
+Fix the cause first, for example the server's answer in `lastError`.
+Else the rows fail again after 10 more sends.
 
 ### Test the connection
 
@@ -1882,6 +1919,8 @@ cost almost nothing and show nowhere.
 | --- | --- | --- | --- |
 | `keycloak_scim_requests_seconds_count`, `_sum`, `_max` | Timer | `realm`, `component`, `resource`, `operation`, `outcome` | SCIM operations sent to the SCIM server. One sample covers one operation, with its retries and its token refresh. |
 | `keycloak_scim_async_pending` | Gauge | none | Async SCIM work that is queued or running: the role refreshes that run on this node, and, for the whole cluster, the outbox rows whose time has come. A role refresh that waits for its delay does not count, and neither does an outbox row that waits for its next try. |
+| `keycloak_scim_outbox_rows` | Gauge | `state` (`ready` or `failed`) | The [outbox](#the-outbox) rows of all components, from the database, so each node gives the same value. A `failed` row needs an admin: see [Failed outbox rows](#failed-outbox-rows). The value can be up to 5 s old. |
+| `keycloak_scim_outbox_oldest_age_seconds` | Gauge | none | The age of the oldest ready outbox row, or 0 when there is none. A value that keeps rising means that the SCIM server does not take the changes. The value can be up to 5 s old. |
 | `keycloak_scim_drift_resources` | Gauge | `realm`, `component`, `resource`, `kind` | What the last complete drift check on this node found. `kind` is `unmapped`, `gone`, or `members_differ`. See [Detect drift](#detect-drift). |
 | `keycloak_scim_conflicts_total` | Counter | `realm`, `component`, `resource` | PUTs and PATCHes that got `412`, because the resource changed on the SCIM server. Only with `replace-if-match=true` or `patch-if-match=true`. See [Changes made on the server](#changes-made-on-the-server). |
 | `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create`, `bulk_replace`, `bulk_delete`, or `bulk_deactivate`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
@@ -2004,6 +2043,7 @@ Test aids and test settings. Leave them unset in production.
 | Property | Default | Where used | Description |
 | --- | --- | --- | --- |
 | `scim.sync.lease.simulateCrash` | `false` | `ScimSync` | Test aid. When `true`, a sync run takes its lease and then behaves as a crashed holder: no heartbeat, no release. Later syncs of that component are refused for 120 seconds, and a run longer than that can overlap the next one. The plugin logs a warning on every sync while it is set. Leave it unset in production. |
+| `scim.outbox.maxAttempts` | `10` | `OutboxSender` | Test aid. The failed sends after which outbox rows become `failed`. An integration test sets it low, so that it does not wait minutes for the backoff. The plugin logs a warning at startup while it is set. Leave it unset in production. |
 | `scim.sync.lease.simulateCrashAgeSeconds` | `0` | `ScimSync` | Test aid, used only with `scim.sync.lease.simulateCrash`. The crashed run records its last renewal this many seconds in the past, so its lease goes stale sooner. An integration test uses it to avoid a 120-second wait. Leave it unset in production. |
 | `keycloak.image` | `quay.io/keycloak/keycloak:26.5.7` | integration and performance tests | Overrides the Keycloak base image. The `integrationTestImage` task builds the test image from it once per run: it adds the plugin JAR and runs the Keycloak build step, so each test container starts with `start --optimized`. The CI matrix uses this to verify both the oldest supported and the latest tested release. Not relevant to production. |
 | `it.roles.refreshDelaySeconds` | `86400` (`1` in `performanceTest`) | integration and performance tests | Sets the old `-Dscim.roles.refreshDelaySeconds` on the shared test Keycloak. The long default keeps a role refresh from one test out of later tests. Not relevant to production. |

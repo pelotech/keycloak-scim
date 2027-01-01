@@ -32,7 +32,7 @@ public final class OutboxLease {
     /** How often the sender renews a lease that it holds. */
     static final long RENEW_MS = 10_000;
     /** A lease not renewed for this long is free for another node. */
-    static final long STALE_MS = 60_000;
+    public static final long STALE_MS = 60_000;
     /** A holder stops sending when its last renewal is this old. 15 s before another node may take over. */
     static final long FENCE_MS = 45_000;
 
@@ -111,7 +111,7 @@ public final class OutboxLease {
                 .setParameter("node", NODE)
                 .executeUpdate());
         } catch (RuntimeException e) {
-            LOGGER.debugf(e, "SCIM outbox: could not give back the leases; they go stale in %d s", STALE_MS / 1000);
+            LOGGER.warnf(e, "SCIM outbox: could not give back the leases; they go stale in %d s", STALE_MS / 1000);
         }
         held.clear();
     }

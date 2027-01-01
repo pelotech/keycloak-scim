@@ -22,7 +22,10 @@ If you upgrade from 1.11 or earlier, read
    environment variables, and the `-D` properties
    `scim.dispatch.queueCapacity` and `scim.dispatch.blockWarnMs`. See
    [The in-memory queues are removed](#the-in-memory-queues-are-removed).
-4. **Upgrade all nodes together.** A 2.x node sends admin changes inside
+4. **Find the tools that read the status route.** `node.pendingAsyncWork`
+   and `node.pendingComponentWork` are removed. See
+   [The status shows the outbox](#the-status-shows-the-outbox).
+5. **Upgrade all nodes together.** A 2.x node sends admin changes inside
    the request, and a 3.0 node writes them to the outbox. With both
    versions on one database, the two paths can send one user in the
    wrong order.
@@ -99,3 +102,18 @@ transaction. So a stopping node has nothing to send first.
   sync.
 - An LDAP import no longer blocks when the SCIM server is slow. It
   writes rows, and the table grows until the server catches up.
+
+## The status shows the outbox
+
+The status route (`GET .../scim/components/{id}/status`) has a new
+`outbox` part: the `ready` and `failed` rows of the component, the age
+of the oldest ready row, and the node that sends them. The database
+gives the values, so each node gives the same answer.
+
+- `node.pendingAsyncWork` and `node.pendingComponentWork` are removed.
+  Use `outbox.ready`.
+- New routes list the failed rows and send them again. See
+  [Failed outbox rows](configuration.md#failed-outbox-rows).
+- New metrics: `keycloak_scim_outbox_rows{state}` and
+  `keycloak_scim_outbox_oldest_age_seconds`. Alert on failed rows, and
+  on an oldest age that keeps rising.

@@ -280,7 +280,8 @@ deferred until a concrete identity provider needs it.
   admin and account events, the LDAP mapper, and bulk creates. 3.0
   removed `admin-on-failure`, the in-memory queues, the shutdown drain,
   and their node options.
-  Open in 3.0: the status, the routes for failed rows, and the perf test. The first plan text follows. Write each
+  The status, the routes for failed rows, and the outbox metrics are
+  done too. Open in 3.0: the perf test. The first plan text follows. Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A
   change then survives a crash, the shutdown drain is no longer needed,
@@ -304,6 +305,13 @@ deferred until a concrete identity provider needs it.
   also for a user that did not change. The send of an unchanged user's
   groups costs one read and no request. The perf test measures the
   cost.
+- **Waiting membership rows hold back a pass.** _Done_ in 3.0. A pass
+  read the 100 oldest ready rows of a component. When they were all
+  membership rows that waited for `groups-coalesce-seconds`, newer
+  rows waited behind them. The read now leaves out the membership rows
+  that still wait.
+- **A failed lease release logs only at debug.** _Done_ in 3.0: it
+  logs a WARN. The leases then go stale after 60 s.
 - **A held lease after a crash.** _Open, by design._ A node that stops
   without giving back its leases holds them for 60 s, so the rows of its
   components wait that long.
@@ -473,7 +481,8 @@ deferred until a concrete identity provider needs it.
   the `/ServiceProviderConfig` fields it read.
 - **Pending work for each component.** _Done_ in 2.5. The status shows
   `pendingComponentWork` next to the node total. It is still the work
-  of the node that answers.
+  of the node that answers. 3.0 replaced both with the `outbox` part,
+  from the database, so each node gives the same values.
 - **The status shows one node's `/ServiceProviderConfig`.** _Open._
   Each node reads the document on its own, at its own time. Two nodes
   can show different values for up to one hour after the server

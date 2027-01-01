@@ -32,6 +32,7 @@ ScimMetricsIT 2
 ScimMissingMappingIT 33
 ScimMultiTenancyIT 10
 ScimOidcAuthIT 14
+ScimOutboxFailedIT 60
 ScimOutboxIT 25
 ScimPagedRefreshIT 32
 ScimPagedRefreshTimeoutIT 43

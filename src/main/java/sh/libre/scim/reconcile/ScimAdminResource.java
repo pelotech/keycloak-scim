@@ -11,6 +11,7 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 import org.keycloak.component.ComponentModel;
+import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 
@@ -24,6 +25,9 @@ import sh.libre.scim.core.ConnectionTest;
 import sh.libre.scim.core.DriftCheck;
 import sh.libre.scim.core.DriftRepair;
 import sh.libre.scim.core.SendNow;
+import sh.libre.scim.jpa.ScimOutboxRow;
+import sh.libre.scim.outbox.OutboxSender;
+import sh.libre.scim.outbox.OutboxStore;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -155,6 +159,92 @@ public class ScimAdminResource {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
         return Response.ok(ComponentStatus.read(session, componentId)).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** The most failed rows that one page of the failed route gives. */
+    static final int MAX_FAILED_PAGE = 1000;
+
+    /**
+     * One failed outbox row.
+     *
+     * @param memberId the user of a membership row, or null
+     * @param createdAt when the Keycloak change wrote the row, ISO 8601
+     */
+    public record FailedRow(long id, String type, String resourceId, String op, String memberId, int attempts,
+                            String lastError, String createdAt) {}
+
+    /**
+     * The failed outbox rows of a component, oldest first: the rows that the
+     * sender no longer sends after 10 failed tries. Sends no SCIM request.
+     *
+     * <p>Route: {@code GET /admin/realms/{realm}/scim/components/{componentId}/outbox/failed?first=0&max=100}.
+     */
+    @GET
+    @Path("components/{componentId}/outbox/failed")
+    public Response failedRows(@PathParam("componentId") String componentId, @QueryParam("first") Integer first,
+                               @QueryParam("max") Integer max) {
+        requireViewUsers.run();
+        if (!isScimComponent(componentId)) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        int from = first == null ? 0 : first;
+        int size = max == null ? 100 : max;
+        if (from < 0 || size < 1 || size > MAX_FAILED_PAGE) {
+            return error(Response.Status.BAD_REQUEST,
+                "first must be 0 or more, and max from 1 to " + MAX_FAILED_PAGE);
+        }
+        var rows = outbox().failed(componentId, from, size).stream()
+            .map(r -> new FailedRow(r.getId(), r.getType(), r.getResourceId(), r.getOp(), r.getMemberId(),
+                r.getAttempts(), r.getLastError(), java.time.Instant.ofEpochMilli(r.getCreatedAt()).toString()))
+            .toList();
+        return Response.ok(rows).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    /** @param retried the failed rows set back to ready */
+    public record RetryResponse(int retried) {}
+
+    /**
+     * Sets the failed outbox rows of a component back to ready, so the
+     * sender sends them again with a new count of tries. With {@code type}
+     * and {@code resourceId}, only the rows of that resource.
+     *
+     * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/outbox/retry?type=User&resourceId=...}.
+     */
+    @POST
+    @Path("components/{componentId}/outbox/retry")
+    public Response retryFailed(@PathParam("componentId") String componentId, @QueryParam("type") String type,
+                                @QueryParam("resourceId") String resourceId) {
+        requireManageUsers.run();
+        if (!isScimComponent(componentId)) {
+            return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
+        }
+        if ((type == null) != (resourceId == null)) {
+            return error(Response.Status.BAD_REQUEST, "give both type and resourceId, or neither");
+        }
+        if (type != null && !OUTBOX_TYPES.contains(type)) {
+            return error(Response.Status.BAD_REQUEST, "type must be one of " + OUTBOX_TYPES);
+        }
+        int retried = type == null ? outbox().retry(componentId) : outbox().retry(componentId, type, resourceId);
+        if (retried > 0) {
+            // After the commit, so the sender of this node finds the rows.
+            session.getTransactionManager().enlistAfterCompletion(new org.keycloak.models.AbstractKeycloakTransaction() {
+                @Override protected void commitImpl() { OutboxSender.wakeUp(); }
+                @Override protected void rollbackImpl() { }
+            });
+        }
+        return Response.ok(new RetryResponse(retried)).type(MediaType.APPLICATION_JSON).build();
+    }
+
+    private static final List<String> OUTBOX_TYPES = List.of(
+        ScimOutboxRow.USER, ScimOutboxRow.GROUP, ScimOutboxRow.MEMBERS, ScimOutboxRow.LDAP_GROUPS);
+
+    private boolean isScimComponent(String componentId) {
+        var component = realm.getComponent(componentId);
+        return component != null && ScimStorageProviderFactory.ID.equals(component.getProviderId());
+    }
+
+    private OutboxStore outbox() {
+        return new OutboxStore(session.getProvider(JpaConnectionProvider.class).getEntityManager());
     }
 
     /**
