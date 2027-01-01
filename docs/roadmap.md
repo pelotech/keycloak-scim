@@ -64,7 +64,8 @@ guide.
 4. **Split `ScimClient` again.** See [Code quality](#code-quality). It
    has about 1,870 lines. The replace path (If-Match, the PATCH diff,
    and the chain of group PATCHes) is the most complex part.
-5. **Close the open hardening items.**
+5. **Close the open hardening items.** _Done_ in 3.0. The new limits
+   that these items found are in their sections, as _Open._
    - [The status shows one node's
      `/ServiceProviderConfig`](#performance--observability).
    - [`If-Match` on member PATCHes](#scim-protocol-features).
@@ -450,8 +451,14 @@ deferred until a concrete identity provider needs it.
   server's pages with pages of the mappings. When the two orders
   differ, it falls back to memory, with a note.
 - **The drift check of a server that does not sort uses memory in
-  proportion to its size.** _Open._ Pages without a sort can skip or
-  repeat a resource, so a merge is not safe.
+  proportion to its size.** _Done_ in 3.0. The check reads the
+  server's list first, and sorts it in runs of at most 50,000 ids on
+  disk. Then it merges the sorted runs with the mapping rows, and a
+  repeated resource counts once. Pages without a sort can still skip a
+  resource, so the note to run the check again stays.
+- **The drift check opens one file for each run.** _Open._ A server
+  with many millions of ids opens many files at once in the merge. A
+  merge in levels would fix it.
 - **The drift interval changes only on the node that saved it.**
   _Done_ in 2.5, for the drift check and the LDAP reconciler. Each
   node checks the SCIM components once a minute and schedules again a
