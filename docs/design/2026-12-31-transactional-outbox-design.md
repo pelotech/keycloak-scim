@@ -141,19 +141,33 @@ that.
 
 For each component whose lease its node holds, a worker:
 
-1. Reads at most `outbox-batch-size` (default 100) ready rows with
-   `NEXT_AT <= now`, oldest first.
+1. Reads at most 100 ready rows with `NEXT_AT <= now`, oldest first.
 2. Groups them by key. Each key waits at least `groups-coalesce-seconds`
    after its oldest `Members` row, as the group lane does today.
-3. Sends each key. User creates of one component with `users-bulk-create`
-   go in `/Bulk` requests, as the bulk lane does today.
+3. Sends each key, in three steps, each after the one before it ends:
+   user and group creates and replaces, then membership changes, then
+   deletes. So a membership PATCH finds the mapping of a user that the
+   same pass created. User creates of one component with
+   `users-bulk-create` go in `/Bulk` requests, as the bulk lane does
+   today.
 4. On success, deletes the rows of the key that it read (by `ID`). A row
    that a producer inserted during the send stays, so the next pass sends
-   again, with the newest state.
+   again, with the newest state. It also deletes the older rows of the key
+   that the send covers, such as a row that waits for its backoff. A delete
+   covers all older rows. An upsert covers the older upserts of the same or
+   a weaker op. A member send covers the older rows of the same members. Without this, an older member add is sent after
+   a newer remove. A group whose members come from LDAP sends each change
+   in order, so it would put the member back.
 5. On failure, sets `ATTEMPTS + 1`, `LAST_ERROR`, and `NEXT_AT` with
    exponential backoff, or the server's `Retry-After`. A `Retry-After`
    pauses all keys of that component, not only one call.
-   After `outbox-max-attempts` (default 10), the state is `failed`.
+   After 10 failed sends, the state is `failed`.
+
+A send uses the retry policy of a sync page: three tries, and a
+`Retry-After` of at most 5 s inside the call. The outbox backoff does
+the longer waits, so a worker thread does not sleep for up to 30 s on
+one call, as the lanes did. The batch size and the number of tries are
+constants, not settings.
 
 A commit on this node wakes its own worker, if this node holds the
 lease. Otherwise the holder polls: each second while it finds rows, and

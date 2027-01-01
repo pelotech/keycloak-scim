@@ -69,5 +69,7 @@ public class ScimReconcileResourceProviderFactory implements RealmResourceProvid
         // the caches, the database, the HTTP client and user storage. A factory without that order
         // can close after them, and then every queued task fails.
         ScimDispatcher.drainOnShutdown();
+        // The outbox rows stay in the database, so a stop only gives back the leases. It needs the database too.
+        sh.libre.scim.outbox.OutboxSender.stop();
     }
 }

@@ -269,13 +269,27 @@ deferred until a concrete identity provider needs it.
   sleeps on its thread for up to 30 s per attempt. Against a server
   that throttles each call, the lane can stall for minutes. A later
   change could pause the lane once for all its calls.
-- **A transactional outbox.** _Open, planned for 3.0._ Write each
+- **A transactional outbox.** _Partly done_ in 3.0: the table, the
+  sender with one lease for each component, and the internal events,
+  brokered logins, workflow steps, and collected membership changes.
+  Open in 3.0: admin events, the LDAP mapper, the bulk lane, the status,
+  and the routes for failed rows. The first plan text follows. Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A
   change then survives a crash, the shutdown drain is no longer needed,
   failed sends stay visible for an admin to retry, and coalescing
   across the cluster becomes a query. This changes the architecture, so
   it is for a major version.
+- **The outbox sends one component after the other.** _Open._ A pass
+  sends the due rows of each component whose lease the node holds, one
+  component at a time. A slow server delays the other components of the
+  node. Send the components in parallel if that matters.
+- **A held lease after a crash.** _Open, by design._ A node that stops
+  without giving back its leases holds them for 60 s, so the rows of its
+  components wait that long.
+- **Failed outbox rows.** _Open, planned for 3.0._ After 10 failed sends
+  the rows stay `failed` and no pass sends them. The status and a retry
+  route come with the outbox status work.
 - **Two admin changes to one user can arrive out of order.** _Open,
   planned with the outbox._ An admin change sends inside the request,
   before the commit. When two requests for the same user overlap, the
@@ -470,9 +484,10 @@ deferred until a concrete identity provider needs it.
   `POST .../scim/users/{userId}/send` and `.../scim/groups/{groupId}/send`
   send to each enabled SCIM component of the realm, and report each
   result.
-- **Coalescing across the cluster.** _Open, planned with the outbox._
-  Each node collects only its own membership changes today. The outbox
-  (see Resilience) makes this a query. Without it, it needs Infinispan.
+- **Coalescing across the cluster.** _Done_ in 3.0. The membership
+  changes of all nodes go into the outbox, and the node that holds the
+  component's lease sends them. `ScimGroupCoalesceClusterIT` checks that
+  opposite changes on two nodes converge with no changed sync.
 - **Redundant per-sync membership re-assertions (federated re-import
   loop).** _Done/Fixed._ `GroupAdapter.apply(GroupModel)` used to list
   a federated group's members during membership provisioning, through

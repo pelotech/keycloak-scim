@@ -20,7 +20,7 @@ public final class OutboxWork {
 
     /** The key of a resource: all rows of one key become one send. */
     public record Key(String componentId, String type, String resourceId) {
-        static Key of(ScimOutboxRow row) {
+        public static Key of(ScimOutboxRow row) {
             return new Key(row.getComponentId(), row.getType(), row.getResourceId());
         }
     }
@@ -90,6 +90,36 @@ public final class OutboxWork {
         return rows.stream().map(ScimOutboxRow::getOp)
             .min(Comparator.comparingInt(op -> STRENGTH.indexOf(op) < 0 ? STRENGTH.size() : STRENGTH.indexOf(op)))
             .orElseThrow();
+    }
+
+    /**
+     * The rows of the key, older than the last row of {@code sent}, that a
+     * successful {@code sent} makes redundant. Each send reads the state of
+     * the time of the send, so it covers an older row that would send the same
+     * or less: a delete covers all, an upsert covers the upserts of the same or
+     * a weaker op, a member send covers the rows of the same members. A row
+     * newer than the sent rows stays.
+     */
+    public static List<Long> coveredBy(Send sent, List<ScimOutboxRow> keyRows) {
+        long last = java.util.Collections.max(sent.rowIds());
+        var ids = Set.copyOf(sent.rowIds());
+        java.util.function.Predicate<ScimOutboxRow> covers = switch (sent) {
+            case Delete d -> r -> true;
+            case Upsert u -> r -> !ScimOutboxRow.DELETE.equals(r.getOp()) && rank(r.getOp()) >= rank(u.op());
+            case Members m -> {
+                var users = m.changes().stream().map(Change::userId).collect(java.util.stream.Collectors.toSet());
+                yield r -> users.contains(r.getMemberId());
+            }
+        };
+        return keyRows.stream()
+            .filter(r -> r.getId() < last && !ids.contains(r.getId()) && covers.test(r))
+            .map(ScimOutboxRow::getId)
+            .toList();
+    }
+
+    private static int rank(String op) {
+        int i = STRENGTH.indexOf(op);
+        return i < 0 ? STRENGTH.size() : i;
     }
 
     /**

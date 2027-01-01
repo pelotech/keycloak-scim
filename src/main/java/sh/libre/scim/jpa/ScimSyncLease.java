@@ -67,6 +67,14 @@ public class ScimSyncLease {
     @Column(name = "LAST_ROLE_REFRESH_RESULT", length = 1000)
     private String lastRoleRefreshResult;
 
+    /** The node that sends the outbox rows of the component, or null. See {@code OutboxLease}. */
+    @Column(name = "OUTBOX_HOLDER")
+    private String outboxHolder;
+
+    /** Epoch milliseconds of the last outbox lease renewal, or null. */
+    @Column(name = "OUTBOX_RENEWED_AT")
+    private Long outboxRenewedAt;
+
     public String getComponentId() {
         return componentId;
     }

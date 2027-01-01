@@ -37,16 +37,18 @@ import org.testcontainers.containers.wait.strategy.Wait;
 
 /**
  * Group coalescing on two clustered Keycloak nodes that share one database
- * and one SCIM server. Each node coalesces only its own changes. The test
+ * and one SCIM server. Both nodes write their changes to the outbox, and the
+ * node that holds the component's outbox lease sends them all. The test
  * sends opposite membership changes for the same users to both nodes at the
- * same time. The final server state must equal Keycloak's state, at once or
- * after one changed sync (release 2.0 design, part 7, "Cluster").
+ * same time. The final server state must equal Keycloak's state, with no
+ * changed sync.
  *
  * <p>The sink applies each group request to a model of the server state, in
  * the order it applies them. Before it applies a request, it waits a random
- * time, as a slow network would. At the end, the test makes the order race
- * of the design happen on purpose: node A reads the database before node B
- * commits, and A's request arrives after B's. The changed sync must repair it.
+ * time, as a slow network would. At the end, the test tries the order race
+ * of 2.x on purpose: the sink holds node A's add, and node B removes the
+ * user while the add is held. With the outbox, B's remove is sent only after
+ * A's add, so the server still ends with Keycloak's members.
  */
 class ScimGroupCoalesceClusterIT extends IntegrationTestBase {
 
@@ -142,7 +144,8 @@ class ScimGroupCoalesceClusterIT extends IntegrationTestBase {
                 || body.path("Operations").findValues("value").toString().contains(held));
             if (hold) {
                 heldArrived.countDown();
-                otherApplied.await(30, TimeUnit.SECONDS);
+                // With the outbox, no other request of the group comes while this one is held.
+                otherApplied.await(5, TimeUnit.SECONDS);
             } else {
                 sleepMillis(ThreadLocalRandom.current().nextInt(NETWORK_DELAY_MAX_MS));
             }
@@ -254,11 +257,12 @@ class ScimGroupCoalesceClusterIT extends IntegrationTestBase {
                 races++;
             }
         }
+        assertEquals(0, races, "one sender for the group sends the changes in order, so no round needs a sync");
         assertTrue(requests * 3 <= changes,
             "coalescing sends far fewer group requests than changes: " + requests + " for " + changes);
 
-        // The race on purpose: node A reads u as a member and sends an add. The sink
-        // holds the add back. Node B then removes u, and the sink applies B's remove first.
+        // The 2.x race on purpose: the sink holds node A's add of u, and node B removes u
+        // meanwhile. The outbox sends B's remove only after the add, from the state then.
         String u = userIds.get(0);
         adminA.realm(realmName).users().get(u).leaveGroup(groupId);
         awaitScimIdle(nodeA);
@@ -278,12 +282,10 @@ class ScimGroupCoalesceClusterIT extends IntegrationTestBase {
             heldMember = null;
             otherApplied.countDown();
         }
-        assertTrue(!keycloakMembers(realmA, groupId, remoteIds).equals(serverMembers()),
-            "the forced race leaves the server with the stale member");
-        convergesOrIsRepaired(realmA, groupId, componentId, remoteIds, method + " forced race");
+        assertEquals(keycloakMembers(realmA, groupId, remoteIds), serverMembers(),
+            "the remove came after the held add, so the server has Keycloak's members");
         System.out.println("CLUSTER " + KEYCLOAK_IMAGE + " " + method + ": " + changes + " membership changes, "
-            + requests + " group requests from events, " + races + " of " + ROUNDS
-            + " random rounds needed the changed sync; the forced race happened and the changed sync repaired it");
+            + requests + " group requests from events; no round and not the held add needed a changed sync");
     }
 
     /**

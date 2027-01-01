@@ -159,26 +159,6 @@ class PendingChangesTest {
         verify(session.getTransactionManager(), never()).enlistAfterCompletion(any());
     }
 
-    @Test
-    void sendUpdatesUsersBeforeMembershipsAndContinuesAfterAFailure() {
-        var client = mock(ScimClient.class);
-        when(client.getComponentId()).thenReturn("c1");
-        var workerSession = workerSession(component(true, true), "u1", "u2");
-        var u1 = workerSession.users().getUserById(realm, "u1");
-        var u2 = workerSession.users().getUserById(realm, "u2");
-        doThrow(new InvalidResponseFromScimEndpointException(500, "boom"))
-            .when(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
-
-        PendingChanges.send(client, workerSession, linked("u1", Send.RECOVERY, "u2", Send.NO_RECOVERY),
-            List.of(new Membership("g1", "u1", true), new Membership("g2", "u2", false)));
-
-        var order = inOrder(client);
-        order.verify(client).replace(any(), eq(u1));
-        order.verify(client).replaceWithoutRecovery(u2);
-        order.verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
-        order.verify(client).patchGroupMembership(any(), eq("g2"), eq("u2"), eq(false));
-    }
-
     /** A realm with one SCIM component that collects membership changes and one that does not. */
     private static RealmModel realmWithCoalescing() {
         var r = mock(RealmModel.class);
@@ -282,89 +262,65 @@ class PendingChangesTest {
     }
 
     @Test
-    void onlyTheCoalescingComponentGetsGroupLaneItems() {
+    void theCoalescingComponentAlsoGetsTheAdminMembershipChangesFirst() {
         var r = realmWithCoalescing();
         PendingChanges.membership(session, r, "g1", "u1", true, false);
         PendingChanges.coalesce(session, r, "g2", "u2", false);
 
-        assertThat(PendingChanges.of(session, r).laneItems()).containsExactly(
-            new ScimGroupLane.Item("realm-1", "c-wait", "g2", "u2", false, 2),
-            new ScimGroupLane.Item("realm-1", "c-wait", "g1", "u1", true, 2));
+        assertThat(PendingChanges.of(session, r).rows()).containsExactly(
+            new PendingChanges.Row("c-wait", "Members", "g2", "remove", "u2"),
+            new PendingChanges.Row("c-wait", "Members", "g1", "add", "u1"),
+            new PendingChanges.Row("c-now", "Members", "g1", "add", "u1"));
     }
 
     @Test
-    void theGroupLaneSkipsUsersThatTheLdapMapperHandles() {
+    void theRowsSkipUsersThatTheLdapMapperHandles() {
         var r = realmWithCoalescing();
         PendingChanges.coalesce(session, r, "g1", "u1", true);
+        PendingChanges.membership(session, r, "g2", "u1", true, true);
         PendingChanges.handledByLdap(session, r, "u1");
 
-        assertThat(PendingChanges.of(session, r).laneItems()).isEmpty();
+        assertThat(PendingChanges.of(session, r).rows()).isEmpty();
     }
 
     @Test
-    void aRealmWithoutCoalescingHasNoGroupLaneItems() {
-        PendingChanges.membership(session, realm, "g1", "u1", true, false);
+    void eachSendModeIsAnOp() {
+        var r = realmWithUsers();
+        PendingChanges.membership(session, r, "g1", "u1", true, true);
+        PendingChanges.membership(session, r, "g2", "u2", false, true);
+        PendingChanges.brokeredLogin(session, r, "u3");
 
-        assertThat(pending().laneItems()).isEmpty();
+        assertThat(PendingChanges.of(session, r).rows()).containsExactly(
+            new PendingChanges.Row("c-users", "User", "u1", "replace", null),
+            new PendingChanges.Row("c-users", "User", "u2", "replace-only", null),
+            new PendingChanges.Row("c-users", "User", "u3", "if-changed", null));
     }
 
     @Test
-    void sendRespectsTheComponentsPropagationSettings() {
-        var client = mock(ScimClient.class);
-        when(client.getComponentId()).thenReturn("c1");
-        var workerSession = workerSession(component(false, true), "u1");
+    void aComponentThatIsOffGetsNoRows() {
+        var r = mock(RealmModel.class);
+        when(r.getId()).thenReturn("realm-1");
+        var off = scimComponent("c-off", "0");
+        off.getConfig().putSingle("enabled", "false");
+        when(r.getComponentsStream()).thenAnswer(i -> Stream.of(off));
+        PendingChanges.membership(session, r, "g1", "u1", true, false);
 
-        PendingChanges.send(client, workerSession, linked("u1", Send.RECOVERY, null, null),
-            List.of(new Membership("g1", "u1", true)));
-
-        verify(client, never()).replace(any(), any());
-        verify(client).patchGroupMembership(any(), eq("g1"), eq("u1"), eq(true));
+        assertThat(PendingChanges.of(session, r).rows()).isEmpty();
     }
 
-    @Test
-    void sendUpdatesABrokeredLoginOnlyIfChanged() {
-        var client = mock(ScimClient.class);
-        when(client.getComponentId()).thenReturn("c1");
-        var workerSession = workerSession(component(true, false), "u1");
-        var u1 = workerSession.users().getUserById(realm, "u1");
-
-        PendingChanges.send(client, workerSession, linked("u1", Send.IF_CHANGED, null, null), List.of());
-
-        verify(client).replaceIfChanged(u1);
-        verify(client, never()).replace(any(), any());
-    }
-
-    private static Map<String, Send> linked(String k1, Send v1, String k2, Send v2) {
-        var map = new java.util.LinkedHashMap<String, Send>();
-        map.put(k1, v1);
-        if (k2 != null) {
-            map.put(k2, v2);
-        }
-        return map;
-    }
-
-    private static ComponentModel component(boolean users, boolean groups) {
+    /** A realm with one SCIM component that sends users and no groups. */
+    private static RealmModel realmWithUsers() {
+        var r = mock(RealmModel.class);
+        when(r.getId()).thenReturn("realm-1");
         var model = new ComponentModel();
+        model.setProviderId(sh.libre.scim.storage.ScimStorageProviderFactory.ID);
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("propagation-user", Boolean.toString(users));
-        config.putSingle("propagation-group", Boolean.toString(groups));
+        config.putSingle("users-enabled", "true");
+        config.putSingle("groups-enabled", "false");
         model.setConfig(config);
-        model.setId("c1");
-        return model;
-    }
-
-    private KeycloakSession workerSession(ComponentModel component, String... userIds) {
-        var ws = mock(KeycloakSession.class);
-        var context = mock(KeycloakContext.class);
-        when(ws.getContext()).thenReturn(context);
-        when(context.getRealm()).thenReturn(realm);
-        when(realm.getComponent("c1")).thenReturn(component);
-        var users = mock(UserProvider.class);
-        when(ws.users()).thenReturn(users);
-        for (String id : userIds) {
-            when(users.getUserById(realm, id)).thenReturn(mock(UserModel.class));
-        }
-        return ws;
+        model.setId("c-users");
+        when(r.getComponentsStream()).thenAnswer(i -> Stream.of(model));
+        return r;
     }
 
     @Test

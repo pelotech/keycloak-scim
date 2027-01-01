@@ -132,4 +132,38 @@ class OutboxWorkTest {
         assertThat(OutboxStore.cut("short")).isEqualTo("short");
         assertThat(OutboxStore.cut("x".repeat(2000))).hasSize(ScimOutboxRow.ERROR_LENGTH);
     }
+
+    @Test
+    void aSentRemoveCoversAnOlderAddOfTheSameMemberOnly() {
+        member("g", "u1", ScimOutboxRow.ADD);
+        member("g", "u2", ScimOutboxRow.ADD);
+        var sent = member("g", "u1", ScimOutboxRow.REMOVE);
+        member("g", "u1", ScimOutboxRow.ADD); // added during the send
+        var send = new Members(new Key("c", "Members", "g"), List.of(new Change("u1", false)), List.of(sent.getId()), 0);
+
+        assertThat(OutboxWork.coveredBy(send, rows)).containsExactly(1L);
+    }
+
+    @Test
+    void aSentUpsertCoversOlderUpsertsOfTheSameOrAWeakerOp() {
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.CREATE);
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.REPLACE);
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.IF_CHANGED);
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.DELETE);
+        var sent = row(ScimOutboxRow.USER, "u", ScimOutboxRow.REPLACE);
+        var send = new Upsert(new Key("c", "User", "u"), ScimOutboxRow.REPLACE, List.of(sent.getId()));
+
+        assertThat(OutboxWork.coveredBy(send, rows)).containsExactly(2L, 3L);
+    }
+
+    @Test
+    void aSentDeleteCoversEveryOlderRow() {
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.CREATE);
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.REPLACE, null, ScimOutboxRow.FAILED);
+        var sent = row(ScimOutboxRow.USER, "u", ScimOutboxRow.DELETE);
+        row(ScimOutboxRow.USER, "u", ScimOutboxRow.REPLACE);
+        var send = new Delete(new Key("c", "User", "u"), List.of(sent.getId()));
+
+        assertThat(OutboxWork.coveredBy(send, rows)).containsExactly(1L, 2L);
+    }
 }

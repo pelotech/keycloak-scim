@@ -33,6 +33,7 @@ ScimMetricsIT 2
 ScimMissingMappingIT 33
 ScimMultiTenancyIT 10
 ScimOidcAuthIT 14
+ScimOutboxIT 25
 ScimPagedRefreshIT 32
 ScimPagedRefreshTimeoutIT 43
 ScimPropagationFromLdapIT 24

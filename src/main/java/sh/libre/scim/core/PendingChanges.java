@@ -19,14 +19,17 @@ import org.keycloak.models.RealmModel;
 import org.keycloak.models.utils.KeycloakModelUtils;
 
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.jpa.ScimOutboxRow;
+import sh.libre.scim.outbox.OutboxSender;
+import sh.libre.scim.outbox.OutboxStore;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
  * The SCIM work that Keycloak-internal changes caused in one session and one
  * realm. Internal events (for example a group join by an identity-provider
- * mapper or a workflow step) only record what changed. After the session's
- * transaction commits, the plugin sends each change once, on the worker pool.
+ * mapper or a workflow step) only record what changed. When the session's
+ * transaction commits, the changes go into the outbox in that transaction,
+ * and the outbox sender sends them after the commit.
  *
  * <p>A brokered login records the user too, because the identity provider's
  * data can change the user without any event. That send is skipped when the
@@ -38,7 +41,7 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * already sends their memberships.
  *
  * <p>A component with {@code groups-coalesce-seconds} above 0 gets its
- * membership changes through the group lane, after the commit. The admin
+ * membership changes through the outbox, which waits that long. The admin
  * path records its membership changes here for such a component.
  *
  * <p>Not thread-safe: a Keycloak session belongs to one thread.
@@ -66,11 +69,12 @@ public final class PendingChanges implements KeycloakTransaction {
 
     private final KeycloakSession session;
     private final String realmId;
-    /** Read when the first change is recorded, so the commit needs no database access. */
-    private final List<String> componentIds;
-    /** The components of {@link #componentIds} that collect membership changes, with their wait. */
-    private final Map<String, Integer> coalescing = new LinkedHashMap<>();
-    /** Membership changes that the admin path left to the group lane. Only the coalescing components get them. */
+    /** One enabled SCIM component: what it sends, and whether it collects membership changes. */
+    record Target(String componentId, boolean users, boolean groups, boolean coalescing) {}
+
+    /** Read when the first change is recorded. */
+    private final List<Target> targets;
+    /** Membership changes that the admin path left to the outbox. Only the coalescing components get them. */
     private final List<Membership> forLane = new ArrayList<>();
     private final Map<String, Membership> memberships = new LinkedHashMap<>();
     private final Map<String, Send> users = new LinkedHashMap<>();
@@ -79,15 +83,15 @@ public final class PendingChanges implements KeycloakTransaction {
     private PendingChanges(KeycloakSession session, RealmModel realm) {
         this.session = session;
         this.realmId = realm.getId();
-        this.componentIds = componentIds(realm);
-        realm.getComponentsStream()
-            .filter(m -> componentIds.contains(m.getId()))
-            .forEach(m -> {
+        this.targets = realm.getComponentsStream()
+            .filter(m -> ScimStorageProviderFactory.ID.equals(m.getProviderId()))
+            .map(m -> {
                 var s = ScimSettings.of(m);
-                if (s.groupsEnabled() && s.groupsCoalesceSeconds() > 0) {
-                    coalescing.put(m.getId(), s.groupsCoalesceSeconds());
-                }
-            });
+                return new Target(m.getId(), s.enabled() && s.usersEnabled(), s.enabled() && s.groupsEnabled(),
+                    s.groupsCoalesceSeconds() > 0);
+            })
+            .filter(t -> t.users() || t.groups())
+            .toList();
     }
 
     /** The enabled SCIM components of the realm that propagate users or groups. */
@@ -102,13 +106,18 @@ public final class PendingChanges implements KeycloakTransaction {
             .toList();
     }
 
-    /** The changes for this session and realm. Enlists the commit-time send on first use. */
+    /**
+     * The changes for this session and realm. On first use, enlists the
+     * write of the outbox rows before the commit, and the wake of the sender
+     * after it.
+     */
     static PendingChanges of(KeycloakSession session, RealmModel realm) {
         String key = ATTRIBUTE + realm.getId();
         var pending = session.getAttribute(key, PendingChanges.class);
         if (pending == null) {
             pending = new PendingChanges(session, realm);
             session.setAttribute(key, pending);
+            session.getTransactionManager().enlistPrepare(pending.writer());
             ScimDispatcher.enlistAfterUserCache(session, pending);
         }
         return pending;
@@ -249,18 +258,22 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     /**
-     * Sends a user at once, on the worker pool, only if its SCIM body changed.
-     * For a change whose transaction has already committed, such as a
-     * workflow step.
+     * Sends a user, only if its SCIM body changed. For a change whose
+     * transaction has already committed, such as a workflow step: the outbox
+     * rows go in a transaction of their own.
      */
     public static void sendIfChanged(KeycloakSession session, RealmModel realm, String userId) {
         var ids = componentIds(realm);
         if (ids.isEmpty()) {
             return;
         }
-        var users = Map.of(userId, Send.IF_CHANGED);
-        ScimDispatcher.submitToComponents(session.getKeycloakSessionFactory(), realm.getId(), ids,
-            (client, workerSession) -> send(client, workerSession, users, List.of()));
+        String realmId = realm.getId();
+        long now = System.currentTimeMillis();
+        KeycloakModelUtils.runJobInTransaction(session.getKeycloakSessionFactory(), s -> {
+            var store = new OutboxStore(s.getProvider(JpaConnectionProvider.class).getEntityManager());
+            ids.forEach(id -> store.add(realmId, id, ScimOutboxRow.USER, userId, ScimOutboxRow.IF_CHANGED, null, now));
+        });
+        OutboxSender.wakeUp();
     }
 
     private static Send stronger(Send a, Send b) {
@@ -336,85 +349,72 @@ public final class PendingChanges implements KeycloakTransaction {
         return result;
     }
 
-    /** The group lane changes for the coalescing components, in the order of the changes. */
-    List<ScimGroupLane.Item> laneItems() {
+    /** One outbox row. */
+    record Row(String componentId, String type, String resourceId, String op, String memberId) {}
+
+    /**
+     * The outbox rows for the recorded changes. A coalescing component also
+     * gets the membership changes that the admin path left to it, first,
+     * because they came first.
+     */
+    List<Row> rows() {
         var ldap = handledByLdap();
-        var changes = new ArrayList<>(forLane);
-        changes.addAll(memberships());
-        var items = new ArrayList<ScimGroupLane.Item>();
-        coalescing.forEach((componentId, seconds) -> changes.stream()
-            .filter(m -> !ldap.contains(m.userId()))
-            .forEach(m -> items.add(new ScimGroupLane.Item(realmId, componentId, m.groupId(), m.userId(),
-                m.isAdd(), seconds))));
-        return items;
+        var users = users();
+        var memberships = memberships();
+        var admin = forLane.stream().filter(m -> !ldap.contains(m.userId())).toList();
+        var rows = new ArrayList<Row>();
+        for (var target : targets) {
+            if (target.users()) {
+                users.forEach((userId, mode) -> rows.add(new Row(target.componentId(), ScimOutboxRow.USER, userId,
+                    switch (mode) {
+                        case RECOVERY -> ScimOutboxRow.REPLACE;
+                        case NO_RECOVERY -> ScimOutboxRow.REPLACE_ONLY;
+                        case IF_CHANGED -> ScimOutboxRow.IF_CHANGED;
+                    }, null)));
+            }
+            if (target.groups()) {
+                var changes = new ArrayList<Membership>();
+                if (target.coalescing()) {
+                    changes.addAll(admin);
+                }
+                changes.addAll(memberships);
+                changes.forEach(m -> rows.add(new Row(target.componentId(), ScimOutboxRow.MEMBERS, m.groupId(),
+                    m.isAdd() ? ScimOutboxRow.ADD : ScimOutboxRow.REMOVE, m.userId())));
+            }
+        }
+        return rows;
     }
 
+    /** Writes the rows in the Keycloak transaction, before it commits. */
+    private KeycloakTransaction writer() {
+        return new org.keycloak.models.AbstractKeycloakTransaction() {
+            @Override
+            protected void commitImpl() {
+                var rows = rows();
+                if (rows.isEmpty()) {
+                    return;
+                }
+                var store = new OutboxStore(session.getProvider(JpaConnectionProvider.class).getEntityManager());
+                long now = System.currentTimeMillis();
+                rows.forEach(r -> store.add(realmId, r.componentId(), r.type(), r.resourceId(), r.op(),
+                    r.memberId(), now));
+                wrote = true;
+            }
+
+            @Override
+            protected void rollbackImpl() {
+            }
+        };
+    }
+
+    private boolean wrote;
+
+    /** After the commit: the rows are in the outbox, so the sender of this node can look at once. */
     @Override
     public void commit() {
         done = true;
-        var memberships = memberships();
-        var users = users();
-        var items = laneItems();
-        if (memberships.isEmpty() && users.isEmpty() && items.isEmpty()) {
-            return;
-        }
-        var factory = session.getKeycloakSessionFactory();
-        var direct = componentIds.stream().filter(id -> !coalescing.containsKey(id)).toList();
-        if (!direct.isEmpty() && !(memberships.isEmpty() && users.isEmpty())) {
-            ScimDispatcher.submitToComponents(factory, realmId, direct,
-                (client, workerSession) -> send(client, workerSession, users, memberships));
-        }
-        if (!coalescing.isEmpty() && !users.isEmpty()) {
-            ScimDispatcher.submitToComponents(factory, realmId, List.copyOf(coalescing.keySet()),
-                (client, workerSession) -> send(client, workerSession, users, List.of()));
-        }
-        if (!items.isEmpty()) {
-            var lane = ScimGroupLane.get(session);
-            for (var item : items) {
-                try {
-                    lane.submit(item);
-                } catch (RuntimeException e) {
-                    LOGGER.errorf(e, "SCIM: membership %s of user %s in group %s was not queued",
-                        item.isAdd() ? "add" : "remove", item.userId(), item.groupId());
-                }
-            }
-        }
-    }
-
-    /**
-     * Sends the users first, so that a recovered user has a mapping before its
-     * membership PATCH. Each failure is logged and the rest still go out.
-     */
-    static void send(ScimClient client, KeycloakSession workerSession, Map<String, Send> users,
-            List<Membership> memberships) {
-        var realm = workerSession.getContext().getRealm();
-        var component = realm.getComponent(client.getComponentId());
-        if (ScimSettings.of(component).usersEnabled()) {
-            users.forEach((userId, mode) -> {
-                var user = workerSession.users().getUserById(realm, userId);
-                if (user == null) {
-                    return;
-                }
-                try {
-                    switch (mode) {
-                        case RECOVERY -> client.replace(UserAdapter::new, user);
-                        case NO_RECOVERY -> client.replaceWithoutRecovery(user);
-                        case IF_CHANGED -> client.replaceIfChanged(user);
-                    }
-                } catch (ScimPropagationException e) {
-                    LOGGER.warnf(e, "SCIM: user %s update after an internal change failed", userId);
-                }
-            });
-        }
-        if (ScimSettings.of(component).groupsEnabled()) {
-            for (var m : memberships) {
-                try {
-                    client.patchGroupMembership(GroupAdapter::new, m.groupId(), m.userId(), m.isAdd());
-                } catch (ScimPropagationException e) {
-                    LOGGER.warnf(e, "SCIM: membership %s of user %s in group %s failed",
-                        m.isAdd() ? "add" : "remove", m.userId(), m.groupId());
-                }
-            }
+        if (wrote) {
+            OutboxSender.wakeUp();
         }
     }
 
