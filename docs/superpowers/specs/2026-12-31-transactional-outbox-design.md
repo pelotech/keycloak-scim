@@ -1,6 +1,6 @@
 # Transactional outbox for SCIM changes
 
-**Status:** draft design. The open questions at the end need a decision.
+**Status:** approved design
 **Date:** 2026-12-31
 **Release:** 3.0 (breaking)
 **Database:** PostgreSQL. The SQL stays plain, but only PostgreSQL is
@@ -291,17 +291,22 @@ send.
   vacuum, the heap, the time to empty the table, and the admin request
   latency before and after.
 
-## Open questions
+## Decisions
 
-1. **`admin-on-failure=undo-change` and `undo-if-temporary`.** A send
-   after the commit cannot undo the commit. The recommendation is to
-   remove these two values in 3.0: a failed send is then a `failed` row
-   that an admin sees and retries. The other choice is to keep the
-   inline send for components with these values, which keeps a second
-   send path.
-2. **The admin request no longer waits for the SCIM call.** An admin who
+1. **`admin-on-failure=undo-change` and `undo-if-temporary` are removed
+   in 3.0.** A send after the commit cannot undo the commit. A failed
+   send is a `failed` row that an admin sees in the status and sends
+   again with the retry route. Only `keep-change` is left, so the
+   `admin-on-failure` setting itself is removed. So is the rule that
+   `users-bulk-create` cannot be used with an undo value. A component
+   saved with an undo value logs a WARN at startup, and the upgrade
+   guide names the change. This is a breaking change.
+2. **The admin request does not wait for the SCIM call.** An admin who
    saves a user sees success before the server has the change. The
-   status and the failed list show what happened. Is this acceptable?
-3. **Compaction during an outage.** Is "one row for each changed
-   resource" a small enough bound, or must there be a cap that drops the
-   rows and asks for a full sync?
+   status and the failed list show what happened. "Send now" still
+   sends inside the request and returns the result.
+3. **No cap on the table during an outage.** Compaction keeps about one
+   row for each changed resource and membership. The table grows until
+   the server is back.
+4. **One node sends all of one component.** Buckets of keys come only
+   if a perf test shows a need.
