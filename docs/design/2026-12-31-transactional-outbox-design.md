@@ -57,12 +57,12 @@ Table `SCIM_OUTBOX`:
 
 | Column | Type | Meaning |
 | --- | --- | --- |
-| `ID` | `VARCHAR(36)` | Primary key, a random UUID |
+| `ID` | `BIGINT` | Primary key, from a sequence |
 | `REALM_ID` | `VARCHAR(36)` | |
 | `COMPONENT_ID` | `VARCHAR(36)` | The SCIM component |
 | `TYPE` | `VARCHAR(16)` | `User`, `Group`, or `Members` |
 | `RESOURCE_ID` | `VARCHAR(36)` | The Keycloak user or group id |
-| `OP` | `VARCHAR(16)` | `upsert`, `delete`, `add`, or `remove` |
+| `OP` | `VARCHAR(16)` | User and Group: `create`, `replace`, `replace-only`, `if-changed`, or `delete`. Members: `add` or `remove` |
 | `MEMBER_ID` | `VARCHAR(36)`, nullable | For `Members`: the user id |
 | `CREATED_AT` | `BIGINT` | Epoch milliseconds |
 | `ATTEMPTS` | `INTEGER` | Failed sends so far |
@@ -70,8 +70,17 @@ Table `SCIM_OUTBOX`:
 | `LAST_ERROR` | `VARCHAR(1024)`, nullable | The last failure, cut to length |
 | `STATE` | `VARCHAR(8)` | `ready` or `failed` |
 
-Index: `(COMPONENT_ID, STATE, NEXT_AT)`, for the worker and for the
-status.
+`ID` comes from the sequence `SCIM_OUTBOX_SEQ` with an allocation size
+of 1, so that the id order is the insert order. The sender keeps the
+order of the membership changes of one group, which an LDAP group needs.
+
+Indexes:
+
+- `(COMPONENT_ID, STATE, NEXT_AT)`, for the sender and for the status.
+- `(COMPONENT_ID, TYPE, RESOURCE_ID)`, for the rows of one resource:
+  compaction after each failed send, and a retry of one resource.
+  Without it, each failure during an outage would read all rows of the
+  component.
 
 The table is append-only for producers. A producer only inserts, so a
 change never gets a unique-key conflict. On PostgreSQL, a conflict would
@@ -84,8 +93,18 @@ ready rows of one key into one send:
 
 - A `delete` row wins. Keycloak ids are UUIDs, and a deleted id does not
   come back.
-- Otherwise, `upsert` rows become one create or replace, from the current
-  state. The existing mapping decides between the two.
+- Otherwise, the rows become one create or replace, from the current
+  state, with the strongest op of the rows:
+  - `create`: create when there is no mapping, else replace (an admin
+    create).
+  - `replace`: replace, and create only when the component allows a
+    create on update (an admin update).
+  - `replace-only`: replace, and never create (a membership remove).
+  - `if-changed`: replace only when the SCIM body changed since the last
+    send (a brokered login).
+
+  These are the three send modes of `PendingChanges` today, and the
+  create of an admin event.
 - `Members` rows become one membership PATCH, from the current database
   state of those members (`ScimClient.sendMembershipBatch`).
 
@@ -175,8 +194,10 @@ the delete, and the next holder sends the key again. This is safe:
 - A worker holds at most `outbox-batch-size` rows, and one batch of
   sends, for each thread.
 - While the server is down, the table grows by one row for each change.
-  The worker compacts each key it cannot send: it keeps the oldest
-  `ready` row and any `delete` row, and deletes the rest. For a
+  The worker compacts each key it cannot send: it keeps one `delete`
+  row if there is one, else one row with the strongest op, and deletes
+  the rest. Each state is compacted on its own, so that a new ready row
+  never goes away behind a failed one. For a
   `Members` key, it keeps one row for each member. So the table size is
   at most about the number of changed resources and memberships, not the
   number of changes.
@@ -192,7 +213,7 @@ These are estimates. The perf test must confirm them.
 
 For each change:
 
-- One insert of about 300 bytes, and one index entry, in the Keycloak
+- One insert of about 300 bytes, and two index entries, in the Keycloak
   transaction. Keycloak itself writes many rows for one user change.
 - One delete after the send. The worker deletes by `ID` in batches, one
   statement for each batch.

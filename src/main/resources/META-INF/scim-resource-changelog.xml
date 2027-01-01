@@ -149,4 +149,69 @@
         </addColumn>
     </changeSet>
 
+    <changeSet author="keycloak-scim" id="scim-outbox-3.0">
+        <!-- The transactional outbox: one row for each Keycloak change that
+             waits to be sent. Producers only insert. See ScimOutboxRow and
+             docs/design/2026-12-31-transactional-outbox-design.md. -->
+        <createSequence sequenceName="SCIM_OUTBOX_SEQ" startValue="1" incrementBy="1" />
+        <createTable tableName="SCIM_OUTBOX">
+            <column name="ID" type="BIGINT">
+                <constraints nullable="false" />
+            </column>
+            <column name="REALM_ID" type="VARCHAR(36)">
+                <constraints nullable="false" />
+            </column>
+            <column name="COMPONENT_ID" type="VARCHAR(36)">
+                <constraints nullable="false" />
+            </column>
+            <column name="TYPE" type="VARCHAR(16)">
+                <constraints nullable="false" />
+            </column>
+            <column name="RESOURCE_ID" type="VARCHAR(36)">
+                <constraints nullable="false" />
+            </column>
+            <column name="OP" type="VARCHAR(16)">
+                <constraints nullable="false" />
+            </column>
+            <column name="MEMBER_ID" type="VARCHAR(36)">
+                <constraints nullable="true" />
+            </column>
+            <column name="CREATED_AT" type="BIGINT">
+                <constraints nullable="false" />
+            </column>
+            <column name="ATTEMPTS" type="INT" defaultValueNumeric="0">
+                <constraints nullable="false" />
+            </column>
+            <column name="NEXT_AT" type="BIGINT" defaultValueNumeric="0">
+                <constraints nullable="false" />
+            </column>
+            <column name="LAST_ERROR" type="VARCHAR(1024)">
+                <constraints nullable="true" />
+            </column>
+            <column name="STATE" type="VARCHAR(8)" defaultValue="ready">
+                <constraints nullable="false" />
+            </column>
+        </createTable>
+        <addPrimaryKey constraintName="PK_SCIM_OUTBOX" tableName="SCIM_OUTBOX" columnNames="ID" />
+        <addForeignKeyConstraint baseTableName="SCIM_OUTBOX" baseColumnNames="REALM_ID" constraintName="FK_SCIM_OUTBOX_REALM" referencedTableName="REALM" referencedColumnNames="ID" onDelete="CASCADE" onUpdate="CASCADE" />
+        <addForeignKeyConstraint baseTableName="SCIM_OUTBOX" baseColumnNames="COMPONENT_ID" constraintName="FK_SCIM_OUTBOX_COMPONENT" referencedTableName="COMPONENT" referencedColumnNames="ID" onDelete="CASCADE" onUpdate="CASCADE" />
+        <!-- The sender and the status. -->
+        <createIndex tableName="SCIM_OUTBOX" indexName="IDX_SCIM_OUTBOX_READY">
+            <column name="COMPONENT_ID" />
+            <column name="STATE" />
+            <column name="NEXT_AT" />
+        </createIndex>
+        <!-- The rows of one resource: compaction after a failed send, and a retry of one resource. -->
+        <createIndex tableName="SCIM_OUTBOX" indexName="IDX_SCIM_OUTBOX_KEY">
+            <column name="COMPONENT_ID" />
+            <column name="TYPE" />
+            <column name="RESOURCE_ID" />
+        </createIndex>
+    </changeSet>
+
+    <changeSet author="keycloak-scim" id="scim-outbox-autovacuum-3.0" dbms="postgresql">
+        <!-- A queue table fills and empties. Start vacuum and analyze after a
+             fixed number of changed rows, not after 20% of the table. -->
+        <sql>ALTER TABLE SCIM_OUTBOX SET (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000, autovacuum_analyze_scale_factor = 0, autovacuum_analyze_threshold = 1000)</sql>
+    </changeSet>
 </databaseChangeLog>
