@@ -15,6 +15,7 @@ import org.keycloak.representations.idm.RoleRepresentation;
 import org.keycloak.representations.idm.UserRepresentation;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Admin UPDATE recovery through a real Keycloak, including persisted mapping reuse. */
@@ -155,6 +156,8 @@ class ScimMissingMappingIT extends IntegrationTestBase {
         var setup = unmapped(true, cfg -> cfg.putSingle("users-update-method", (usePatch ? "patch" : "put")));
         enable(setup);
         touch(setup, "Mapped");
+        // Else the outbox sends both edits as one create.
+        awaitScimIdle();
         wireMock.stubFor(put(urlPathEqualTo("/Users/mapped-id"))
             .willReturn(aResponse().withStatus(status)));
         wireMock.stubFor(patch(urlPathEqualTo("/Users/mapped-id"))
@@ -162,8 +165,10 @@ class ScimMissingMappingIT extends IntegrationTestBase {
 
         touch(setup, "Failed");
         assertEquals("Failed", setup.realm().users().get(setup.userId()).toRepresentation().getFirstName());
-        if (usePatch) wireMock.verify(moreThanOrExactly(1), patchRequestedFor(urlPathEqualTo("/Users/mapped-id")));
-        else wireMock.verify(moreThanOrExactly(1), putRequestedFor(urlPathEqualTo("/Users/mapped-id")));
+        await().atMost(30, java.util.concurrent.TimeUnit.SECONDS).untilAsserted(() -> {
+            if (usePatch) wireMock.verify(moreThanOrExactly(1), patchRequestedFor(urlPathEqualTo("/Users/mapped-id")));
+            else wireMock.verify(moreThanOrExactly(1), putRequestedFor(urlPathEqualTo("/Users/mapped-id")));
+        });
 
         wireMock.stubFor(put(urlPathEqualTo("/Users/mapped-id"))
             .willReturn(aResponse().withStatus(200).withHeader("Content-Type", "application/scim+json")
