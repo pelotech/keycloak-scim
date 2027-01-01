@@ -77,6 +77,16 @@ table. See [The outbox](configuration.md#the-outbox).
 A `429` or `503` answer with a `Retry-After` header now pauses all
 outbox sends of the component for that time, at most 5 minutes.
 
+A row becomes `failed` after 10 failed sends. After a transient failure
+(a `429`, a `5xx` other than `501`, or no connection), it takes 298,
+about one day. An operator sends `failed` rows again with the retry
+route. See [Failed outbox rows](configuration.md#failed-outbox-rows).
+
+After a very large backlog drains, the indexes of the table keep their
+peak size. PostgreSQL reuses the pages. To give the space back, run
+`REINDEX TABLE CONCURRENTLY scim_outbox;`. This does not block the
+sender.
+
 ## Admin changes are sent after the commit
 
 In 2.x, an admin or account change sent its SCIM request inside the

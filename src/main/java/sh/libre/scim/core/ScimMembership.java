@@ -20,7 +20,7 @@ import sh.libre.scim.outbox.OutboxWork;
 import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.wire.WireResult;
 
-/** Group membership changes of one {@link ScimClient}: single PATCHes, lane batches, and the LDAP-import ensure. */
+/** Group membership changes of one {@link ScimClient}: single PATCHes, outbox batches, and the LDAP-import ensure. */
 final class ScimMembership {
     private static final Logger LOGGER = ScimClient.LOGGER;
     private static final ScimTracingBridge TRACING = ScimClient.TRACING;

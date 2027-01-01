@@ -72,7 +72,7 @@ class ScimOutboxFailedIT extends IntegrationTestBase {
 
     @Test
     void aFailedCreateIsListedAndTheRetryRouteSendsIt() throws Exception {
-        wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(503)));
+        wireMock.stubFor(post(urlPathEqualTo("/Users")).willReturn(aResponse().withStatus(400)));
         String realmName = "failed-" + UUID.randomUUID().toString().substring(0, 8);
         var rep = new RealmRepresentation();
         rep.setRealm(realmName);

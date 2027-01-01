@@ -662,7 +662,10 @@ send first. A sync, the reconciler, and Send now do not use the outbox.
   in `/Bulk` requests. See [Bulk creates](#bulk-creates).
 - A send gets three tries. After that, the rows wait: 1 s, 2 s, 4 s, and
   so on, up to 5 minutes. After 10 failed sends, the rows are `failed`,
-  and no pass sends them again. See [Failed outbox rows](#failed-outbox-rows). An error inside the plugin that is only
+  and no pass sends them again. A transient failure (a `429`, a `5xx`
+  other than `501`, or no connection) allows 288 more sends, which is
+  about one more day at the 5 minute wait. So a server outage of some
+  hours does not make rows `failed`. See [Failed outbox rows](#failed-outbox-rows). An error inside the plugin that is only
   logged counts as sent, as before.
 - When a send fails after a `429` or `503` answer with a `Retry-After`
   header, all ready rows of the component wait that long, at most
@@ -1629,7 +1632,8 @@ A component ID that is not a SCIM provider component gives `404`.
 ### Failed outbox rows
 
 After 10 failed sends, the rows of a resource are `failed`, and the
-sender no longer sends them. Two routes show them and send them again.
+sender no longer sends them. After a transient failure, this takes 298
+failed sends, about one day. Two routes show them and send them again.
 A component ID that is not a SCIM provider component gives `404`.
 
 `GET /admin/realms/{realm}/scim/components/{componentId}/outbox/failed?first=0&max=100`

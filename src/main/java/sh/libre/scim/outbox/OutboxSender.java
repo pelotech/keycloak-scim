@@ -21,6 +21,7 @@ import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.jpa.ScimOutboxRow;
 import sh.libre.scim.core.OutboxSends;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
+import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -41,6 +42,8 @@ public final class OutboxSender {
     static final int BATCH_SIZE = 100;
     /** Failed tries before a row becomes failed. */
     static final int MAX_ATTEMPTS = Integer.getInteger("scim.outbox.maxAttempts", 10);
+    /** More tries after a transient failure: about one day more at the 5 minute backoff. */
+    static final int TRANSIENT_EXTRA_ATTEMPTS = 288;
     /**
      * The poll delay while rows wait for their coalesce time, and the longest
      * delay when there are none. After a pass that sent rows, the next pass
@@ -363,7 +366,7 @@ public final class OutboxSender {
         try {
             KeycloakModelUtils.runJobInTransaction(factory, s -> {
                 var store = store(s);
-                store.fail(send.rowIds(), describe(e), Math.max(now + backoffMs(attempts), pauseUntil), MAX_ATTEMPTS);
+                store.fail(send.rowIds(), describe(e), Math.max(now + backoffMs(attempts), pauseUntil), maxAttempts(e));
                 store.compact(send.key());
                 if (pauseUntil > now) {
                     store.pause(componentId, pauseUntil);
@@ -389,6 +392,16 @@ public final class OutboxSender {
             }
         }
         return 0;
+    }
+
+    /** The failed sends after which rows become failed. A server outage does not make them failed for about a day. */
+    static int maxAttempts(Throwable e) {
+        for (var t = e; t != null; t = t.getCause()) {
+            if (t instanceof ScimPropagationException p) {
+                return p.isTransient() ? MAX_ATTEMPTS + TRANSIENT_EXTRA_ATTEMPTS : MAX_ATTEMPTS;
+            }
+        }
+        return MAX_ATTEMPTS;
     }
 
     /** Exponential: 1 s, 2 s, 4 s, ... up to {@link #MAX_BACKOFF_MS}. */
