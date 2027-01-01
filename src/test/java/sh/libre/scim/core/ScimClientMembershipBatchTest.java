@@ -40,14 +40,21 @@ class ScimClientMembershipBatchTest {
     private final List<JsonNode> bodies = new ArrayList<>();
     private Set<String> membersNow = Set.of();
     private boolean groupExists = true;
+    private final ScimResource groupMapping = new ScimResource();
+    private final List<String> ifMatches = new ArrayList<>();
 
     private ComponentModel model(int batchSize) {
+        return model(batchSize, false);
+    }
+
+    private ComponentModel model(int batchSize, boolean ifMatch) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
         config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("groups-update-method", "patch");
         config.putSingle("groups-patch-batch-size", String.valueOf(batchSize));
+        config.putSingle("if-match", String.valueOf(ifMatch));
         model.setConfig(config);
         model.setId("comp-1");
         return model;
@@ -60,6 +67,7 @@ class ScimClientMembershipBatchTest {
         var realm = mock(RealmModel.class);
         when(session.getContext()).thenReturn(context);
         when(context.getRealm()).thenReturn(realm);
+        when(realm.getName()).thenReturn("realm-1");
         var groups = mock(GroupProvider.class);
         when(session.groups()).thenReturn(groups);
         when(groups.getGroupById(realm, "grp-1")).thenAnswer(i -> groupExists ? mock(GroupModel.class) : null);
@@ -75,15 +83,16 @@ class ScimClientMembershipBatchTest {
     }
 
     @SuppressWarnings("unchecked")
-    private static GroupAdapter adapter() {
+    private GroupAdapter adapter() {
         var adapter = mock(GroupAdapter.class);
         adapter.skip = false;
         when(adapter.getType()).thenReturn("Group");
         when(adapter.getSCIMEndpoint()).thenReturn("Groups");
         when(adapter.getExternalId()).thenReturn("grp-ext-1");
         when(adapter.getId()).thenReturn("grp-1");
+        when(adapter.getResourceClass()).thenReturn(Group.class);
         TypedQuery<ScimResource> groupQuery = mock(TypedQuery.class);
-        when(groupQuery.getResultList()).thenReturn(List.of(mock(ScimResource.class)));
+        when(groupQuery.getResultList()).thenReturn(List.of(groupMapping));
         when(adapter.query("findById", "grp-1")).thenReturn(groupQuery);
         when(adapter.query(anyString(), anyString(), eq("User"))).thenAnswer(i -> {
             var mapping = mock(ScimResource.class);
@@ -195,5 +204,34 @@ class ScimClientMembershipBatchTest {
         send(100, List.of(add("u1"), remove("u1")), body -> 200);
 
         assertThat(bodies).isEmpty();
+    }
+
+    @Test
+    void aMemberPatchSendsIfMatchAndSendsAgainAfterA412() {
+        ServerCapabilities.resetForTests();
+        groupMapping.setVersion("v1");
+        membersNow = Set.of("u1");
+        var adapter = adapter();
+        AdapterFactory<GroupModel, Group, GroupAdapter> factory = (s, c) -> adapter;
+        var client = ScimClient.withoutBackoff(model(100, true), session());
+        client.transport = (request, timeouts) -> {
+            if (request.path().endsWith("ServiceProviderConfig")) {
+                return new WireResponse(200, "{\"etag\":{\"supported\":true}}");
+            }
+            if (request.op() == sh.libre.scim.wire.WireOp.GET) {
+                return new WireResponse(200, "{\"id\":\"grp-ext-1\",\"meta\":{\"version\":\"v2\"}}");
+            }
+            ifMatches.add(request.ifMatch());
+            return "v1".equals(request.ifMatch()) ? new WireResponse(412, "{}")
+                : new WireResponse(200, "{\"id\":\"grp-ext-1\",\"meta\":{\"version\":\"v3\"}}");
+        };
+        try {
+            client.sendMembershipBatch(factory, "grp-1", List.of(add("u1")));
+        } finally {
+            ServerCapabilities.resetForTests();
+        }
+
+        assertThat(ifMatches).containsExactly("v1", "v2");
+        assertThat(groupMapping.getVersion()).as("the version of the last answer").isEqualTo("v3");
     }
 }

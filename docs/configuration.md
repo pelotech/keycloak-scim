@@ -207,7 +207,7 @@ there is a concrete need:
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
 | `users-bulk-replace` | boolean | `true` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
-| `if-match` | boolean | `true` | When on, a PUT or a PATCH of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, and to a PUT or a PATCH in a `/Bulk` request. After a `412`, a PATCH is full. An answer to a PATCH with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. 3.0 merged `replace-if-match` and `patch-if-match` into this setting. See [Changes made on the server](#changes-made-on-the-server). |
+| `if-match` | boolean | `true` | When on, a PUT or a PATCH of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, to a PUT or a PATCH in a `/Bulk` request, and to a PATCH of group members. After a `412`, a PATCH is full. An answer to a PATCH with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. 3.0 merged `replace-if-match` and `patch-if-match` into this setting. See [Changes made on the server](#changes-made-on-the-server). |
 | `users-bulk-delete` | boolean | `true` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
 | `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more. See [Bulk creates](#bulk-creates). |
 
@@ -552,14 +552,18 @@ any other rejected send.
 
 Limits:
 
-- A PATCH of members (a membership change, or the more member PATCHes
-  of a large group) sends no `If-Match`. The plugin keeps the version
-  from its answer, so the next PUT or PATCH sees no conflict. A change on
-  the server just before a member PATCH is then not seen. A server that
-  answers a member PATCH with `204` gives no version, so the next write
-  sends no `If-Match`.
-- A large group goes out in more than one PATCH. Only the first one
-  sends `If-Match`.
+- A PATCH sends `If-Match` only with `if-match` on.
+- A PATCH of members (a membership change, the members after a group
+  create, or the more member PATCHes of a large group) sends `If-Match`
+  with `if-match` on. After a `412`, the plugin sends the same
+  member change again with the new version: an add or a remove of a
+  member is right for any server state. The plugin keeps the version
+  from each answer, so the next PUT or PATCH sees no conflict.
+- A server that answers a member PATCH with `204` gives no version. The
+  plugin does not read the group for it, because that read holds all
+  its members. So the next write sends no `If-Match`. After the last
+  PATCH of a large group, the plugin reads the version, as after a user
+  PATCH.
 - A deactivate (`users-removal=deactivate`) sends no `If-Match`, and
   clears the version.
 - When the answer to a `/Bulk` operation has no `version`, the plugin

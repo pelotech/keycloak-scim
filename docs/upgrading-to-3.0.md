@@ -240,3 +240,11 @@ sends `If-Match` on a PUT and on a PATCH.
   moves them.
 - In realm JSON, Terraform, and scripts, use `if-match`. An old key
   there is moved again at the next save or startup.
+
+## Member PATCHes send If-Match
+
+With `if-match` on, a PATCH of group members now sends
+`If-Match` too. A group that someone changed on the server gets one
+`412`, one read, and the same member change again. The conflict counts
+in `keycloak_scim_conflicts_total`. See [Changes made on the
+server](configuration.md#changes-made-on-the-server).
