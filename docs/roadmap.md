@@ -9,6 +9,61 @@ release flow, see [`docs/releasing.md`](releasing.md).
 Items are grouped by area. None of them block normal operation of the
 current release. They are known gaps or refinements.
 
+## 3.0: hardening and consolidation
+
+The 2.x releases added many features, most of them behind opt-in
+settings. 3.0 makes the plugin smaller and more solid. It removes old
+code, merges settings, and changes the architecture where a major
+version is necessary. A new feature goes into 3.0 only if it replaces
+old code, or if it is marked "to be decided" below.
+
+3.0 is a major version, so it can break compatibility. Each breaking
+change gets `!` in its PR title and a migration note in the upgrade
+guide.
+
+1. **The transactional outbox.** This is the core of 3.0. See
+   [A transactional outbox](#resilience). It replaces the in-memory
+   queues, the shutdown drain, the back-pressure code, and the pending
+   work counters. These items then become small changes on top of it:
+   - [The repair runs inside the admin request](#scim-protocol-features).
+   - [Coalescing across the cluster](#performance--observability).
+   - [A long `Retry-After` during a sync, and `Retry-After` holds a lane
+     thread](#resilience).
+   - [Two admin changes to one user can arrive out of
+     order](#resilience).
+2. **Remove the compatibility code.** Each item is a breaking change.
+   - The setting keys from before 2.0 (`Renames`, `KeyMove`). See
+     [Upgrading the SCIM setting keys](upgrading-config-keys.md). A
+     component that still has an old key must be saved on 2.x first.
+   - The `-D` system properties that node options replaced, for example
+     `-Dscim.dispatch.threads` and `-Dscim.dispatch.bulkBatchSize`.
+   - The full ID lists `usersToRemove` and `groupsToRemove` in the
+     reconcile dry run. See [Bound the dry run
+     response](#reconciler-refinements).
+3. **Audit the settings.** A component has 48 settings.
+   - Merge the settings that do one job. For example,
+     `replace-if-match` and `patch-if-match` can become one setting.
+   - Remove the settings that no deployment needs.
+   - _To be decided:_ which opt-ins that proved safe in 2.x are on by
+     default, for example `users-patch-changed-only`. Each default that
+     changes is a behavior change for current users.
+4. **Split `ScimClient` again.** See [Code quality](#code-quality). It
+   has about 1,870 lines. The replace path (If-Match, the PATCH diff,
+   and the chain of group PATCHes) is the most complex part.
+5. **Close the open hardening items.**
+   - [The status shows one node's
+     `/ServiceProviderConfig`](#performance--observability).
+   - [`If-Match` on member PATCHes](#scim-protocol-features).
+   - [The drift check of a server that does not sort uses memory in
+     proportion to its size](#scim-protocol-features).
+6. _To be decided:_ [A "Test connection" button in the admin
+   console](#performance--observability). It needs a console extension.
+   The design comes first.
+
+Not in 3.0: [A choice to keep the server's
+change](#scim-protocol-features). It adds a mode and a new state,
+which is the opposite of consolidation.
+
 ## Keycloak-internal changes
 
 1.10 sends changes that happen inside Keycloak without an admin event:
@@ -276,7 +331,8 @@ deferred until a concrete identity provider needs it.
   `/Bulk` answer or a member PATCH answer with no version clears it, and
   the next write sends no `If-Match`. Read the version then, if servers
   do that.
-- **A choice to keep the server's change.** _Open._ On `412`, the
+- **A choice to keep the server's change.** _Open, not planned for
+  3.0._ On `412`, the
   Keycloak state always wins. A mode that keeps the server's change
   would need a way to tell an admin which resources differ, for example
   through the drift check.
@@ -393,7 +449,8 @@ deferred until a concrete identity provider needs it.
 - **Test the connection before a save.** _Done_ in 2.3 for the admin
   API: a body with `config` replaces saved settings for one test. It
   needs `manage-realm`. A new URL needs the secrets again.
-- **A "Test connection" button in the admin console.** _Open._ The
+- **A "Test connection" button in the admin console.** _Open, maybe
+  3.0 (to be decided)._ The
   console shows no button for a SCIM component. This needs a console
   extension.
 - **The test does not check the write path.** _Partly done_ in 2.3: the
@@ -548,6 +605,8 @@ add:
 
 ## Code quality
 
+- **Split `ScimClient` again.** _Open, planned for 3.0._ It grew back
+  to about 1,870 lines in 2.3 to 2.5.
 - **Split `ScimClient` further.** _Done_ in 2.2. The retry policy moved
   to `ScimRetryPolicy`, the /Bulk work to `ScimBulkOps`, the import to
   `ScimImporter`, and group membership to `ScimMembership`. `ScimClient`
