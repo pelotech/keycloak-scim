@@ -83,12 +83,20 @@ public final class OutboxStore {
 
     /** Deletes the rows of one key that another row of the key makes redundant. See {@link OutboxWork#redundant}. */
     public int compact(OutboxWork.Key key) {
-        var rows = em.createNamedQuery("outboxKeyRows", ScimOutboxRow.class)
+        return delete(OutboxWork.redundant(keyRows(key)));
+    }
+
+    /** After a successful send: deletes the older rows of its key that it covers. See {@link OutboxWork#coveredBy}. */
+    public int deleteCovered(OutboxWork.Send sent) {
+        return delete(OutboxWork.coveredBy(sent, keyRows(sent.key())));
+    }
+
+    private List<ScimOutboxRow> keyRows(OutboxWork.Key key) {
+        return em.createNamedQuery("outboxKeyRows", ScimOutboxRow.class)
             .setParameter("componentId", key.componentId())
             .setParameter("type", key.type())
             .setParameter("resourceId", key.resourceId())
             .getResultList();
-        return delete(OutboxWork.redundant(rows));
     }
 
     public Counts counts(String componentId) {

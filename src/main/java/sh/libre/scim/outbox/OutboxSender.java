@@ -235,7 +235,7 @@ public final class OutboxSender {
         }
     }
 
-    /** Sends one key. Success deletes its rows in the same transaction. Failure counts a try. */
+    /** Sends one key. Success deletes its rows, and the rows they make redundant, in the same transaction. Failure counts a try. */
     void sendOne(String realmId, String componentId, OutboxWork.Send send, int attempts) {
         try {
             KeycloakModelUtils.runJobInTransaction(factory, s -> {
@@ -247,7 +247,11 @@ public final class OutboxSender {
                         OutboxSends.perform(s, realm, component, send);
                     }
                 }
-                store(s).delete(send.rowIds());
+                var store = store(s);
+                // An older row of the key that waits for its backoff can undo this
+                // send later. Drop the older rows that this send covers.
+                store.deleteCovered(send);
+                store.delete(send.rowIds());
             });
         } catch (RuntimeException e) {
             long now = clock.getAsLong();

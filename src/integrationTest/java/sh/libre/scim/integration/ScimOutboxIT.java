@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.patch;
 import static com.github.tomakehurst.wiremock.client.WireMock.patchRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlMatching;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static java.util.concurrent.TimeUnit.SECONDS;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,5 +57,38 @@ class ScimOutboxIT extends IntegrationTestBase {
         int after = groupPatches();
         sleepQuietly(3);
         assertEquals(after, groupPatches(), "no PATCH after the one that worked");
+    }
+
+    /**
+     * A newer change of a key is sent while an older row of the key waits for
+     * its backoff. The older add must not put the member back after the newer
+     * remove.
+     */
+    @Test
+    void aSentChangeDropsAnOlderRowThatWaitsForItsBackoff() {
+        stubScimGroupCreateOk();
+        var r = coalescingRealm();
+        stubScimUserCreateOkFor("ob-order");
+        String userId = createAdminUser(r.realm(), "ob-order", "ob-order@test.local");
+        String groupId = createGroup(r.realm(), "ob-order-group");
+        awaitGroupPostFor("ob-order-group");
+        wireMock.stubFor(patch(urlMatching("/Groups/.*")).willReturn(aResponse().withStatus(503)));
+
+        r.realm().users().get(userId).joinGroup(groupId);
+        // Three failed sends of three tries each: the add now waits 4 seconds,
+        // longer than the 1-second coalesce wait of the remove.
+        await().atMost(30, SECONDS).until(() -> groupPatches() >= 9);
+        stubScimGroupPatchOk();
+        int before = groupPatches();
+        r.realm().users().get(userId).leaveGroup(groupId);
+
+        // Past the 4-second backoff and the 5-second idle poll of the sender.
+        sleepQuietly(10);
+        awaitScimIdle();
+        var after = wireMock.findAll(patchRequestedFor(urlPathMatching("/Groups/.*")));
+        if (after.size() > before) {
+            String last = after.getLast().getBodyAsString();
+            assertTrue(!last.contains("\"op\":\"add\""), "the last PATCH does not add the member back: " + last);
+        }
     }
 }

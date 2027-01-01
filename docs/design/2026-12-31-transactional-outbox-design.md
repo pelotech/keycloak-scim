@@ -152,7 +152,12 @@ For each component whose lease its node holds, a worker:
    today.
 4. On success, deletes the rows of the key that it read (by `ID`). A row
    that a producer inserted during the send stays, so the next pass sends
-   again, with the newest state.
+   again, with the newest state. It also deletes the older rows of the key
+   that the send covers, such as a row that waits for its backoff. A delete
+   covers all older rows. An upsert covers the older upserts of the same or
+   a weaker op. A member send covers the older rows of the same members. Without this, an older member add is sent after
+   a newer remove. A group whose members come from LDAP sends each change
+   in order, so it would put the member back.
 5. On failure, sets `ATTEMPTS + 1`, `LAST_ERROR`, and `NEXT_AT` with
    exponential backoff, or the server's `Retry-After`. A `Retry-After`
    pauses all keys of that component, not only one call.

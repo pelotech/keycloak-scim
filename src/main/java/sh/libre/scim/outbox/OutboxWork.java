@@ -93,6 +93,36 @@ public final class OutboxWork {
     }
 
     /**
+     * The rows of the key, older than the last row of {@code sent}, that a
+     * successful {@code sent} makes redundant. Each send reads the state of
+     * the time of the send, so it covers an older row that would send the same
+     * or less: a delete covers all, an upsert covers the upserts of the same or
+     * a weaker op, a member send covers the rows of the same members. A row
+     * newer than the sent rows stays.
+     */
+    public static List<Long> coveredBy(Send sent, List<ScimOutboxRow> keyRows) {
+        long last = java.util.Collections.max(sent.rowIds());
+        var ids = Set.copyOf(sent.rowIds());
+        java.util.function.Predicate<ScimOutboxRow> covers = switch (sent) {
+            case Delete d -> r -> true;
+            case Upsert u -> r -> !ScimOutboxRow.DELETE.equals(r.getOp()) && rank(r.getOp()) >= rank(u.op());
+            case Members m -> {
+                var users = m.changes().stream().map(Change::userId).collect(java.util.stream.Collectors.toSet());
+                yield r -> users.contains(r.getMemberId());
+            }
+        };
+        return keyRows.stream()
+            .filter(r -> r.getId() < last && !ids.contains(r.getId()) && covers.test(r))
+            .map(ScimOutboxRow::getId)
+            .toList();
+    }
+
+    private static int rank(String op) {
+        int i = STRENGTH.indexOf(op);
+        return i < 0 ? STRENGTH.size() : i;
+    }
+
+    /**
      * The rows of one key that compaction can delete, because another row of
      * the key gives the same send. Each state is compacted on its own, so
      * that a new ready row never goes away behind a failed one.
