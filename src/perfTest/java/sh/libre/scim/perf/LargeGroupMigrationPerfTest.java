@@ -10,10 +10,6 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -226,7 +222,7 @@ class LargeGroupMigrationPerfTest extends PerfTestBase {
         var latencies = new long[N];
         var heapMax = new AtomicLong();
         var sampler = Executors.newSingleThreadScheduledExecutor();
-        sampler.scheduleAtFixedRate(() -> heapMax.accumulateAndGet(heapUsed(), Math::max), 0, 1, TimeUnit.SECONDS);
+        sampler.scheduleAtFixedRate(() -> heapMax.accumulateAndGet(heapUsed(node), Math::max), 0, 1, TimeUnit.SECONDS);
         long start = System.nanoTime();
         var adminErrors = new AtomicInteger();
         parallel(N, i -> {
@@ -248,7 +244,7 @@ class LargeGroupMigrationPerfTest extends PerfTestBase {
         Set<String> expected = keycloakMembers(realm, groupId);
         Set<String> server = sink.members();
         String diff = diff(expected, server);
-        long heapAfter = heapUsed();
+        long heapAfter = heapUsed(node);
 
         // One changed users sync, then compare again.
         sink.resetCounts();
@@ -412,21 +408,6 @@ class LargeGroupMigrationPerfTest extends PerfTestBase {
 
     private static long percentileMs(long[] sorted, int percentile) {
         return sorted[Math.min(sorted.length - 1, sorted.length * percentile / 100)] / 1_000_000;
-    }
-
-    /** The used heap of the node, from /metrics. 0 when it cannot be read. */
-    private static long heapUsed() {
-        try {
-            String body = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(URI.create(node.getMgmtServerUrl() + "/metrics")).GET().build(),
-                HttpResponse.BodyHandlers.ofString()).body();
-            return (long) body.lines()
-                .filter(l -> l.startsWith("jvm_memory_used_bytes{") && l.contains("area=\"heap\""))
-                .mapToDouble(l -> Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1)))
-                .sum();
-        } catch (Exception e) {
-            return 0;
-        }
     }
 
     /** Counts the WARN and ERROR lines of the log by message, with numbers and ids made equal. */

@@ -329,7 +329,8 @@ over.
 > 3.0 replaced the dispatch queue, the bulk lane, and the group lane with
 > the transactional outbox. The numbers in this section and the next
 > ones are from 2.x. They show why the queues were bounded. See
-> [The outbox](configuration.md#the-outbox).
+> [The outbox](configuration.md#the-outbox). For the 3.0 numbers, see
+> [The outbox under a large LDAP sync](#the-outbox-under-a-large-ldap-sync-30).
 
 Throughput is not the only axis. Predictable memory and a bounded
 worst case matter at least as much. The async dispatch worker pool is
@@ -337,7 +338,8 @@ worst case matter at least as much. The async dispatch worker pool is
 `LinkedBlockingQueue`**. Keycloak imports federation users one per
 transaction, and enlists a SCIM operation at each commit. This races
 far ahead of the 8 SCIM workers, so the queue absorbs the whole sync
-with **no back-pressure**. Measured by `DispatchMemoryWorstCaseIT`
+with **no back-pressure**. Measured by `DispatchMemoryWorstCaseIT`, a 2.x
+test that 3.0 replaced with `OutboxLargeSyncPerfTest`
 (Keycloak container memory sampled through cgroup):
 
 | Scenario | Peak KC mem | Notes |
@@ -700,3 +702,118 @@ the members with the first 100, and 44 more PATCH requests add the rest.
 - Make sure that your SCIM server accepts one PATCH with all members of the
   group. If it limits the operations or the body size, set
   `sync-export-changed-groups=false`.
+
+## The outbox under a large LDAP sync (3.0)
+
+This scenario comes from the outbox design (see
+[the design](design/2026-12-31-transactional-outbox-design.md), section
+Tests). A full LDAP sync imports 10,000 users while the SCIM server
+fails. Then the server comes back. The test is `OutboxLargeSyncPerfTest`:
+
+```
+./gradlew performanceTest --tests '*OutboxLargeSyncPerfTest' \
+  -Dkeycloak.image=quay.io/keycloak/keycloak:26.8.4 -Dperf.userCount=10000
+```
+
+Setup: Keycloak 26.8.4 on Postgres 16, one node, default heap and
+`dispatch-threads=8`. Apple M4 Max with 36 GiB of memory, Docker through
+OrbStack (14 CPUs and 16 GiB for the Docker VM), osixia/openldap 1.5.0,
+and an embedded WireMock SCIM server with no delay. Other test runs
+shared the machine, so take the times as rough values. Each sync uses a
+new realm, so each one imports all 10,002 LDAP users (10,000 seeded and
+2 from the test data). The SCIM component has the default settings:
+groups off, `users-bulk-create` off. So each user makes one outbox row.
+
+The runs, in this order:
+
+1. **none (first)**: LDAP only, no SCIM component.
+2. **up**: SCIM and LDAP. The server answers.
+3. **down**: SCIM and LDAP. The server answers `503` to each request
+   during the sync. After the sync, the server answers again.
+4. **none (last)**: LDAP only, again.
+
+| Run | Sync time | Outbox rows after the sync | Time until the outbox is empty |
+| --- | ---: | ---: | ---: |
+| none (first) | 43.7 s | - | - |
+| up | 36.9 s | 0 | 0.6 s after the sync |
+| down | 27.6 s | 10,002 | 10.9 s after the server came back |
+| none (last) | 24.7 s | - | - |
+
+The down run, in detail:
+
+| Measure | Value |
+| --- | --- |
+| Outbox inserts per second during the sync | 361 mean, 434 in the busiest second |
+| Outage (503 from the start of the sync until the server came back) | 28.2 s |
+| SCIM requests during the outage | 359 (about 120 sends, 3 tries each) |
+| Highest `ATTEMPTS` of a row when the server came back | 2 |
+| Longest backoff left when the server came back | 1.8 s |
+| Drain after the server came back | 10.9 s, 917 rows per second, 0 failed rows |
+| Table size after the sync (`pg_total_relation_size`) | 5.4 MiB: table 2.1 MiB, indexes 3.3 MiB, 10,002 live rows |
+| Table size after the drain, before vacuum | 5.4 MiB, 0 live rows, 10,199 dead rows |
+| Table size after `VACUUM` | 3.4 MiB: table 0 bytes, indexes 3.4 MiB |
+| Used heap, highest sample during the sync and the drain | 323 MiB |
+| Used heap after the drain | 235 MiB |
+| Container memory, peak | 905 MiB |
+| Outbox WARN lines in the log | 117 |
+| Admin user update, empty outbox (n=40) | p50 9 ms, p95 16 ms, max 16 ms |
+| Admin user update, 10,002 rows wait, server down (n=40) | p50 6 ms, p95 11 ms, max 13 ms |
+| Admin user update, during the drain (n=41) | p50 8 ms, p95 16 ms, max 20 ms |
+
+A 1,000-user run gave the same shape: 228 inserts per second, 840 kB after
+the sync, 400 kB after `VACUUM`, a 3.2 s drain.
+
+### What the numbers show
+
+**The outbox adds little to the sync.** The sync with the server down
+took 27.6 s. The LDAP-only sync after it took 24.7 s. So the outbox
+costs about 3 s, or about 12%, for 10,000 users. The design estimated
+5 to 10%. The first sync ran on a
+cold JVM, and each sync adds 10,000 users to the database, so the order
+of the runs moves the times by more than the outbox does. The inserts
+follow the import: about 360 rows per second is the import rate of
+Keycloak, not a limit of the outbox.
+
+**The sync no longer depends on the server.** In 2.x, a slow server
+slowed the sync, because the bounded queue blocked the import. Now the
+sync writes rows and ends. With the server up, the sender kept up with
+the import, and the outbox was empty 0.6 s after the sync ended.
+
+**The table growth is small and bounded by the backlog.** 10,000 rows
+take about 5.4 MiB, about 560 bytes per row with its indexes (the table
+alone is about 220 bytes per row). A 100,000-user backlog needs about
+55 MiB. The design estimated 300 bytes per row and 30 MB; the indexes
+make the real value about two times larger, which is still small. After the drain, the rows are
+dead, and the table keeps its size until vacuum. `VACUUM` gives the
+table space back (0 bytes), but not the index space. The indexes keep
+their peak size (3.4 MiB here) and reuse the pages for the next rows.
+This is normal for Postgres B-tree indexes. `REINDEX` gives the space
+back if a very large backlog left big indexes.
+
+**The drain is fast after a short outage.** 10,002 rows went out in
+10.9 s, 917 rows per second. No row failed. The outbox backoff kept the
+sender quiet during the outage: 359 requests and 117 WARN lines in 28 s,
+not one request for each row.
+
+**Admin requests do not slow down.** An admin change is one more insert.
+Its latency stayed at 6 to 9 ms (p50) with 10,000 rows in the table and
+during the drain.
+
+**The heap stays flat.** The rows are in the database, not in memory.
+The highest used heap was 323 MiB during a 10,000-user sync and drain.
+
+### Red flags
+
+- **A longer outage turns rows `failed`.** This is not measured here;
+  it follows from the code. A row becomes `failed` after 10 failed
+  sends. The backoff between sends doubles from 1 s to 256 s, so the
+  ten sends of one row take about 9 minutes. The sender reads the oldest
+  due rows first, so the first rows reach `failed` about 9 minutes into
+  an outage. Over hours, most of the backlog does. An operator must
+  then use the retry route. A `503` or a refused connection counts the
+  same as a `400`. See the roadmap.
+- **The drain after a long outage waits for the backoff.** Here the
+  longest backoff left was 1.8 s. After a long outage, a row can wait up
+  to 5 minutes (the longest backoff) after the server is back.
+- **The indexes do not shrink after the drain.** See above. Only a very
+  large backlog makes this matter.
