@@ -47,7 +47,6 @@ ScimScheduleClusterIT 110
 ScimSendAllIT 6
 ScimSendNowIT 10
 ScimServiceProviderConfigIT 15
-ScimShutdownDrainIT 116
 ScimSyncLeaseIT 61
 ScimSyncLeaseStaleIT 20
 ScimSyncStopOnErrorIT 4

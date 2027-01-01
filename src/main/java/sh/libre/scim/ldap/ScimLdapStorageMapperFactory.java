@@ -12,7 +12,6 @@ import org.keycloak.storage.ldap.mappers.LDAPStorageMapperFactory;
 import java.util.Collections;
 import java.util.List;
 
-import sh.libre.scim.core.ScimDispatcher;
 
 public class ScimLdapStorageMapperFactory implements LDAPStorageMapperFactory<LDAPStorageMapper> {
 
@@ -32,7 +31,7 @@ public class ScimLdapStorageMapperFactory implements LDAPStorageMapperFactory<LD
 
     @Override
     public LDAPStorageMapper create(KeycloakSession session, ComponentModel model) {
-        return new ScimLdapStorageMapper(new ScimDispatcher(session));
+        return new ScimLdapStorageMapper(session);
     }
 
     @Override

@@ -10,6 +10,7 @@ import org.keycloak.connections.jpa.JpaConnectionProvider;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakSessionFactory;
 import org.keycloak.models.utils.KeycloakModelUtils;
+import sh.libre.scim.outbox.OutboxSender;
 import sh.libre.scim.jpa.ScimSyncLease;
 
 /**
@@ -36,8 +37,8 @@ public final class ComponentStatus {
     public record LastRun(String at, String result) {}
 
     /**
-     * @param pendingAsyncWork the SCIM sends that wait on this node, for all components
-     * @param pendingComponentWork the SCIM sends that wait on this node, for this component
+     * @param pendingAsyncWork the outbox rows that wait to be sent now, for all components
+     * @param pendingComponentWork the ready outbox rows of this component, also those in their backoff
      * @param roleRefresh the role refresh state of this component on this node, or null when idle
      * @param serviceProviderConfig what this node read from {@code /ServiceProviderConfig}, or null
      */
@@ -57,7 +58,7 @@ public final class ComponentStatus {
     // package-private for tests
     static Status read(ScimSyncLease row, String componentId, Clock clock) {
         var state = RoleRefreshScheduler.stateOf(componentId);
-        var node = new Node(ScimDispatcher.pendingAsyncWork(), ScimDispatcher.pendingAsyncWork(componentId),
+        var node = new Node((int) OutboxSender.pendingRows(), (int) OutboxSender.pendingRows(componentId),
             state == null ? null : state.name(),
             ServerCapabilities.cachedFields(componentId));
         if (row == null) {

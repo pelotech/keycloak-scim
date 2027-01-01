@@ -237,7 +237,9 @@ deferred until a concrete identity provider needs it.
 
 ## Resilience
 
-- **Drain the SCIM queue on shutdown.** _Done_ in 2.0, on by default
+- **Drain the SCIM queue on shutdown.** _Done_ in 2.0, and removed in
+  3.0: the outbox keeps the changes in the database, so a stopping node
+  has no queue. 2.0 had it on by default
   (`shutdown-drain-seconds`, default 10). Each plugin factory's
   `close()` starts it; the first one does the work. The reconcile
   factory declares the JPA, Infinispan, and HTTP client providers in
@@ -265,16 +267,20 @@ deferred until a concrete identity provider needs it.
   page can fail. Under `sync-on-failure=auto`, a streak of 429 answers
   stops the run. A later change could pause the whole sync for the
   asked time, instead of one call.
-- **`Retry-After` holds a lane thread.** _Open._ A background call
+- **`Retry-After` holds a lane thread.** _Done_ in 3.0: the lanes are
+  gone. An outbox send waits at most 5 s for one `Retry-After`, and the
+  outbox backoff does the longer waits. Pausing all keys of a component
+  for a `Retry-After` is still open. The first text: a background call
   sleeps on its thread for up to 30 s per attempt. Against a server
   that throttles each call, the lane can stall for minutes. A later
   change could pause the lane once for all its calls.
 - **A transactional outbox.** _Partly done_ in 3.0: the table, the
   sender with one lease for each component, the internal events,
-  brokered logins, workflow steps, collected membership changes, and the
-  admin and account events. 3.0 removed `admin-on-failure`.
-  Open in 3.0: the LDAP mapper, the bulk lane, the status, and the
-  routes for failed rows. The first plan text follows. Write each
+  brokered logins, workflow steps, collected membership changes, the
+  admin and account events, the LDAP mapper, and bulk creates. 3.0
+  removed `admin-on-failure`, the in-memory queues, the shutdown drain,
+  and their node options.
+  Open in 3.0: the status, the routes for failed rows, and the perf test. The first plan text follows. Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A
   change then survives a crash, the shutdown drain is no longer needed,
@@ -285,6 +291,19 @@ deferred until a concrete identity provider needs it.
   sends the due rows of each component whose lease the node holds, one
   component at a time. A slow server delays the other components of the
   node. Send the components in parallel if that matters.
+- **The sender can read a user before the cache invalidation.** _Open._
+  The rows commit with the Keycloak transaction, and the user cache
+  invalidation runs just after the commit. A pass that starts in that
+  short time, on the node that holds the lease, or on any node in a
+  cluster before the invalidation reaches it, can read the old user
+  from the cache and send it. The row is then gone. The next change or
+  sync of the user repairs it. A fix could read rows only some time
+  after they were written, or read the user around the cache.
+- **A full LDAP sync writes two rows for each user.** _Open._ Each
+  import writes a user row and an LdapGroups row for each component,
+  also for a user that did not change. The send of an unchanged user's
+  groups costs one read and no request. The perf test measures the
+  cost.
 - **A held lease after a crash.** _Open, by design._ A node that stops
   without giving back its leases holds them for 60 s, so the rows of its
   components wait that long.

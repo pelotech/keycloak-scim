@@ -102,7 +102,7 @@ or replacing locally prepared values. User PATCH omits roles. Keep
 
 | Operation | Off or absent | On |
 | --- | --- | --- |
-| First LDAP import, including a first login or a sync that discovers a new user | Normal creation, possibly through the bulk lane | Same |
+| First LDAP import, including a first login or a sync that discovers a new user | Normal creation, possibly in a `/Bulk` request | Same |
 | Unmapped LDAP re-import during manual full sync | No recovery POST | Same |
 | Unmapped LDAP re-import during scheduled full sync | No recovery POST | Same |
 | Unmapped LDAP re-import during changed-users sync | No recovery POST | Same |

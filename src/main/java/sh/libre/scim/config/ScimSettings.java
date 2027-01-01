@@ -191,7 +191,7 @@ public final class ScimSettings {
     public int groupsPatchBatchSize() { return positiveInt(GROUPS_PATCH_BATCH_SIZE, DEFAULT_GROUPS_PATCH_BATCH_SIZE); }
 
     /**
-     * Seconds that the group lane waits to collect membership changes. 0, the
+     * Seconds that the outbox waits to collect membership changes. 0, the
      * default, sends each change at once. A stored value that the save checks
      * reject reads as 0.
      */

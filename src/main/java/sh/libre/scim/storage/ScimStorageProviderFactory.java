@@ -26,10 +26,8 @@ import org.keycloak.storage.user.ImportSynchronization;
 import org.keycloak.storage.user.SynchronizationResult;
 
 import sh.libre.scim.config.KeyMove;
-import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.Renames;
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.core.ScimDispatcher;
 import sh.libre.scim.config.StartupKeyMove;
 import sh.libre.scim.core.ExtensionAttributeMappings;
 import sh.libre.scim.core.OAuthClientCredentialsTokenSource;
@@ -254,7 +252,7 @@ public class ScimStorageProviderFactory
                 .name(ScimSettings.USERS_BULK_BATCH_SIZE)
                 .type(ProviderConfigProperty.STRING_TYPE)
                 .label("Users: bulk batch size")
-                .helpText("The most user operations (creates, replaces, and removals) in one /Bulk request. The plugin caps it at the maxOperations in the server's /ServiceProviderConfig. A request that the server refuses as too large (413) falls back to one request per user, which is slow. It must not be larger than the bulk-drain-size node option (default 100). Leave empty to use -Dscim.dispatch.bulkBatchSize if set, else 20.")
+                .helpText("The most user operations (creates, replaces, and removals) in one /Bulk request. The plugin caps it at the maxOperations in the server's /ServiceProviderConfig. A request that the server refuses as too large (413) falls back to one request per user, which is slow. The outbox sends at most 100 creates of one component in one pass, so a larger value has no effect on creates. Leave empty to use -Dscim.dispatch.bulkBatchSize if set, else 20.")
                 .add()
                 .property()
                 .name(ScimSettings.GROUPS_ENABLED)
@@ -441,8 +439,6 @@ public class ScimStorageProviderFactory
 
     @Override
     public void close() {
-        // The first factory of the plugin to close drains the SCIM queues.
-        ScimDispatcher.drainOnShutdown();
     }
 
     @Override
@@ -643,12 +639,6 @@ public class ScimStorageProviderFactory
             cfg.remove(ScimSettings.USERS_BULK_BATCH_SIZE);
         } else if (batch != null && changed.test(ScimSettings.USERS_BULK_BATCH_SIZE)) {
             requirePositiveIntIfSet(model, ScimSettings.USERS_BULK_BATCH_SIZE);
-            int drain = NodeSettings.require().bulkDrainSize();
-            if (Integer.parseInt(batch) > drain) {
-                throw new ComponentValidationException(
-                    ScimSettings.USERS_BULK_BATCH_SIZE + " must not be larger than " + drain
-                    + ", the " + NodeSettings.BULK_DRAIN_SIZE + " node option (got " + batch + ")");
-            }
         }
 
         if (changed.test(ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS)

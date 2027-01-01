@@ -18,6 +18,7 @@ import org.keycloak.models.utils.KeycloakModelUtils;
 
 import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
+import sh.libre.scim.jpa.ScimOutboxRow;
 import sh.libre.scim.core.OutboxSends;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
@@ -39,7 +40,11 @@ public final class OutboxSender {
     static final int BATCH_SIZE = 100;
     /** Failed tries before a row becomes failed. */
     static final int MAX_ATTEMPTS = 10;
-    /** The poll delay while there is work, and the longest delay when there is none. */
+    /**
+     * The poll delay while rows wait for their coalesce time, and the longest
+     * delay when there are none. After a pass that sent rows, the next pass
+     * starts at once.
+     */
     static final long BUSY_POLL_MS = 1_000;
     static final long IDLE_POLL_MS = 5_000;
     /** The longest backoff between two tries of one resource. */
@@ -127,6 +132,21 @@ public final class OutboxSender {
         }
     }
 
+    /** The ready rows of one component, also those in their backoff, or 0 when the sender has not started. */
+    public static long pendingRows(String componentId) {
+        var local = instance;
+        if (local == null) {
+            return 0;
+        }
+        try {
+            return KeycloakModelUtils.runJobInTransactionWithResult(local.factory,
+                s -> store(s).counts(componentId).ready());
+        } catch (RuntimeException e) {
+            LOGGER.debugf(e, "SCIM outbox: could not count the rows");
+            return 0;
+        }
+    }
+
     private void wake() {
         synchronized (wakeLock) {
             wakeRequested = true;
@@ -137,13 +157,16 @@ public final class OutboxSender {
     private void pollLoop() {
         long delay = BUSY_POLL_MS;
         while (running) {
-            boolean busy = false;
+            Found found = Found.NOTHING;
             try {
-                busy = pass();
+                found = pass();
             } catch (RuntimeException e) {
                 LOGGER.warnf(e, "SCIM outbox: a pass failed; the next pass tries again");
             }
-            delay = busy ? BUSY_POLL_MS : Math.min(IDLE_POLL_MS, delay * 2);
+            if (found == Found.SENT && running) {
+                continue;
+            }
+            delay = found == Found.WAITING ? BUSY_POLL_MS : Math.min(IDLE_POLL_MS, delay * 2);
             synchronized (wakeLock) {
                 if (!wakeRequested && running) {
                     try {
@@ -161,24 +184,32 @@ public final class OutboxSender {
         }
     }
 
-    /** One pass over the components with due rows. Returns whether it found any. */
-    boolean pass() {
+    /** What a pass found: no rows, only rows that wait for their coalesce time, or rows that it sent. */
+    enum Found { NOTHING, WAITING, SENT }
+
+    /** One pass over the components with due rows. */
+    Found pass() {
         long now = clock.getAsLong();
         List<String[]> due = KeycloakModelUtils.runJobInTransactionWithResult(factory, s -> store(s).dueComponents(now));
-        boolean busy = false;
+        Found found = Found.NOTHING;
         // shortcut: the components go one after the other, so a slow one delays the rest; send them in parallel if that matters.
         for (var ids : due) {
             if (running && lease.hold(ids[1], now)) {
-                busy |= sendComponent(ids[0], ids[1]);
+                var one = sendComponent(ids[0], ids[1]);
+                found = one.compareTo(found) > 0 ? one : found;
             }
         }
-        return busy;
+        return found;
     }
 
-    /** @param attempts the failed tries so far of each key, the most of its rows */
-    private record Batch(List<OutboxWork.Send> sends, int coalesceSeconds, Map<OutboxWork.Key, Integer> attempts) {}
+    /**
+     * @param attempts the failed tries so far of each key, the most of its rows
+     * @param bulkCreate whether the component sends user creates in /Bulk requests
+     */
+    private record Batch(List<OutboxWork.Send> sends, int coalesceSeconds, boolean bulkCreate,
+            Map<OutboxWork.Key, Integer> attempts) {}
 
-    private boolean sendComponent(String realmId, String componentId) {
+    private Found sendComponent(String realmId, String componentId) {
         long now = clock.getAsLong();
         Batch batch = KeycloakModelUtils.runJobInTransactionWithResult(factory, s -> {
             var realm = s.realms().getRealm(realmId);
@@ -186,20 +217,27 @@ public final class OutboxSender {
             var rows = store(s).ready(componentId, now, BATCH_SIZE);
             if (component == null || !ScimStorageProviderFactory.ID.equals(component.getProviderId())) {
                 // The foreign keys remove the rows of a removed component. This only covers the time until then.
-                return new Batch(List.of(), 0, Map.of());
+                return new Batch(List.of(), 0, false, Map.of());
             }
             var attempts = new HashMap<OutboxWork.Key, Integer>();
             rows.forEach(r -> attempts.merge(OutboxWork.Key.of(r), r.getAttempts(), Math::max));
-            return new Batch(OutboxWork.collapse(rows), ScimSettings.of(component).groupsCoalesceSeconds(), attempts);
+            var settings = ScimSettings.of(component);
+            return new Batch(OutboxWork.collapse(rows), settings.groupsCoalesceSeconds(), settings.usersBulkCreate(),
+                attempts);
         });
         if (batch.sends().isEmpty()) {
-            return false;
+            return Found.NOTHING;
         }
+        var creates = new ArrayList<OutboxWork.Upsert>();
         var upserts = new ArrayList<OutboxWork.Send>();
         var members = new ArrayList<OutboxWork.Send>();
         var deletes = new ArrayList<OutboxWork.Send>();
         for (var send : batch.sends()) {
             switch (send) {
+                // Its PATCHes need the mappings of the users that this pass creates.
+                case OutboxWork.Upsert u when ScimOutboxRow.LDAP_GROUPS.equals(u.key().type()) -> members.add(u);
+                case OutboxWork.Upsert u when batch.bulkCreate() && ScimOutboxRow.USER.equals(u.key().type())
+                    && ScimOutboxRow.CREATE.equals(u.op()) -> creates.add(u);
                 case OutboxWork.Upsert u -> upserts.add(u);
                 case OutboxWork.Delete d -> deletes.add(d);
                 case OutboxWork.Members m -> {
@@ -210,10 +248,57 @@ public final class OutboxSender {
                 }
             }
         }
+        if (creates.isEmpty() && upserts.isEmpty() && members.isEmpty() && deletes.isEmpty()) {
+            return Found.WAITING;
+        }
+        var bulk = creates.isEmpty() ? CompletableFuture.completedFuture(null)
+            : CompletableFuture.runAsync(() -> sendBulk(realmId, componentId, creates, batch.attempts()), workers.get(0));
         runStep(realmId, componentId, upserts, batch.attempts());
+        try {
+            bulk.join();
+        } catch (RuntimeException e) {
+            LOGGER.warnf(e, "SCIM outbox: a bulk create of component %s did not end", componentId);
+        }
         runStep(realmId, componentId, members, batch.attempts());
         runStep(realmId, componentId, deletes, batch.attempts());
-        return true;
+        return Found.SENT;
+    }
+
+    /**
+     * Sends user creates in /Bulk requests. The mappings of the users that the
+     * server created commit in any case. When a user failed, all rows are tried
+     * again: a user that has a mapping is then skipped.
+     */
+    private void sendBulk(String realmId, String componentId, List<OutboxWork.Upsert> creates,
+            Map<OutboxWork.Key, Integer> attempts) {
+        var ids = creates.stream().map(u -> u.key().resourceId()).toList();
+        int failed;
+        try {
+            failed = KeycloakModelUtils.runJobInTransactionWithResult(factory, s -> {
+                var realm = s.realms().getRealm(realmId);
+                var component = realm == null ? null : realm.getComponent(componentId);
+                int n = 0;
+                if (component != null) {
+                    s.getContext().setRealm(realm);
+                    n = OutboxSends.bulkCreateUsers(s, realm, component, ids);
+                }
+                if (n == 0) {
+                    var store = store(s);
+                    creates.forEach(u -> {
+                        store.deleteCovered(u);
+                        store.delete(u.rowIds());
+                    });
+                }
+                return n;
+            });
+        } catch (RuntimeException e) {
+            creates.forEach(u -> failed(componentId, u, attempts.getOrDefault(u.key(), 0), e));
+            return;
+        }
+        if (failed > 0) {
+            var e = new IllegalStateException(failed + " of " + ids.size() + " users failed in the /Bulk create");
+            creates.forEach(u -> failed(componentId, u, attempts.getOrDefault(u.key(), 0), e));
+        }
     }
 
     /** Sends the sends on the worker threads, one key to one thread, and waits for all of them. */
@@ -254,19 +339,24 @@ public final class OutboxSender {
                 store.delete(send.rowIds());
             });
         } catch (RuntimeException e) {
-            long now = clock.getAsLong();
-            try {
-                KeycloakModelUtils.runJobInTransaction(factory, s -> {
-                    var store = store(s);
-                    store.fail(send.rowIds(), describe(e), now + backoffMs(attempts), MAX_ATTEMPTS);
-                    store.compact(send.key());
-                });
-            } catch (RuntimeException e2) {
-                LOGGER.warnf(e2, "SCIM outbox: could not count the failed try of %s", send.key());
-            }
-            LOGGER.warnf("SCIM outbox: %s %s of component %s failed; it is tried again later: %s",
-                send.key().type(), send.key().resourceId(), componentId, describe(e));
+            failed(componentId, send, attempts, e);
         }
+    }
+
+    /** Counts a failed try of {@code send}: its rows wait for their backoff, or become failed. */
+    private void failed(String componentId, OutboxWork.Send send, int attempts, RuntimeException e) {
+        long now = clock.getAsLong();
+        try {
+            KeycloakModelUtils.runJobInTransaction(factory, s -> {
+                var store = store(s);
+                store.fail(send.rowIds(), describe(e), now + backoffMs(attempts), MAX_ATTEMPTS);
+                store.compact(send.key());
+            });
+        } catch (RuntimeException e2) {
+            LOGGER.warnf(e2, "SCIM outbox: could not count the failed try of %s", send.key());
+        }
+        LOGGER.warnf("SCIM outbox: %s %s of component %s failed; it is tried again later: %s",
+            send.key().type(), send.key().resourceId(), componentId, describe(e));
     }
 
     /** Exponential: 1 s, 2 s, 4 s, ... up to {@link #MAX_BACKOFF_MS}. */

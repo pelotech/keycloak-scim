@@ -45,6 +45,7 @@ import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.wire.KeycloakWireTransport;
 import sh.libre.scim.wire.ScimWire;
 import sh.libre.scim.wire.WireIOException;
+import sh.libre.scim.outbox.OutboxWork;
 import sh.libre.scim.wire.WireRequest;
 import sh.libre.scim.wire.WireResult;
 import sh.libre.scim.wire.WireTransport;
@@ -1483,14 +1484,9 @@ public class ScimClient {
         return new ScimMembership(this).patchGroupMembership(factory, groupId, userId, isAdd);
     }
 
-    /** Whether this component collects membership changes in the group lane. */
-    public boolean coalescesGroups() {
-        return ScimSettings.of(model).groupsCoalesceSeconds() > 0;
-    }
-
     /** See {@link ScimMembership#sendMembershipBatch}. */
     void sendMembershipBatch(AdapterFactory<GroupModel, Group, GroupAdapter> factory, String groupId,
-            List<ScimGroupLane.Item> items) {
+            List<OutboxWork.Change> items) {
         new ScimMembership(this).sendMembershipBatch(factory, groupId, items);
     }
 
@@ -1875,7 +1871,7 @@ public class ScimClient {
     }
 
     /** See {@link ScimBulkOps#bulkCreateUsers}. */
-    public BulkResult bulkCreateUsers(List<BulkUserOp> ops) {
-        return new ScimBulkOps(this).bulkCreateUsers(ops);
+    public BulkResult bulkCreateUsers(List<String> userIds) {
+        return new ScimBulkOps(this).bulkCreateUsers(userIds);
     }
 }

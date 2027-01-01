@@ -3,6 +3,8 @@ package sh.libre.scim.ldap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.KeycloakContext;
 import org.keycloak.models.GroupModel;
@@ -20,7 +22,7 @@ import org.mockito.quality.Strictness;
 import sh.libre.scim.core.GroupAdapter;
 import sh.libre.scim.core.PendingChanges;
 import sh.libre.scim.core.ScimClient;
-import sh.libre.scim.core.ScimDispatcher;
+import sh.libre.scim.core.LdapMemberships;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 
 import java.time.Instant;
@@ -47,7 +49,7 @@ import static org.mockito.Mockito.when;
 @MockitoSettings(strictness = Strictness.LENIENT)
 class ScimLdapStorageMapperTest {
 
-    @Mock ScimDispatcher dispatcher;
+    @Mock KeycloakSession session;
     @Mock UserModel user;
     @Mock RealmModel realm;
     @Mock LDAPObject ldapObject;
@@ -57,51 +59,33 @@ class ScimLdapStorageMapperTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ScimLdapStorageMapper(dispatcher);
+        mapper = new ScimLdapStorageMapper(session);
     }
 
-    @Test
-    void onImportRoutesCreateWhenIsCreateTrue() {
-        mapper.onImportUserFromLDAP(ldapObject, user, realm, true);
+    @ParameterizedTest
+    @CsvSource({"true, create", "false, replace-only"})
+    void anImportRecordsTheUserAndItsGroupsInTheOutbox(boolean isCreate, String op) {
+        when(user.getId()).thenReturn("u1");
+        try (var pending = mockStatic(PendingChanges.class)) {
+            mapper.onImportUserFromLDAP(ldapObject, user, realm, isCreate);
 
-        // dispatchUserCreate handles both bulk and per-op routing; the mapper hands off and returns.
-        verify(dispatcher).dispatchUserCreate(user);
-    }
-
-    @Test
-    @SuppressWarnings({"unchecked", "rawtypes"})
-    void onImportRoutesReplaceWhenIsCreateFalse() {
-        when(user.getId()).thenReturn("user-id-2");
-        mapper.onImportUserFromLDAP(ldapObject, user, realm, false);
-
-        ArgumentCaptor<BiConsumer> captor = ArgumentCaptor.forClass(BiConsumer.class);
-        verify(dispatcher).runAsync(eq(ScimDispatcher.SCOPE_USER), captor.capture());
-
-        var workerSession = mock(KeycloakSession.class);
-        var workerCtx = mock(KeycloakContext.class);
-        var workerRealm = mock(RealmModel.class);
-        var workerUsers = mock(UserProvider.class);
-        when(workerSession.getContext()).thenReturn(workerCtx);
-        when(workerCtx.getRealm()).thenReturn(workerRealm);
-        when(workerSession.users()).thenReturn(workerUsers);
-        when(workerUsers.getUserById(workerRealm, "user-id-2")).thenReturn(user);
-
-        var client = mock(ScimClient.class);
-        ((BiConsumer<ScimClient, KeycloakSession>) captor.getValue()).accept(client, workerSession);
-        verify(client).replaceWithoutRecovery(user);
+            pending.verify(() -> PendingChanges.handledByLdap(session, realm, "u1"));
+            pending.verify(() -> PendingChanges.user(session, realm, "u1", op));
+            pending.verify(() -> PendingChanges.ldapGroups(session, realm, "u1"));
+        }
     }
 
     @Test
     void onRegisterUserToLDAPIsNoOp() {
         mapper.onRegisterUserToLDAP(ldapObject, user, realm);
-        verifyNoInteractions(dispatcher);
+        verifyNoInteractions(session);
     }
 
     @Test
     void proxyReturnsDelegateUnchanged() {
         var delegate = mock(UserModel.class);
         assertSame(delegate, mapper.proxy(ldapObject, delegate, realm));
-        verifyNoInteractions(dispatcher);
+        verifyNoInteractions(session);
     }
 
     @Test
@@ -111,7 +95,9 @@ class ScimLdapStorageMapperTest {
 
     @Test
     void onImportStampsLastSeenAttribute() {
-        mapper.onImportUserFromLDAP(ldapObject, user, realm, true);
+        try (var pending = mockStatic(PendingChanges.class)) {
+            mapper.onImportUserFromLDAP(ldapObject, user, realm, true);
+        }
 
         ArgumentCaptor<String> value = ArgumentCaptor.forClass(String.class);
         verify(user).setSingleAttribute(eq(ScimLdapStorageMapper.LAST_SEEN_ATTRIBUTE), value.capture());
@@ -121,20 +107,11 @@ class ScimLdapStorageMapperTest {
         assertDoesNotThrow(() -> Instant.parse(value.getValue()));
     }
 
-    @Test
-    void onImportStampsLastSeenOnReplacePathToo() {
-        mapper.onImportUserFromLDAP(ldapObject, user, realm, false);
-        verify(user).setSingleAttribute(eq(ScimLdapStorageMapper.LAST_SEEN_ATTRIBUTE),
-            org.mockito.ArgumentMatchers.anyString());
-    }
-
-    @SuppressWarnings({"unchecked", "rawtypes"})
+    /** The send of the LdapGroups row of {@code userId}, as the outbox sender runs it. */
     private BiConsumer<ScimClient, KeycloakSession> captureGroupConsumer(String userId) {
         when(user.getId()).thenReturn(userId);
-        mapper.onImportUserFromLDAP(ldapObject, user, realm, false);
-        ArgumentCaptor<BiConsumer> captor = ArgumentCaptor.forClass(BiConsumer.class);
-        verify(dispatcher).runAsync(eq(ScimDispatcher.SCOPE_GROUP), captor.capture());
-        return (BiConsumer<ScimClient, KeycloakSession>) captor.getValue();
+        return (client, ws) -> LdapMemberships.send(ws, ws.getContext() == null ? null : ws.getContext().getRealm(),
+            client, userId);
     }
 
     private KeycloakSession workerSessionReturning(String userId) {

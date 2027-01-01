@@ -32,7 +32,7 @@ class KeycloakNodeOptionsIT {
 
             String out = log.toUtf8String();
             assertTrue(out.contains("dispatch-threads=3 (option)"), "the startup line shows the option: " + out);
-            assertTrue(out.contains("dispatch-queue-capacity=256 (default)"), out);
+            assertTrue(out.contains("http-max-concurrent=32 (default)"), out);
         }
     }
 

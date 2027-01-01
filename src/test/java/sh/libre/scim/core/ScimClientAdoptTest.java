@@ -340,7 +340,7 @@ class ScimClientAdoptTest {
             ? new WireResponse(200, "{\"bulk\":{\"supported\":true,\"maxOperations\":10}}")
             : normal.send(request, timeouts);
 
-        var result = client.bulkCreateUsers(List.of(new BulkUserOp("realm-1", "comp-1", "u1")));
+        var result = client.bulkCreateUsers(List.of("u1"));
 
         assertThat(result).isEqualTo(new ScimClient.BulkResult(1, 0, 0));
         assertThat(saved).extracting(ScimResource::getExternalId).containsExactly("srv-1");

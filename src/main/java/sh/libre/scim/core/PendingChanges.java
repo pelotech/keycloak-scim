@@ -38,8 +38,9 @@ import sh.libre.scim.storage.ScimStorageProviderFactory;
  * data can change the user without any event. That send is skipped when the
  * user's SCIM body did not change since the last send.
  *
- * <p>The LDAP mapper marks the users it handles, because it already sends
- * their memberships.
+ * <p>The LDAP mapper records the users it imports, and their groups. It
+ * marks these users, so that the membership events of the import are not
+ * sent too: the LdapGroups row sends the same changes.
  *
  * <p>Not thread-safe: a Keycloak session belongs to one thread.
  */
@@ -65,6 +66,8 @@ public final class PendingChanges implements KeycloakTransaction {
     private final Map<String, String> users = new LinkedHashMap<>();
     /** Group id to its strongest op. */
     private final Map<String, String> groups = new LinkedHashMap<>();
+    /** The users whose groups an LDAP import changed. */
+    private final Set<String> ldapGroups = new java.util.LinkedHashSet<>();
     private boolean done;
 
     private PendingChanges(KeycloakSession session, RealmModel realm) {
@@ -241,6 +244,11 @@ public final class PendingChanges implements KeycloakTransaction {
         of(session, realm).groups.merge(groupId, op, OutboxWork::stronger);
     }
 
+    /** Records the groups of a user that an LDAP import can have changed. */
+    public static void ldapGroups(KeycloakSession session, RealmModel realm, String userId) {
+        of(session, realm).ldapGroups.add(userId);
+    }
+
     /** Records a direct role grant or revoke. The SCIM roles may change. */
     public static void roleChanged(KeycloakSession session, RealmModel realm, String userId) {
         brokeredLogin(session, realm, userId);
@@ -266,9 +274,8 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     /**
-     * The LDAP mapper sends this user and its memberships itself. A plain
-     * session set, so that an LDAP import that fires no internal event costs
-     * nothing more.
+     * The LDAP mapper sends the memberships of this user. A plain session
+     * set, so that it costs nothing when no membership event comes.
      */
     public static void handledByLdap(KeycloakSession session, RealmModel realm, String userId) {
         mark(session, LDAP_ATTRIBUTE + realm.getId(), userId);
@@ -303,9 +310,7 @@ public final class PendingChanges implements KeycloakTransaction {
     }
 
     Map<String, String> users() {
-        var result = new LinkedHashMap<>(users);
-        result.keySet().removeAll(handledByLdap());
-        return result;
+        return users;
     }
 
     /** One outbox row. */
@@ -326,6 +331,8 @@ public final class PendingChanges implements KeycloakTransaction {
                     op, null)));
                 memberships.forEach(m -> rows.add(new Row(target.componentId(), ScimOutboxRow.MEMBERS, m.groupId(),
                     m.isAdd() ? ScimOutboxRow.ADD : ScimOutboxRow.REMOVE, m.userId())));
+                ldapGroups.forEach(userId -> rows.add(new Row(target.componentId(), ScimOutboxRow.LDAP_GROUPS, userId,
+                    ScimOutboxRow.REPLACE, null)));
             }
         }
         return rows;

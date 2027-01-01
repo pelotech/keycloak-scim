@@ -16,7 +16,13 @@ If you upgrade from 1.11 or earlier, read
 2. **Find the scripts that read the SCIM server right after an admin
    call.** The admin call now returns before the SCIM server has the
    change. See [Admin changes are sent after the commit](#admin-changes-are-sent-after-the-commit).
-3. **Upgrade all nodes together.** A 2.x node sends admin changes inside
+3. **Find the removed node options.** Look for `dispatch-queue-capacity`,
+   `dispatch-block-warn-seconds`, `bulk-drain-size`, and
+   `shutdown-drain-seconds` in `keycloak.conf`, the command line, and
+   environment variables, and the `-D` properties
+   `scim.dispatch.queueCapacity` and `scim.dispatch.blockWarnMs`. See
+   [The in-memory queues are removed](#the-in-memory-queues-are-removed).
+4. **Upgrade all nodes together.** A 2.x node sends admin changes inside
    the request, and a 3.0 node writes them to the outbox. With both
    versions on one database, the two paths can send one user in the
    wrong order.
@@ -26,6 +32,10 @@ If you upgrade from 1.11 or earlier, read
 1. Check the Keycloak log for a `WARN` that names a SCIM component and
    `admin-on-failure`. Each such component asked for an undo. Remove the
    key from your realm JSON and Terraform.
+2. Check the log for a `WARN` that names a removed node option. Remove
+   the option from the node configuration.
+3. Run one changed users sync. A 2.x node that stopped without its
+   shutdown drain can have lost changes that it had in memory.
 
 ## The outbox
 
@@ -61,3 +71,31 @@ plugin always keeps the Keycloak change.
   `groups-coalesce-seconds` together with an undo value.
 - If the SCIM server must never miss a change, watch the outbox rows
   that wait. See [The outbox](configuration.md#the-outbox).
+
+## The in-memory queues are removed
+
+In 2.x, the LDAP mapper, bulk creates, and collected membership changes
+used queues in the memory of each node. A node that crashed lost what
+was in them. In 3.0, all of them write outbox rows in the Keycloak
+transaction. So a stopping node has nothing to send first.
+
+- The node options `dispatch-queue-capacity`,
+  `dispatch-block-warn-seconds`, `bulk-drain-size`, and
+  `shutdown-drain-seconds` are removed. A node that sets one logs a
+  `WARN` at startup, and the value has no effect. So are the `-D`
+  properties `scim.dispatch.queueCapacity` and
+  `scim.dispatch.blockWarnMs`.
+- `dispatch-threads` stays. It is the number of threads of the outbox
+  sender.
+- The metrics `keycloak_scim_bulk_queue_size`,
+  `keycloak_scim_backpressure_warnings_total`, and
+  `executor_*{name="scim-dispatch"}` are removed. Remove them from your
+  dashboards and alerts.
+- `users-bulk-batch-size` no longer has an upper limit on save. One
+  outbox pass sends at most 100 creates of one component.
+- With `users-bulk-create`, every user create in the outbox goes in
+  `/Bulk` requests, also a user that an admin creates. A failed `/Bulk`
+  request is tried again by the outbox, instead of waiting for the next
+  sync.
+- An LDAP import no longer blocks when the SCIM server is slow. It
+  writes rows, and the table grows until the server catches up.

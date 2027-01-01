@@ -792,8 +792,8 @@ public abstract class IntegrationTestBase {
     }
 
     /**
-     * Blocks until the POST /Bulk count has stopped changing — i.e. the async
-     * bulk lane has drained and all mappings are persisted. Polls the count and
+     * Blocks until the POST /Bulk count has stopped changing — i.e. the outbox
+     * sender has sent the creates and all mappings are persisted. Polls the count and
      * returns once it has been stable across a short settle window. Used before
      * re-syncing so first-sync mapping persistence does not race the re-import.
      */
@@ -813,7 +813,7 @@ public abstract class IntegrationTestBase {
                         last = now;
                     }
                     // Require it to be non-zero and unchanged across a generous
-                    // window: the bulk lane drains asynchronously and can have a
+                    // window: the outbox sends asynchronously and can have a
                     // mid-sync lull, so a short stability window can fire while a
                     // straggler op is still queued. ~6s of no change is safe.
                     return now > 0 && stableReads >= 12;

@@ -110,8 +110,8 @@ class ScimClientBulkCreateTest {
         return client;
     }
 
-    private static List<BulkUserOp> ops(String... ids) {
-        return Stream.of(ids).map(id -> new BulkUserOp("realm-1", "comp-1", id)).toList();
+    private static List<String> ops(String... ids) {
+        return List.of(ids);
     }
 
     private long singleCreates() {

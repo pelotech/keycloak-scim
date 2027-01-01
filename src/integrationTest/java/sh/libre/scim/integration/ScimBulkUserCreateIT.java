@@ -57,8 +57,8 @@ class ScimBulkUserCreateIT extends IntegrationTestBase {
             "expected at least 2 /Bulk POSTs for " + USER_COUNT + " users at batch size 20, got "
             + bulksAfterFirstSync);
 
-        // Let the bulk lane fully drain: triggerFullSync returns when Keycloak's
-        // iteration completes, but the lane workers issue the /Bulk POSTs (and
+        // Let the outbox send all creates: triggerFullSync returns when Keycloak's
+        // iteration completes, but the sender issues the /Bulk POSTs (and
         // persist mappings) asynchronously in their own transactions. Wait until
         // the /Bulk POST count goes quiet so every first-sync mapping is durably
         // saved before we re-sync below; otherwise a mapping that lands after the

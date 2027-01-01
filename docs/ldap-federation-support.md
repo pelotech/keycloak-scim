@@ -221,13 +221,15 @@ same list. There are two options:
 The shared-service option is smaller, and ships faster. The queue
 option is the better long-term shape if federation sync batches are
 large, and blocking SCIM calls cause sync timeouts on the Keycloak
-side.
+side. 3.0 uses the queue option: the mapper writes rows to the
+transactional outbox, and the outbox sender sends them after the
+commit.
 
 ### Create vs update
 
 - **First import** (`isCreate=true`). Eligible users follow ordinary creation
-  through `POST /Users` or the configured bulk lane.
-- **Re-import** (`isCreate=false`). The mapper calls `replaceWithoutRecovery`.
+  through `POST /Users`, or `/Bulk` with `users-bulk-create`.
+- **Re-import** (`isCreate=false`). The outbox sender calls `replaceWithoutRecovery`.
   A mapped user receives a PUT or PATCH. A missing mapping produces a logged
   failure without a recovery POST. The same rule covers lazy imports,
   changed-users sync, and both scheduled and manual full sync.

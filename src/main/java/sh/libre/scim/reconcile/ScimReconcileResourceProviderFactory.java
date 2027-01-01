@@ -3,7 +3,6 @@ package sh.libre.scim.reconcile;
 import java.util.HashSet;
 import java.util.Set;
 
-import sh.libre.scim.core.ScimDispatcher;
 
 import org.keycloak.Config;
 import org.keycloak.connections.httpclient.HttpClientProvider;
@@ -39,9 +38,8 @@ public class ScimReconcileResourceProviderFactory implements RealmResourceProvid
     }
 
     /**
-     * The providers a queued SCIM task needs. Keycloak closes this factory,
-     * and with it the drain, before them. See the shutdown drain in
-     * {@link ScimDispatcher#drainOnShutdown()}.
+     * The providers that a send in progress needs. Keycloak closes this
+     * factory, and with it the outbox sender, before them.
      */
     @Override
     public Set<Class<? extends Provider>> dependsOn() {
@@ -65,10 +63,8 @@ public class ScimReconcileResourceProviderFactory implements RealmResourceProvid
 
     @Override
     public void close() {
-        // Only this factory drains. Its dependsOn() makes Keycloak close it before
-        // the caches, the database, the HTTP client and user storage. A factory without that order
-        // can close after them, and then every queued task fails.
-        ScimDispatcher.drainOnShutdown();
+        // Only this factory stops the sender. Its dependsOn() makes Keycloak close it before
+        // the caches, the database, the HTTP client and user storage, which a send in progress needs.
         // The outbox rows stay in the database, so a stop only gives back the leases. It needs the database too.
         sh.libre.scim.outbox.OutboxSender.stop();
     }
