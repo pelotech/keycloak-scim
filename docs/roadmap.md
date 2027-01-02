@@ -33,7 +33,9 @@ guide.
      _Done_ in 3.0.
    - [Coalescing across the cluster](#performance--observability). _Done._
    - [A long `Retry-After` during a sync, and `Retry-After` holds a lane
-     thread](#resilience). _Done_ for the outbox; the sync part is open.
+     thread](#resilience). _Done_ for the outbox. The sync part is not in
+     3.0: a pause of the whole sync is new behavior, and a sync that
+     fails a page already stops safely and runs again.
    - [Two admin changes to one user can arrive out of
      order](#resilience). _Done._
 2. **Remove the compatibility code.** Each item is a breaking change.
