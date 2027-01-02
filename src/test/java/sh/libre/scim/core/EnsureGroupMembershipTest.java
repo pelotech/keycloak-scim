@@ -35,12 +35,12 @@ class EnsureGroupMembershipTest {
     private ScimClient newClient(boolean groupPatchOp, GroupModel group, String groupFilter) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
-        config.putSingle("group-patchOp", Boolean.toString(groupPatchOp));
+        config.putSingle("groups-update-method", groupPatchOp ? "patch" : "put");
         if (groupFilter != null) {
-            config.putSingle("group-filter", groupFilter);
+            config.putSingle("groups-name-regex", groupFilter);
         }
         model.setConfig(config);
         model.setId("comp-grp");

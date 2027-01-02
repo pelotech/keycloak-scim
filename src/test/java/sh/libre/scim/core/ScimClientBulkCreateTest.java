@@ -63,7 +63,7 @@ class ScimClientBulkCreateTest {
         when(realm.getName()).thenReturn("realm-one");
         model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         model.setConfig(config);

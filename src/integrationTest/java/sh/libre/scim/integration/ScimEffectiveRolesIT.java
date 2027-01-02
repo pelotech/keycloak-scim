@@ -45,8 +45,7 @@ class ScimEffectiveRolesIT extends IntegrationTestBase {
     @BeforeAll
     static void startRolesKeycloak() {
         rolesKeycloak = newKeycloak()
-            // The old -D property on purpose: it covers the fallback end to end.
-            .withEnv("JAVA_OPTS_APPEND", "-Dscim.roles.refreshDelaySeconds=" + DELAY_SECONDS);
+            .withEnv("KC_SPI_EVENTS_LISTENER_SCIM_ROLE_REFRESH_DELAY_SECONDS", String.valueOf(DELAY_SECONDS));
         rolesKeycloak.start();
         rolesAdmin = AdminClients.forContainer(rolesKeycloak);
     }

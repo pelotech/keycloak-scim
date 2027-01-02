@@ -47,7 +47,7 @@ import static org.mockito.Mockito.when;
 class UserAdapterSharedConfigTest {
 
     private static final String COMPONENT_ID = "component-id";
-    private static final String MAPPINGS_KEY = "user-extension-mappings";
+    private static final String MAPPINGS_KEY = "users-extension-attributes";
 
     @Mock KeycloakSession session;
     @Mock KeycloakContext context;

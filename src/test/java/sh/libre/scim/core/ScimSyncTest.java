@@ -69,7 +69,7 @@ class ScimSyncTest {
         var sessionFactory = mock(KeycloakSessionFactory.class);
 
         var result = ScimSync.run(sessionFactory, "realm-1",
-            model("propagation-user", "true", "propagation-group", "true"));
+            model("users-enabled", "true", "groups-enabled", "true"));
 
         verifyNoInteractions(sessionFactory);
         assertNothingCounted(result);
@@ -80,8 +80,8 @@ class ScimSyncTest {
         var sessionFactory = mock(KeycloakSessionFactory.class);
 
         var result = ScimSync.run(sessionFactory, "realm-1",
-            model("sync-import", "true", "sync-refresh", "true",
-                "propagation-user", "false", "propagation-group", "false"));
+            model("sync-import-mode", "match-only", "sync-export", "true",
+                "users-enabled", "false", "groups-enabled", "false"));
 
         verifyNoInteractions(sessionFactory);
         assertNothingCounted(result);
@@ -93,7 +93,7 @@ class ScimSyncTest {
         var sessionFactory = mock(KeycloakSessionFactory.class);
 
         var result = ScimSync.run(sessionFactory, "realm-1",
-            model("sync-import", "true", "propagation-user", "true"), store, Clock.systemUTC(), true);
+            model("sync-import-mode", "match-only", "users-enabled", "true"), store, Clock.systemUTC(), true);
 
         assertThat(store.rows).isEmpty();
         verifyNoInteractions(sessionFactory);
@@ -105,7 +105,7 @@ class ScimSyncTest {
         var store = new FakeLeaseStore();
 
         ScimSync.run(factoryWithRealmGone(), "realm-1",
-            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true"),
+            model("sync-export", "true", "users-enabled", "false", "groups-enabled", "true"),
             store, Clock.systemUTC(), true);
 
         assertThat(store.rows).containsKey("comp-1");
@@ -116,7 +116,7 @@ class ScimSyncTest {
         var store = new FakeLeaseStore();
 
         ScimSync.run(mock(KeycloakSessionFactory.class), "realm-1",
-            model("sync-refresh", "true", "propagation-user", "false", "propagation-group", "true",
+            model("sync-export", "true", "users-enabled", "false", "groups-enabled", "true",
                 "sync-export-changed-groups", "false"),
             store, Clock.systemUTC(), true);
 
@@ -139,8 +139,8 @@ class ScimSyncTest {
         var store = new FakeLeaseStore();
 
         ScimSync.run(mock(KeycloakSessionFactory.class), "realm-1",
-            model("sync-import", "true", "sync-refresh", "true",
-                "propagation-user", "false", "propagation-group", "false"),
+            model("sync-import-mode", "match-only", "sync-export", "true",
+                "users-enabled", "false", "groups-enabled", "false"),
             store, Clock.systemUTC());
 
         assertThat(store.rows).isEmpty();
@@ -153,7 +153,7 @@ class ScimSyncTest {
         store.ensureRow("comp-1");
         store.inOneTransaction(l -> { l.take("comp-1", "other", 1_000_000L); return null; });
 
-        var result = ScimSync.run(sessionFactory, "realm-1", model("propagation-user", "true", "sync-refresh", "true"),
+        var result = ScimSync.run(sessionFactory, "realm-1", model("users-enabled", "true", "sync-export", "true"),
             store, Clock.fixed(Instant.ofEpochMilli(1_000_500L), ZoneOffset.UTC));
 
         assertThat(result.isIgnored()).isTrue();
@@ -166,7 +166,7 @@ class ScimSyncTest {
         var store = new FakeLeaseStore();
         store.ensureFailure = new IllegalStateException("no privilege");
 
-        var result = ScimSync.run(sessionFactory, "realm-1", model("propagation-user", "true", "sync-refresh", "true"),
+        var result = ScimSync.run(sessionFactory, "realm-1", model("users-enabled", "true", "sync-export", "true"),
             store, Clock.systemUTC());
 
         assertThat(result.getFailed()).isEqualTo(1);
@@ -178,7 +178,7 @@ class ScimSyncTest {
     void aFinishedRunClearsItsHolder() {
         var store = new FakeLeaseStore();
 
-        ScimSync.run(factoryWithRealmGone(), "realm-1", model("propagation-user", "true", "sync-refresh", "true"),
+        ScimSync.run(factoryWithRealmGone(), "realm-1", model("users-enabled", "true", "sync-export", "true"),
             store, Clock.systemUTC());
 
         assertThat(store.rows.get("comp-1").holder).isNull();
@@ -190,7 +190,7 @@ class ScimSyncTest {
         when(factory.create()).thenThrow(new IllegalStateException("no session"));
         var store = new FakeLeaseStore();
 
-        var result = ScimSync.run(factory, "realm-1", model("propagation-user", "true", "sync-refresh", "true"),
+        var result = ScimSync.run(factory, "realm-1", model("users-enabled", "true", "sync-export", "true"),
             store, Clock.systemUTC());
 
         assertThat(store.rows.get("comp-1").holder).isNull();
@@ -205,7 +205,7 @@ class ScimSyncTest {
     @Test
     void theSimulatedCrashKeepsTheHolderAndStartsNoHeartbeat() {
         var store = new FakeLeaseStore();
-        var model = model("propagation-user", "true", "sync-refresh", "true");
+        var model = model("users-enabled", "true", "sync-export", "true");
         model.setId("comp-crash");
         System.setProperty(ScimSync.SIMULATE_CRASH_PROPERTY, "true");
         try {
@@ -222,7 +222,7 @@ class ScimSyncTest {
     @Test
     void theSimulatedCrashAgeBackdatesTheKeptRenewal() {
         var store = new FakeLeaseStore();
-        var model = model("propagation-user", "true", "sync-refresh", "true");
+        var model = model("users-enabled", "true", "sync-export", "true");
         model.setId("comp-crash-age");
         var clock = Clock.fixed(Instant.ofEpochSecond(1_000_000), ZoneOffset.UTC);
         System.setProperty(ScimSync.SIMULATE_CRASH_PROPERTY, "true");
@@ -380,7 +380,7 @@ class ScimSyncTest {
         store.ensureRow("comp-1");
         store.inOneTransaction(l -> { l.take("comp-1", "other", 1_000_000L); return null; });
 
-        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("propagation-user", "true"),
+        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("users-enabled", "true"),
             () -> false, store, Clock.fixed(Instant.ofEpochMilli(1_000_500L), ZoneOffset.UTC));
 
         assertThat(result).isEqualTo(RoleRefreshResult.REFUSED);
@@ -393,7 +393,7 @@ class ScimSyncTest {
         var store = new FakeLeaseStore();
         store.ensureFailure = new IllegalStateException("database down");
 
-        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("propagation-user", "true"),
+        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("users-enabled", "true"),
             () -> false, store, Clock.systemUTC());
 
         assertThat(result).isEqualTo(RoleRefreshResult.REFUSED);
@@ -405,7 +405,7 @@ class ScimSyncTest {
         var sessionFactory = mock(KeycloakSessionFactory.class);
         var store = new FakeLeaseStore();
 
-        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("propagation-user", "true"),
+        var result = ScimSync.runRoleRefresh(sessionFactory, "realm-1", model("users-enabled", "true"),
             () -> true, store, Clock.systemUTC());
 
         assertThat(result).isEqualTo(RoleRefreshResult.STOPPED);

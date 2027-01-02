@@ -25,8 +25,8 @@ import org.keycloak.representations.idm.ComponentRepresentation;
 import org.keycloak.representations.idm.RealmRepresentation;
 
 /**
- * The move from the old setting keys to the new keys, seen through the admin
- * REST API, a partial export, and a realm import.
+ * The setting keys, seen through the admin REST API, a partial export, and a
+ * realm import. 3.0 does not read the keys from before 2.0.
  */
 class ScimConfigKeysIT extends IntegrationTestBase {
 
@@ -42,38 +42,40 @@ class ScimConfigKeysIT extends IntegrationTestBase {
         return admin().realm(name);
     }
 
-    /** A component with old keys only. Groups are off. Users are on only when propagateUsers is true. */
-    private RealmResource realmWithOldKeys(boolean propagateUsers) {
+    /** A component with a bearer token. Groups are off. Users are on only when usersEnabled is true. */
+    private RealmResource realmWithToken(boolean usersEnabled) {
         var realm = newRealm();
-        createScimComponentWithOldKeys(realm, cfg -> {
-            cfg.remove("propagation-user");
-            cfg.remove("propagation-group");
-            if (propagateUsers) {
-                cfg.putSingle("propagation-user", "true");
-            }
-            cfg.putSingle("group-patchOp", "false");
-            cfg.putSingle("auth-mode", "BEARER");
-            cfg.putSingle("auth-pass", "t");
+        addScimStorageProvider(realm, cfg -> {
+            cfg.putSingle("users-enabled", Boolean.toString(usersEnabled));
+            cfg.putSingle("groups-update-method", "put");
+            cfg.putSingle("auth-method", "bearer");
+            cfg.putSingle("auth-bearer-token", "t");
         });
         return realm;
     }
 
     @Test
-    void creatingWithOldKeysMovesThem() {
-        var cfg = scimComponent(realmWithOldKeys(false)).getConfig();
-        assertEquals("put", cfg.getFirst("groups-update-method"));
-        assertEquals("bearer", cfg.getFirst("auth-method"));
-        assertEquals("false", cfg.getFirst("users-enabled"));
-        assertEquals("false", cfg.getFirst("groups-enabled"));
-        assertEquals(MASK, cfg.getFirst("auth-bearer-token"));
+    void keysFromBefore2_0_areNotMoved() {
+        var realm = newRealm();
+        addScimStorageProvider(realm, cfg -> {
+            cfg.remove("users-enabled");
+            cfg.remove("groups-enabled");
+            cfg.putSingle("group-patchOp", "false");
+            cfg.putSingle("auth-pass", "t");
+        });
+        var cfg = scimComponent(realm).getConfig();
+        assertEquals("none", cfg.getFirst("auth-method"));
+        assertEquals("true", cfg.getFirst("users-enabled"), "a create stores the switch as the form shows it");
+        assertEquals("true", cfg.getFirst("groups-enabled"));
+        assertFalse(cfg.containsKey("groups-update-method"), "the old key is not moved");
+        assertFalse(cfg.containsKey("auth-bearer-token"), "the old secret is not moved");
         assertFalse(cfg.containsKey("group-patchOp"), "an undeclared key is removed from the GET");
-        assertFalse(cfg.containsKey("auth-pass"), "an undeclared key is removed from the GET");
     }
 
     @Test
     void theFormRoundTripKeepsValuesAndTheSecret() {
         stubScimUserCreateOk();
-        var realm = realmWithOldKeys(true);
+        var realm = realmWithToken(true);
         enableScimEventListener(realm);
         var before = scimComponent(realm);
         var beforeCfg = new MultivaluedHashMap<>(before.getConfig());
@@ -95,7 +97,7 @@ class ScimConfigKeysIT extends IntegrationTestBase {
 
     @Test
     void secretsAreMaskedAndNotExported() {
-        var realm = realmWithOldKeys(false);
+        var realm = realmWithToken(false);
         assertEquals(MASK, scimComponent(realm).getConfig().getFirst("auth-bearer-token"));
 
         var exported = realm.partialExport(false, false).getComponents().get(USER_STORAGE);
@@ -105,18 +107,17 @@ class ScimConfigKeysIT extends IntegrationTestBase {
         var cfg = scim.get(0).getConfig();
         assertTrue(cfg.values().stream().flatMap(List::stream).noneMatch("t"::equals),
             "no exported value is the clear secret");
-        assertFalse(cfg.containsKey("auth-pass"), "the old secret key is not exported");
     }
 
     @Test
-    void aRealmImportMovesOldKeys() {
+    void aRealmImportKeepsTheKeysAndTheSecret() {
         String name = "it-" + UUID.randomUUID().toString().substring(0, 8);
         var cfg = new MultivaluedHashMap<String, String>();
         cfg.putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port());
-        cfg.putSingle("auth-mode", "BEARER");
-        cfg.putSingle("auth-pass", "t");
-        cfg.putSingle("group-patchOp", "false");
-        cfg.putSingle("propagation-user", "true");
+        cfg.putSingle("auth-method", "bearer");
+        cfg.putSingle("auth-bearer-token", "t");
+        cfg.putSingle("groups-update-method", "put");
+        cfg.putSingle("users-enabled", "true");
         var component = new ComponentExportRepresentation();
         component.setName("imported-scim");
         component.setProviderId("scim");
@@ -138,23 +139,23 @@ class ScimConfigKeysIT extends IntegrationTestBase {
 
     @Test
     void clearingAValueKeepsItCleared() {
-        var realm = realmWithOldKeys(false);
+        var realm = realmWithToken(false);
         var c = scimComponent(realm);
         c.getConfig().putSingle("sync-export-page-size", "7");
         realm.components().component(c.getId()).update(c);
 
-        // Keycloak removes a blank key and keeps the undeclared old key.
+        // Keycloak removes a blank key.
         var cleared = scimComponent(realm);
         cleared.getConfig().putSingle("sync-export-page-size", "");
         realm.components().component(cleared.getId()).update(cleared);
 
         assertFalse(scimComponent(realm).getConfig().containsKey("sync-export-page-size"),
-            "the old key must not bring the value back");
+            "a cleared value stays cleared");
     }
 
     @Test
     void theRequiredRoleMustExist() {
-        var realm = realmWithOldKeys(false);
+        var realm = realmWithToken(false);
         ComponentRepresentation c = scimComponent(realm);
         c.getConfig().putSingle("users-required-role", "missing-role");
         var e = assertThrows(BadRequestException.class,

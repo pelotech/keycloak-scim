@@ -77,10 +77,10 @@ class ScimClientMappingRecoveryTest {
         component = new ComponentModel();
         component.setId("destination-1");
         var cfg = new MultivaluedHashMap<String, String>();
-        cfg.putSingle("auth-mode", "NONE");
+        cfg.putSingle("auth-method", "none");
         cfg.putSingle("endpoint", server.baseUrl());
         cfg.putSingle("content-type", "application/scim+json");
-        cfg.putSingle("user-provision-on-update", "true");
+        cfg.putSingle("users-create-on-update", "true");
         component.setConfig(cfg);
         session = mock(KeycloakSession.class);
         // Keycloak 26.5 transactions trace each commit and rollback.
@@ -156,7 +156,7 @@ class ScimClientMappingRecoveryTest {
     void recoversCurrentStateAndLaterUpdatesUseReturnedId(boolean enabled) {
         when(user.isEnabled()).thenReturn(enabled);
         String enterprise = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
-        component.getConfig().put("user-extension-mappings", List.of("department = " + enterprise + ":department"));
+        component.getConfig().put("users-extension-attributes", List.of("department = " + enterprise + ":department"));
         when(user.getFirstAttribute("department")).thenReturn("Engineering");
         var role = mock(org.keycloak.models.RoleModel.class);
         when(role.getName()).thenReturn("scim-role");
@@ -185,8 +185,8 @@ class ScimClientMappingRecoveryTest {
     @org.junit.jupiter.params.provider.CsvSource({"unset,true", "unset,false", "false,true", "false,false"})
     void recoveryIsOffUnlessDestinationOptsIn(String policy, boolean enabled) {
         when(user.isEnabled()).thenReturn(enabled);
-        if ("unset".equals(policy)) component.getConfig().remove("user-provision-on-update");
-        else component.getConfig().putSingle("user-provision-on-update", policy);
+        if ("unset".equals(policy)) component.getConfig().remove("users-create-on-update");
+        else component.getConfig().putSingle("users-create-on-update", policy);
         assertThatThrownBy(() -> client.replace(UserAdapter::new, user))
             .isInstanceOf(InconsistentScimMappingException.class);
         assertThat(mapping.get()).isNull();
@@ -197,7 +197,7 @@ class ScimClientMappingRecoveryTest {
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void policyOffStillAllowsRegularCreationAndMappedUpdates(boolean enabled) {
-        component.getConfig().putSingle("user-provision-on-update", "false");
+        component.getConfig().putSingle("users-create-on-update", "false");
         client.create(UserAdapter::new, user);
         when(user.isEnabled()).thenReturn(enabled);
         client.replace(UserAdapter::new, user);
@@ -208,7 +208,7 @@ class ScimClientMappingRecoveryTest {
 
     @Test
     void mappedPatchBehaviorIsPreservedAfterRecovery() {
-        component.getConfig().putSingle("user-patchOp", "true");
+        component.getConfig().putSingle("users-update-method", "patch");
         client.replace(UserAdapter::new, user);
         client.replace(UserAdapter::new, user);
         server.verify(1, postRequestedFor(urlEqualTo("/Users")));
@@ -225,7 +225,7 @@ class ScimClientMappingRecoveryTest {
 
     @Test
     void propagationRoleExclusionIsRespected() {
-        component.getConfig().putSingle("propagation-role", "missing-role");
+        component.getConfig().putSingle("users-required-role", "missing-role");
         client.replace(UserAdapter::new, user);
         assertThat(mapping.get()).isNull();
         server.verify(0, postRequestedFor(urlEqualTo("/Users")));
@@ -248,8 +248,8 @@ class ScimClientMappingRecoveryTest {
     @ParameterizedTest
     @ValueSource(strings = {"unset", "false", "ldap", "group"})
     void ineligibleLookupFailureReturnsFalseWithoutProvisioning(String operation) {
-        if ("unset".equals(operation)) component.getConfig().remove("user-provision-on-update");
-        if ("false".equals(operation)) component.put("user-provision-on-update", "false");
+        if ("unset".equals(operation)) component.getConfig().remove("users-create-on-update");
+        if ("false".equals(operation)) component.put("users-create-on-update", "false");
         Adapter<?, ?> adapter = "group".equals(operation)
             ? new GroupAdapter(session, component.getId()) : new UserAdapter(session, component.getId());
         adapter.setId(user.getId());
@@ -341,7 +341,7 @@ class ScimClientMappingRecoveryTest {
     @CsvSource({"User,false,-1", "User,true,-1", "User,false,0", "User,true,1",
         "Group,false,-1", "Group,true,-1", "Group,true,0", "Group,false,1"})
     void ordinaryCreateSkipsDuplicateMappings(String type, boolean recovery, int deactivatedIndex) {
-        component.put("user-provision-on-update", Boolean.toString(recovery));
+        component.put("users-create-on-update", Boolean.toString(recovery));
         Adapter<?, ?> adapter = "User".equals(type)
             ? new UserAdapter(session, component.getId()) : new GroupAdapter(session, component.getId());
         adapter.setId("resource-1");

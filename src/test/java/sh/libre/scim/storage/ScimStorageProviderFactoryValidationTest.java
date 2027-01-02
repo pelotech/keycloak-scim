@@ -42,8 +42,6 @@ class ScimStorageProviderFactoryValidationTest {
 
     /** The saved component, or null for a create. */
     private ComponentModel stored;
-    /** Whether the save is the startup move. */
-    private boolean startupMove;
     /** The realm roles that exist. */
     private final List<String> roles = new ArrayList<>();
 
@@ -57,9 +55,6 @@ class ScimStorageProviderFactoryValidationTest {
         if (stored != null) {
             // Keycloak gives a detached copy.
             when(realm.getComponent(stored.getId())).thenAnswer(invocation -> copyOf(stored));
-        }
-        if (startupMove) {
-            when(session.getAttribute(ScimStorageProviderFactory.KEY_MOVE_ATTRIBUTE)).thenReturn(Boolean.TRUE);
         }
         roles.forEach(name -> when(realm.getRole(name)).thenReturn(mock(RoleModel.class)));
         new ScimStorageProviderFactory().validateConfiguration(session, realm, model);
@@ -641,66 +636,29 @@ class ScimStorageProviderFactoryValidationTest {
         assertThat(property.get().getType()).isEqualTo(org.keycloak.provider.ProviderConfigProperty.STRING_TYPE);
     }
 
-    // --- moving old keys ---
-
-    /** A config as an old release saved it: old keys only. */
-    private ComponentModel oldKeysModel() {
-        var model = new ComponentModel();
-        var config = new MultivaluedHashMap<String, String>();
-        config.putSingle(ScimSettings.ENDPOINT, "https://scim.example.com/scim/v2");
-        config.putSingle("auth-mode", "NONE");
-        config.putSingle("group-patchOp", "false");
-        config.putSingle("sync-page-size", "50");
-        model.setConfig(config);
-        model.setId("comp");
-        return model;
-    }
+    // --- the users-enabled and groups-enabled switches ---
 
     @Test
-    void oldKeysOnCreate_areMovedToNewKeys() {
-        var model = oldKeysModel();
+    void aCreateWithoutTheSwitches_storesThemOn() {
+        var model = modelWith(List.of());
 
         validate(model);
 
-        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_UPDATE_METHOD)).isEqualTo("put");
-        assertThat(model.getConfig().getFirst(ScimSettings.AUTH_METHOD)).isEqualTo("none");
-        assertThat(model.getConfig().getFirst(ScimSettings.SYNC_EXPORT_PAGE_SIZE)).isEqualTo("50");
+        assertThat(model.getConfig().getFirst(ScimSettings.USERS_ENABLED)).isEqualTo("true");
+        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_ENABLED)).isEqualTo("true");
     }
 
     @Test
-    void startupMove_movesKeysAndSkipsTheChecks() {
-        var model = oldKeysModel();
-        model.getConfig().putSingle("group-filter", "nothing-matches");
-        stored = copyOf(model);
-        startupMove = true;
+    void anUpdateWithoutASwitch_keepsTheStoredValue() {
+        stored = modelWith(List.of());
+        stored.getConfig().putSingle(ScimSettings.USERS_ENABLED, "false");
+        stored.getConfig().putSingle(ScimSettings.GROUPS_ENABLED, "true");
+        var model = copyOf(stored);
+        model.getConfig().remove(ScimSettings.USERS_ENABLED);
 
-        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
-        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_NAME_REGEX)).isEqualTo("nothing-matches");
-    }
+        validate(model);
 
-    @Test
-    void anOrdinarySave_stillRunsAnExistingCheckOnAnUnchangedValue() {
-        var model = oldKeysModel();
-        model.getConfig().putSingle("group-filter", "nothing-matches");
-        stored = copyOf(model);
-
-        assertThatThrownBy(() -> validate(model))
-            .isInstanceOf(ComponentValidationException.class)
-            .hasMessageContaining(ScimSettings.GROUPS_NAME_REGEX)
-            .hasMessageContaining("does not match any existing group in this realm");
-    }
-
-    /** The moved copy of the stored config makes the old role count as unchanged. */
-    @Test
-    void anUnmovedComponent_withAMissingRole_canSaveAnotherField() {
-        var old = oldKeysModel();
-        old.getConfig().putSingle("propagation-role", "gone");
-        stored = old;
-        var model = copyOf(old);
-        model.getConfig().putSingle(ScimSettings.SYNC_EXPORT_PAGE_SIZE, "100");
-
-        assertThatCode(() -> validate(model)).doesNotThrowAnyException();
-        assertThat(model.getConfig().getFirst("sync-page-size")).isEqualTo("100");
+        assertThat(model.getConfig().getFirst(ScimSettings.USERS_ENABLED)).isEqualTo("false");
     }
 
     // --- users-required-role ---
@@ -895,24 +853,21 @@ class ScimStorageProviderFactoryValidationTest {
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
     }
 
-    /** A mapped list value is moved to lower case, so another case is accepted. */
-    @Test
-    void aMappedListValue_inAnotherCase_isAccepted() {
+    /** A save stores these three in lower case, as 2.x did. */
+    @ParameterizedTest
+    @CsvSource({"users-update-method, PATCH, patch", "groups-update-method, PUT, put"})
+    void anUpdateMethod_inAnotherCase_isStoredInLowerCase(String key, String value, String stored) {
         var model = modelWith(List.of());
-        model.getConfig().putSingle(ScimSettings.AUTH_METHOD, "BASIC");
-        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_USERNAME, "u");
-        model.getConfig().putSingle(ScimSettings.AUTH_BASIC_PASSWORD, "p");
-        model.getConfig().putSingle(ScimSettings.GROUPS_UPDATE_METHOD, "PUT");
+        model.getConfig().putSingle(key, value);
 
         assertThatCode(() -> validate(model)).doesNotThrowAnyException();
-        assertThat(model.getConfig().getFirst(ScimSettings.AUTH_METHOD)).isEqualTo("basic");
-        assertThat(model.getConfig().getFirst(ScimSettings.GROUPS_UPDATE_METHOD)).isEqualTo("put");
+        assertThat(model.getConfig().getFirst(key)).isEqualTo(stored);
     }
 
-    /** These values are not moved to lower case, and the runtime matches them exactly. */
+    /** A save accepts only the exact option values of the other lists, so another case is rejected. */
     @ParameterizedTest
     @CsvSource({"sync-on-failure, STOP", "users-username-source, EMAIL", "content-type, Application/JSON"})
-    void anUnmappedListValue_inAnotherCase_whenChanged_isRejected(String key, String value) {
+    void aListValue_inAnotherCase_whenChanged_isRejected(String key, String value) {
         var model = modelWith(List.of());
         model.getConfig().putSingle(key, value);
 

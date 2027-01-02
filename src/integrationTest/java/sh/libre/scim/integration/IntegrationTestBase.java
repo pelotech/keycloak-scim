@@ -534,30 +534,6 @@ public abstract class IntegrationTestBase {
         }
     }
 
-    /** Creates the SCIM component with the old setting keys, to test the move to the new keys. */
-    protected void createScimComponentWithOldKeys(
-            RealmResource realm,
-            Consumer<MultivaluedHashMap<String, String>> customizer) {
-        var scim = new ComponentRepresentation();
-        scim.setName("test-scim");
-        scim.setProviderType("org.keycloak.storage.UserStorageProvider");
-        scim.setProviderId("scim");
-        var cfg = new MultivaluedHashMap<String, String>();
-        cfg.putSingle("endpoint", "http://host.testcontainers.internal:" + wireMock.port());
-        cfg.putSingle("auth-mode", "NONE");
-        cfg.putSingle("content-type", "application/scim+json");
-        cfg.putSingle("propagation-user", "true");
-        cfg.putSingle("propagation-group", "false");
-        cfg.putSingle("enabled", "true");
-        customizer.accept(cfg);
-        scim.setConfig(cfg);
-        try (Response r = realm.components().add(scim)) {
-            if (r.getStatus() >= 400) {
-                throw new IllegalStateException("SCIM provider create failed: " + r.getStatus());
-            }
-        }
-    }
-
     /** Fetches the realm's SCIM provider component representation. */
     protected ComponentRepresentation scimComponent(RealmResource realm) {
         return realm.components()

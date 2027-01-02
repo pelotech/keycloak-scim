@@ -48,11 +48,11 @@ class ScimSyncLoopTest {
     private ScimClient newClient(String syncOnError) {
         var model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         config.putSingle("content-type", "application/scim+json");
         if (syncOnError != null) {
-            config.putSingle("sync-on-error", syncOnError);
+            config.putSingle("sync-on-failure", syncOnError);
         }
         model.setConfig(config);
         model.setId("comp-loop");

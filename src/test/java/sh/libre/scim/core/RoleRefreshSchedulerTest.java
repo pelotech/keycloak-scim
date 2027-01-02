@@ -44,7 +44,7 @@ class RoleRefreshSchedulerTest {
             config.putSingle("enabled", enabled);
         }
         if (propagationUser != null) {
-            config.putSingle("propagation-user", propagationUser);
+            config.putSingle("users-enabled", propagationUser);
         }
         m.setConfig(config);
         m.setProviderId(providerId);

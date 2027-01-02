@@ -25,25 +25,16 @@ class NodeSettingsTest {
         assertThat(s.summary()).contains("dispatch-threads=8 (default)");
     }
 
-    @Test
-    void optionWinsOverOldProperty() {
-        var s = read(Map.of("dispatch-threads", "16"), Map.of("scim.dispatch.threads", "4"));
+    @ParameterizedTest
+    @ValueSource(strings = {"scim.dispatch.threads", "scim.http.maxConcurrent", "scim.roles.refreshDelaySeconds",
+        "scim.dispatch.bulkBatchSize"})
+    void aRemovedPropertyHasNoEffect(String property) {
+        // It only logs a WARN, so a node that still sets it starts, even with a bad value.
+        var s = read(Map.of(), Map.of(property, "0"));
 
-        assertThat(s.dispatchThreads()).isEqualTo(16);
-        assertThat(s.summary()).contains("dispatch-threads=16 (option)");
-    }
-
-    @Test
-    void oldPropertiesStillWork() {
-        var s = read(Map.of(), Map.of(
-            "scim.dispatch.threads", "4",
-            "scim.http.maxConcurrent", "64",
-            "scim.roles.refreshDelaySeconds", "5"));
-
-        assertThat(s.dispatchThreads()).isEqualTo(4);
-        assertThat(s.httpMaxConcurrent()).isEqualTo(64);
-        assertThat(s.roleRefreshDelaySeconds()).isEqualTo(5);
-        assertThat(s.summary()).contains("dispatch-threads=4 (old -D property)");
+        assertThat(s.dispatchThreads()).isEqualTo(8);
+        assertThat(s.httpMaxConcurrent()).isEqualTo(32);
+        assertThat(s.roleRefreshDelaySeconds()).isEqualTo(60);
     }
 
     @ParameterizedTest
@@ -61,15 +52,6 @@ class NodeSettingsTest {
             .isInstanceOf(IllegalArgumentException.class)
             .hasMessageContaining("option spi-events-listener-scim-http-max-concurrent")
             .hasMessageContaining("'" + value + "'");
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"scim.dispatch.threads", "scim.dispatch.bulkBatchSize"})
-    void badOldPropertyFails(String property) {
-        assertThatThrownBy(() -> read(Map.of(), Map.of(property, "0")))
-            .isInstanceOf(IllegalArgumentException.class)
-            .hasMessageContaining("-D" + property)
-            .hasMessageContaining("'0'");
     }
 
     @Test

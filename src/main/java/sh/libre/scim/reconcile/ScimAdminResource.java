@@ -52,13 +52,11 @@ public class ScimAdminResource {
      * The response of a dry run: what the pass would remove. Jackson writes
      * it as JSON.
      *
-     * @param usersToRemove all the ids. Deprecated: it can be very long. Use the count and {@code users}.
      * @param users the first {@link ReconcilerRunner#MAX_NAMED} users, with their names
      * @param guard null when the mass-removal guard lets the pass run, else why it stops the pass
      */
     public record DryRunResponse(boolean dryRun, String usersRemoval, int usersToRemoveCount, List<Named> users,
-        List<String> usersToRemove, int usersChecked,
-        int groupsToRemoveCount, List<Named> groups, List<String> groupsToRemove, int groupsChecked,
+        int usersChecked, int groupsToRemoveCount, List<Named> groups, int groupsChecked,
         long staleThresholdSeconds, int maxRemovalPercent, String guard) {}
 
     /** A user or a group in a dry run. {@code name} is null when the Keycloak resource is gone. */
@@ -119,8 +117,8 @@ public class ScimAdminResource {
         var refusal = ReconcilerRunner.guardRefusal(plan, maxPercent);
         if (dryRun) {
             return Response.ok(new DryRunResponse(true, plan.userRemoval(),
-                    plan.users().size(), named(plan.userNames()), plan.users(), plan.usersChecked(),
-                    plan.groups().size(), named(plan.groupNames()), plan.groups(), plan.groupsChecked(),
+                    plan.users().size(), named(plan.userNames()), plan.usersChecked(),
+                    plan.groups().size(), named(plan.groupNames()), plan.groupsChecked(),
                     seconds, maxPercent, refusal.orElse(null)))
                 .type(MediaType.APPLICATION_JSON)
                 .build();

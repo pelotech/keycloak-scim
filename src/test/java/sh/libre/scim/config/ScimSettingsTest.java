@@ -19,11 +19,9 @@ class ScimSettingsTest {
     }
 
     @Test
-    void groupsUpdateMethod_readsNewThenOldThenDefault() {
-        assertThat(settings(Map.of("groups-update-method", "put", "group-patchOp", "true"))
+    void groupsUpdateMethod_readsKeyThenDefault() {
+        assertThat(settings(Map.of("groups-update-method", "put"))
             .groupsUpdateMethod()).isEqualTo(ScimSettings.UpdateMethod.PUT);
-        assertThat(settings(Map.of("group-patchOp", "false")).groupsUpdateMethod())
-            .isEqualTo(ScimSettings.UpdateMethod.PUT);
         assertThat(settings(Map.of()).groupsUpdateMethod()).isEqualTo(ScimSettings.UpdateMethod.PATCH);
     }
 
@@ -36,7 +34,6 @@ class ScimSettingsTest {
     @Test
     void booleans_areCaseInsensitive() {
         assertThat(settings(Map.of("users-enabled", "TRUE")).usersEnabled()).isTrue();
-        assertThat(settings(Map.of("propagation-user", "True")).usersEnabled()).isTrue();
     }
 
     @Test
@@ -48,26 +45,17 @@ class ScimSettingsTest {
     }
 
     @Test
-    void newKeyWinsOverOldKey() {
-        assertThat(settings(Map.of("sync-export-page-size", "7", "sync-page-size", "9"))
-            .syncExportPageSize()).isEqualTo(7);
-        assertThat(settings(Map.of("sync-page-size", "9")).syncExportPageSize()).isEqualTo(9);
+    void pageSizes_readKeyThenDefault() {
+        assertThat(settings(Map.of("sync-export-page-size", "7")).syncExportPageSize()).isEqualTo(7);
         assertThat(settings(Map.of()).syncExportPageSize()).isEqualTo(50);
         assertThat(settings(Map.of()).syncExportPageMaxSeconds()).isEqualTo(45);
         assertThat(settings(Map.of()).syncImportPageSize()).isEqualTo(100);
     }
 
     @Test
-    void usersBulkBatchSize_readsSettingThenOldPropertyThenDefault() {
+    void usersBulkBatchSize_readsSettingThenDefault() {
         assertThat(settings(Map.of("users-bulk-batch-size", "7")).usersBulkBatchSize()).isEqualTo(7);
         assertThat(settings(Map.of()).usersBulkBatchSize()).isEqualTo(20);
-        System.setProperty("scim.dispatch.bulkBatchSize", "30");
-        try {
-            assertThat(settings(Map.of()).usersBulkBatchSize()).isEqualTo(30);
-            assertThat(settings(Map.of("users-bulk-batch-size", "7")).usersBulkBatchSize()).isEqualTo(7);
-        } finally {
-            System.clearProperty("scim.dispatch.bulkBatchSize");
-        }
     }
 
     @ParameterizedTest
@@ -97,17 +85,19 @@ class ScimSettingsTest {
     }
 
     @Test
-    void oldKeysStillRead() {
-        var s = settings(Map.of("auth-mode", "CLIENT_CREDENTIALS",
-            "sync-import", "true", "sync-import-action", "CREATE_LOCAL"));
-        assertThat(s.authMethod()).isEqualTo(ScimSettings.AuthMethod.OAUTH_CLIENT_CREDENTIALS);
-        assertThat(s.syncImportMode()).isEqualTo(ScimSettings.SyncImportMode.CREATE_LOCAL);
+    void keysFromBefore2_0_areNotRead() {
+        var s = settings(Map.of("auth-mode", "BEARER", "auth-pass", "t", "propagation-user", "true",
+            "sync-import", "true", "sync-import-action", "CREATE_LOCAL", "sync-page-size", "9"));
+        assertThat(s.authMethod()).isEqualTo(ScimSettings.AuthMethod.NONE);
+        assertThat(s.bearerToken()).isNull();
+        assertThat(s.usersEnabled()).isFalse();
+        assertThat(s.syncImportMode()).isEqualTo(settings(Map.of()).syncImportMode());
+        assertThat(s.syncExportPageSize()).isEqualTo(50);
     }
 
     @Test
     void usersRemoval_onlyExactDeleteDeletes() {
         assertThat(settings(Map.of("users-removal", "delete")).usersRemoval()).isEqualTo("delete");
-        assertThat(settings(Map.of("delete-mode", "delete")).usersRemoval()).isEqualTo("delete");
         assertThat(settings(Map.of()).usersRemoval()).isEqualTo("deactivate");
         assertThat(settings(Map.of("users-removal", "DELETE")).usersRemoval()).isEqualTo("deactivate");
         assertThat(settings(Map.of("users-removal", "bogus")).usersRemoval()).isEqualTo("deactivate");
@@ -121,37 +111,12 @@ class ScimSettingsTest {
     }
 
     @Test
-    void extensionAttributes_newThenOldThenEmpty() {
+    void extensionAttributes_keyThenEmpty() {
         var model = new ComponentModel();
-        model.getConfig().put("user-extension-mappings", List.of("a = urn:x:a"));
-        assertThat(ScimSettings.of(model).usersExtensionAttributes()).containsExactly("a = urn:x:a");
         model.getConfig().put("users-extension-attributes", List.of("b = urn:x:b"));
         assertThat(ScimSettings.of(model).usersExtensionAttributes()).containsExactly("b = urn:x:b");
         model.getConfig().put("users-extension-attributes", List.of());
-        assertThat(ScimSettings.of(model).usersExtensionAttributes()).containsExactly("a = urn:x:a");
+        assertThat(ScimSettings.of(model).usersExtensionAttributes()).isEmpty();
         assertThat(settings(Map.of()).usersExtensionAttributes()).isEmpty();
-    }
-
-    @Test
-    void emptyNewList_countsAsAbsentForSingleValues() {
-        var model = new ComponentModel();
-        model.getConfig().put("sync-page-size", List.of("9"));
-        model.getConfig().put("sync-export-page-size", List.of());
-        assertThat(ScimSettings.of(model).syncExportPageSize()).isEqualTo(9);
-    }
-
-    @Test
-    void unmovedBearerComponent_stillSendsItsToken() {
-        var s = settings(Map.of("auth-mode", "BEARER", "auth-pass", "t"));
-        assertThat(s.authMethod()).isEqualTo(ScimSettings.AuthMethod.BEARER);
-        assertThat(s.bearerToken()).isEqualTo("t");
-        assertThat(s.basicPassword()).isNull();
-    }
-
-    @Test
-    void unmovedBasicComponent_stillSendsItsPassword() {
-        var s = settings(Map.of("auth-mode", "BASIC_AUTH", "auth-user", "u", "auth-pass", "p"));
-        assertThat(s.basicUsername()).isEqualTo("u");
-        assertThat(s.basicPassword()).isEqualTo("p");
     }
 }

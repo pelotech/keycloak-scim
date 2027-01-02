@@ -3,6 +3,7 @@ package sh.libre.scim.integration;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -48,7 +49,7 @@ class ScimReconcileGuardIT extends IntegrationTestBase {
 
             var dryRun = JSON.readTree(postReconcileAllStale(r.name(), componentId, "dryRun=true").body());
             assertTrue(dryRun.get("dryRun").asBoolean());
-            assertEquals(mapped, dryRun.get("usersToRemove").size());
+            assertNull(dryRun.get("usersToRemove"), "3.0 removed the full ID list");
             assertEquals(mapped, dryRun.get("usersToRemoveCount").asInt());
             var names = new java.util.ArrayList<String>();
             dryRun.get("users").forEach(u -> names.add(u.get("name").asText()));

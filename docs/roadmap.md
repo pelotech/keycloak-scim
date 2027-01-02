@@ -37,14 +37,20 @@ guide.
    - [Two admin changes to one user can arrive out of
      order](#resilience).
 2. **Remove the compatibility code.** Each item is a breaking change.
-   - The setting keys from before 2.0 (`Renames`, `KeyMove`). See
-     [Upgrading the SCIM setting keys](upgrading-config-keys.md). A
-     component that still has an old key must be saved on 2.x first.
+   - The setting keys from before 2.0 (`Renames`, `KeyMove`). _Done_ in
+     3.0. See [Upgrading to 3.0](upgrading-to-3.0.md#the-setting-keys-from-before-20-are-removed).
+     A component that still has an old key must be saved on 2.x first.
+     At startup, 3.0 logs a WARN for each such component.
    - The `-D` system properties that node options replaced, for example
      `-Dscim.dispatch.threads` and `-Dscim.dispatch.bulkBatchSize`.
+     _Done_ in 3.0. A node that sets one logs a WARN.
    - The full ID lists `usersToRemove` and `groupsToRemove` in the
-     reconcile dry run. See [Bound the dry run
+     reconcile dry run. _Done_ in 3.0. See [Bound the dry run
      response](#reconciler-refinements).
+   - **The old keys stay stored.** _Open._ 2.x kept each old key next
+     to its new key, and 3.0 does not remove them. They are not read
+     and not shown in the form. One of them, `auth-pass`, holds a copy of
+     the secret. A later change can remove the old keys on save.
 3. **Audit the settings.** A component has 48 settings.
    - Merge the settings that do one job. For example,
      `replace-if-match` and `patch-if-match` can become one setting.
@@ -222,11 +228,10 @@ deferred until a concrete identity provider needs it.
   users and groups that the pass would remove, and sends nothing.
 - **Show names in the dry run.** _Done_ in 2.4. `users` and `groups`
   list the first 100, with the username or group name.
-- **Bound the dry run response.** _Partly done_ in 2.4. The answer has
+- **Bound the dry run response.** _Done_ in 3.0. The answer has
   `usersToRemoveCount`, `groupsToRemoveCount`, and the first 100 named
-  items. The full ID lists `usersToRemove` and `groupsToRemove` stay
-  in 2.x for compatibility, and are deprecated. _Planned for 3.0:_
-  remove them.
+  items (2.4). 3.0 removed the full ID lists `usersToRemove` and
+  `groupsToRemove`.
 - **The guard ignores users already deactivated.** _Kept, by design._
   In `deactivate` mode, the pass skips users that it deactivated
   before, so they do not count as checked. After many passes, the guard

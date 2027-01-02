@@ -82,7 +82,7 @@ class ScimClientAdoptTest {
         when(realm.getName()).thenReturn("realm-one");
         model = new ComponentModel();
         var config = new MultivaluedHashMap<String, String>();
-        config.putSingle("auth-mode", "NONE");
+        config.putSingle("auth-method", "none");
         config.putSingle("endpoint", "https://scim.example/scim/v2");
         model.setConfig(config);
         model.setId("comp-1");
