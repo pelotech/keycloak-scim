@@ -1,5 +1,33 @@
 # Changelog
 
+## [3.0.0](https://github.com/pelotech/keycloak-scim/compare/v2.5.0...v3.0.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* 3.0 does not read the setting keys from before 2.0. Start or save each component on 2.x before the upgrade. A save now rejects auth-method, users-update-method, and groups-update-method in another case, for example PATCH. The -D properties above have no effect: use the node options and users-bulk-batch-size. The reconcile dry run no longer returns usersToRemove and groupsToRemove: use the counts and the named items. See docs/upgrading-to-3.0.md.
+* the status route no longer has node.pendingAsyncWork and node.pendingComponentWork. Use outbox.ready. See docs/upgrading-to-3.0.md.
+* the node options dispatch-queue-capacity, dispatch-block-warn-seconds, bulk-drain-size, and shutdown-drain-seconds are removed, with the -D properties scim.dispatch.queueCapacity and scim.dispatch.blockWarnMs. A node that sets one logs a WARN. The metrics keycloak_scim_bulk_queue_size, keycloak_scim_backpressure_warnings_total, and the scim-dispatch executor meters are removed. See docs/upgrading-to-3.0.md.
+* the admin-on-failure setting (and its old key rollback-strategy) is removed. A failed send now always keeps the Keycloak change, and the outbox retries it. Keycloak logs a warning at startup for a component that stores another value. See docs/upgrading-to-3.0.md.
+
+### Features
+
+* add the outbox table and its store ([#179](https://github.com/pelotech/keycloak-scim/issues/179)) ([a7d276f](https://github.com/pelotech/keycloak-scim/commit/a7d276fc7e842f63486983716779219ef5f4db60))
+* pause the outbox of a component for a Retry-After ([#185](https://github.com/pelotech/keycloak-scim/issues/185)) ([77f20fb](https://github.com/pelotech/keycloak-scim/commit/77f20fb447729e4f081d7c7417c24003020e4b9a))
+* remove the pre-2.0 setting keys, the old -D properties, and the dry run ID lists ([#186](https://github.com/pelotech/keycloak-scim/issues/186)) ([0b36424](https://github.com/pelotech/keycloak-scim/commit/0b36424adb57093b33bbd4006af03dd45b959ddf))
+* send admin events through the outbox and remove admin-on-failure ([#181](https://github.com/pelotech/keycloak-scim/issues/181)) ([580306d](https://github.com/pelotech/keycloak-scim/commit/580306d7035846eedc7a3dea0ab07ec7c380caea))
+* send internal changes through the outbox ([#180](https://github.com/pelotech/keycloak-scim/issues/180)) ([92e106f](https://github.com/pelotech/keycloak-scim/commit/92e106ff35b0a7c2cf7a62f53e41605ec73e1e84))
+* send LDAP imports and bulk creates through the outbox ([#182](https://github.com/pelotech/keycloak-scim/issues/182)) ([62df76a](https://github.com/pelotech/keycloak-scim/commit/62df76aebee5ba54c8e06fc0ade98ef3edf3a51a))
+* show the outbox in the status, list and retry failed rows ([#184](https://github.com/pelotech/keycloak-scim/issues/184)) ([01f9ac2](https://github.com/pelotech/keycloak-scim/commit/01f9ac2cbc0685c57099fe77b6a5cb1220a17f55))
+* test the connection on save from the admin console ([#187](https://github.com/pelotech/keycloak-scim/issues/187)) ([5e2e384](https://github.com/pelotech/keycloak-scim/commit/5e2e384d878d061e951bb0ff506831ac750cd416))
+
+
+### Documentation
+
+* design the transactional outbox for 3.0 ([#177](https://github.com/pelotech/keycloak-scim/issues/177)) ([9ac2b07](https://github.com/pelotech/keycloak-scim/commit/9ac2b072d4ef8271357e27c0e2a7f3c48e601437))
+* move the design docs to docs/design ([#178](https://github.com/pelotech/keycloak-scim/issues/178)) ([9f987d7](https://github.com/pelotech/keycloak-scim/commit/9f987d758fd6832e6b3a6cb8f8cec66d6b916608))
+* plan 3.0 as the hardening and consolidation release ([#175](https://github.com/pelotech/keycloak-scim/issues/175)) ([9c41ed3](https://github.com/pelotech/keycloak-scim/commit/9c41ed365fb7720ab1ad57ce3924b578eeef8f3f))
+
 ## [2.5.0](https://github.com/pelotech/keycloak-scim/compare/v2.4.0...v2.5.0) (2026-12-31)
 
 
