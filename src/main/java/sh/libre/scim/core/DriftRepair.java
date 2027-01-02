@@ -10,8 +10,9 @@ import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
 import org.keycloak.models.RoleMapperModel;
 import sh.libre.scim.config.ScimSettings;
-import sh.libre.scim.core.exceptions.ScimPropagationException;
+import sh.libre.scim.jpa.ScimOutboxRow;
 import sh.libre.scim.jpa.ScimResource;
+import sh.libre.scim.outbox.OutboxStore;
 import sh.libre.scim.wire.ScimWire;
 import sh.libre.scim.wire.WireResult;
 
@@ -24,12 +25,16 @@ import sh.libre.scim.wire.WireResult;
  * resource that is gone, the mapping moves to the unmapped one. When the
  * other server resource still exists, the unmapped one is a duplicate: the
  * repair deletes it only when asked to, else it leaves it;</li>
- * <li>gone: sends a replace, so the server's 404 re-creates the resource. A
+ * <li>gone: writes a replace to the outbox, so the server's 404 re-creates the resource. A
  * mapping whose Keycloak resource is gone, or which is flagged as
  * deactivated, is dropped instead, so nothing comes back that was removed.
  * This part runs only when the server sorts its lists;</li>
- * <li>members differ: sends the group again, with all its members.</li>
+ * <li>members differ: writes a replace of the group to the outbox, so the
+ * outbox sends the group again, with all its members.</li>
  * </ul>
+ *
+ * <p>The outbox rows and the mapping changes commit in the repair's
+ * transaction. A duplicate delete has no outbox key, so the repair sends it.
  */
 public final class DriftRepair {
 
@@ -44,9 +49,9 @@ public final class DriftRepair {
      * @param adopted unmapped server resources that now have a mapping
      * @param moved adopted resources whose Keycloak resource was mapped to a gone server resource
      * @param duplicatesDeleted unmapped server duplicates that the repair deleted
-     * @param recreated gone resources that the server has again
+     * @param recreated gone resources whose replace went to the outbox, so the outbox re-creates them
      * @param dropped gone mappings that the repair removed
-     * @param membersSent groups sent again for their members
+     * @param membersSent groups whose replace went to the outbox, so the outbox sends their members
      * @param skipped items that the repair left, with the reason in {@code problems}
      * @param failed items whose repair failed, with the reason in {@code problems}
      * @param problems at most 100 items with a reason, of the skipped and the failed
@@ -105,6 +110,35 @@ public final class DriftRepair {
                 GroupAdapter::new, id -> session.groups().getGroupById(realm, id), check.sorted(), deleteDuplicates)
                 .run(check.groups());
         return new Report(check.trimmed(), null, users, groups, notes);
+    }
+
+    /** One line for the status route. */
+    public static String summary(Report report) {
+        if (!report.check().complete()) {
+            return "repair failed: " + report.check().error();
+        }
+        if (report.refused() != null) {
+            return "repair refused: " + report.refused();
+        }
+        var text = new StringBuilder("repair done. Before it: ").append(DriftCheck.summary(report.check()));
+        fixed(text, "users", report.users());
+        fixed(text, "groups", report.groups());
+        return text.toString();
+    }
+
+    private static void fixed(StringBuilder text, String type, Fixed f) {
+        if (f == null) {
+            return;
+        }
+        text.append(". Repaired ").append(type).append(": ").append(f.adopted()).append(" adopted, ")
+            .append(f.moved()).append(" moved, ").append(f.duplicatesDeleted()).append(" duplicates deleted, ")
+            .append(f.recreated()).append(" re-creates queued, ").append(f.dropped()).append(" dropped, ")
+            .append(f.membersSent()).append(" group sends queued, ").append(f.skipped()).append(" skipped, ")
+            .append(f.failed()).append(" failed");
+        if (!f.problems().isEmpty()) {
+            var p = f.problems().get(0);
+            text.append(" (first: ").append(p.keycloakId()).append(": ").append(p.reason()).append(')');
+        }
     }
 
     /** @return "" when the gone resources are within the limit, else a sentence with the counts */
@@ -167,6 +201,8 @@ public final class DriftRepair {
         private final java.util.function.Function<String, M> find;
         private final boolean sorted;
         private final boolean deleteDuplicates;
+        private final OutboxStore outbox;
+        private final long now = System.currentTimeMillis();
         /** The gone server ids of the type. The check passes no limit to the repair, so this is all of them. */
         private java.util.Set<String> gone = java.util.Set.of();
         /** Gone server ids whose mapping moved to another server resource. */
@@ -188,6 +224,7 @@ public final class DriftRepair {
             this.find = find;
             this.sorted = sorted;
             this.deleteDuplicates = deleteDuplicates;
+            this.outbox = new OutboxStore(client.getEM());
         }
 
         Fixed run(DriftCheck.Part part) {
@@ -289,9 +326,8 @@ public final class DriftRepair {
                 skip(item, "the component's filters exclude it");
                 return;
             }
-            if (send(item, adapter, row)) {
-                recreated++;
-            }
+            queueReplace(adapter.getType(), item.keycloakId());
+            recreated++;
         }
 
         private void sendAgain(DriftCheck.Item item) {
@@ -302,23 +338,14 @@ public final class DriftRepair {
                 skip(item, "the group or its mapping is gone");
                 return;
             }
-            adapter.apply(kcModel);
-            if (send(item, adapter, row)) {
-                membersSent++;
-            }
+            queueReplace(adapter.getType(), item.keycloakId());
+            membersSent++;
         }
 
-        private boolean send(DriftCheck.Item item, A adapter, ScimResource row) {
-            try {
-                if (client.replaceBody(adapter, () -> { }, row, false)) {
-                    client.clearBodyHash(adapter);
-                    return true;
-                }
-                fail(item, "nothing reached the server; see the Keycloak log");
-            } catch (ScimPropagationException e) {
-                fail(item, e.getMessage());
-            }
-            return false;
+        /** A replace of a mapping whose server resource is gone gets a 404, so the outbox re-creates it. */
+        private void queueReplace(String type, String keycloakId) {
+            outbox.add(client.getRealmId(), client.getComponentId(), type, keycloakId, ScimOutboxRow.REPLACE, null,
+                now);
         }
 
         private ScimResource mapping(String type, String serverId) {
@@ -341,6 +368,8 @@ public final class DriftRepair {
         }
 
         private void note(DriftCheck.Item item, String reason) {
+            LOGGER.warnf("Drift repair of component %s: %s / %s: %s", client.getComponentId(), item.keycloakId(),
+                item.serverId(), reason);
             if (problems.size() < DriftCheck.MAX_LISTED) {
                 problems.add(new Problem(item.keycloakId(), item.serverId(), reason));
             }

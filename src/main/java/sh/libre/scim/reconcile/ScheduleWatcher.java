@@ -40,7 +40,7 @@ public final class ScheduleWatcher {
     public static void apply(KeycloakSessionFactory sessionFactory, KeycloakSession session, String realmId,
                              ComponentModel component) {
         ReconcilerScheduler.scheduleIfEnabled(sessionFactory, session, realmId, component);
-        DriftScheduler.scheduleIfEnabled(sessionFactory, session, realmId, component);
+        DriftScheduler.scheduleIfEnabled(session, realmId, component);
         APPLIED.put(component.getId(), scheduleSettings(component));
     }
 

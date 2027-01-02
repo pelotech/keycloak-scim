@@ -435,9 +435,12 @@ public class ScimAdminResource {
      * request gives 502 with the report.
      *
      * <p>Route: {@code POST /admin/realms/{realm}/scim/components/{componentId}/drift}.
-     * With {@code repair=true}, it then repairs what it found; see {@link DriftRepair}.
-     * A repair that the guard stops gives 409 and changes nothing; {@code force=true}
-     * skips the guard. {@code duplicates=delete} lets the repair delete server duplicates.
+     * With {@code repair=true}, it starts the check and a repair of what it finds in
+     * the background on this node, and gives 202 at once; see {@link DriftRepair}. The
+     * status route shows the result in {@code lastDriftCheck}. A check or repair of the
+     * component that runs already gives 409. A repair that the guard stops changes
+     * nothing; {@code force=true} skips the guard. {@code duplicates=delete} lets the
+     * repair delete server duplicates.
      */
     @POST
     @Path("components/{componentId}/drift")
@@ -452,13 +455,10 @@ public class ScimAdminResource {
             return error(Response.Status.NOT_FOUND, "no SCIM provider component with id " + componentId);
         }
         if (repair) {
-            var fixed = DriftRepair.run(session, realm, component, force, "delete".equals(duplicates));
-            Response.Status status = !fixed.check().complete() ? Response.Status.BAD_GATEWAY
-                : fixed.refused() != null ? Response.Status.CONFLICT : Response.Status.OK;
-            if (fixed.refused() != null) {
-                LOGGER.errorf("Drift repair of component %s changed nothing: %s", componentId, fixed.refused());
+            if (!DriftScheduler.startRepair(session, realm.getId(), componentId, force, "delete".equals(duplicates))) {
+                return error(Response.Status.CONFLICT, "a drift check or repair of the component runs; try again later");
             }
-            return Response.status(status).entity(fixed).type(MediaType.APPLICATION_JSON).build();
+            return Response.accepted(Map.of("status", "started")).type(MediaType.APPLICATION_JSON).build();
         }
         var report = DriftCheck.run(session, realm, component);
         return Response.status(report.complete() ? Response.Status.OK : Response.Status.BAD_GATEWAY)
