@@ -83,7 +83,8 @@ final class ScimBulkOps {
         if (!ServerCapabilities.meansNoBulk(status)) {
             return false;
         }
-        ServerCapabilities.markNone(client.model.getId(), client.scimApplicationBaseUrl);
+        client.recordServiceProviderConfig(
+            ServerCapabilities.markNone(client.model.getId(), client.scimApplicationBaseUrl));
         return true;
     }
 

@@ -75,6 +75,14 @@ public class ScimSyncLease {
     @Column(name = "OUTBOX_RENEWED_AT")
     private Long outboxRenewedAt;
 
+    /** Epoch milliseconds of the newest read of /ServiceProviderConfig by any node, or null. */
+    @Column(name = "SPC_READ_AT")
+    private Long spcReadAt;
+
+    /** The fields of that read as a JSON object, by their document names, or null. */
+    @Column(name = "SPC_FIELDS", length = 1000)
+    private String spcFields;
+
     public String getComponentId() {
         return componentId;
     }
@@ -185,5 +193,21 @@ public class ScimSyncLease {
 
     public void setOutboxRenewedAt(Long outboxRenewedAt) {
         this.outboxRenewedAt = outboxRenewedAt;
+    }
+
+    public Long getSpcReadAt() {
+        return spcReadAt;
+    }
+
+    public void setSpcReadAt(Long spcReadAt) {
+        this.spcReadAt = spcReadAt;
+    }
+
+    public String getSpcFields() {
+        return spcFields;
+    }
+
+    public void setSpcFields(String spcFields) {
+        this.spcFields = spcFields;
     }
 }

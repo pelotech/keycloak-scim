@@ -458,7 +458,8 @@ request, the first PATCH, the first lookup after a `409`, or the first
 import page. It sends
 the same auth headers and uses the same timeouts as other requests. It
 keeps the result on each node for one hour. A change of `endpoint`
-reads the document again.
+reads the document again. Each read also goes to the database, so the
+[status](#status-endpoint) of each node shows the newest read.
 
 The document wins over the component settings:
 
@@ -1569,10 +1570,11 @@ The caller needs an admin API token that may view the realm's users.
  "lastRoleRefresh": {"at": "2026-01-01T09:30:41Z",
                      "result": "finished: 0 imported users, 120 updated users, 0 removed users, 0 users failed sync"},
  "outbox": {"ready": 0, "failed": 0, "holder": "kc-0-4f1a..."},
- "node": {"serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
+ "serviceProviderConfig": {"bulk.tried": true, "bulk.maxOperations": 1000,
             "bulk.maxPayloadSize": 1048576, "patch.supported": true,
             "filter.supported": true, "filter.maxResults": 200,
-            "etag.supported": false, "expiresAt": "2026-01-01T10:30:00Z"}}}
+            "etag.supported": false, "readAt": "2026-01-01T09:30:00Z"},
+ "node": {"roleRefresh": "SCHEDULED"}}
 ```
 
 Keycloak leaves out a field that has no value. The database holds
@@ -1600,17 +1602,20 @@ these parts, so each node gives the same answer:
   `oldestAgeSeconds` is the age of the oldest ready row, and is left
   out when there is none. `holder` is the node that sends the rows, and
   is left out when no node holds a lease that is not stale.
+- `serviceProviderConfig`: the fields of the newest read of the
+  server's `/ServiceProviderConfig` by any node, and its time in
+  `readAt`. It is left out until a node reads the document. A failed
+  read is not stored. A field that the document did not give is left
+  out. `bulk.tried` is `true` unless the document says
+  `bulk.supported=false`, or `/Bulk` answered `404`, `405` or `501`.
+  Each node keeps its own read for one hour, so a node can use older
+  fields than the status shows until its read ends.
+  See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 
 The `node` part is the memory of the node that answers:
 
 - `roleRefresh`: the role refresh state of this component on this node:
   `SCHEDULED`, `RUNNING` or `RUNNING_AGAIN`. It is left out when idle.
-- `serviceProviderConfig`: the fields that this node read from the
-  server's `/ServiceProviderConfig`. It is left out if the node did not
-  read the document in the last hour. A field that the document did not
-  give is left out. `bulk.tried` is `true` unless the document says
-  `bulk.supported=false`, or `/Bulk` answered `404`, `405` or `501`.
-  See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig).
 
 A component ID that is not a SCIM provider component gives `404`.
 

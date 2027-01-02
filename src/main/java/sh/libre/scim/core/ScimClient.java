@@ -1721,6 +1721,7 @@ public class ScimClient {
                 var capabilities = ServerCapabilities.parse(result.resource(),
                     NodeSettings.ignoredServiceProviderConfigFields());
                 warnOnOverrides(capabilities);
+                recordServiceProviderConfig(capabilities);
                 return capabilities;
             }
             LOGGER.warnf("SCIM /ServiceProviderConfig of component %s returned HTTP %d; "
@@ -1732,6 +1733,14 @@ public class ScimClient {
                 model.getId(), e.getMessage(), ServerCapabilities.TTL);
         }
         return ServerCapabilities.UNKNOWN;
+    }
+
+    /** Stores the fields in the database, so the status of each node shows the newest read. */
+    void recordServiceProviderConfig(ServerCapabilities capabilities) {
+        var factory = session == null ? null : session.getKeycloakSessionFactory();
+        if (factory != null) {
+            ComponentStatus.recordServiceProviderConfig(factory, model.getId(), capabilities.fields());
+        }
     }
 
     /**

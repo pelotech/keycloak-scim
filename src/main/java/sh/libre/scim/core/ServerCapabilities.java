@@ -66,22 +66,6 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
     }
 
     /**
-     * The fields that this node read from the component's
-     * {@code /ServiceProviderConfig}, by their document names, or null if
-     * the node has no fresh entry. Sends no request. A field that the
-     * document did not give is left out.
-     */
-    static Map<String, Object> cachedFields(String componentId) {
-        Entry entry = CACHE.get(componentId);
-        if (entry == null || !clock.instant().isBefore(entry.expires())) {
-            return null;
-        }
-        var fields = entry.capability().fields();
-        fields.put("expiresAt", entry.expires().toString());
-        return fields;
-    }
-
-    /**
      * The fields by their document names. A field that the document did not
      * give is left out.
      */
@@ -107,12 +91,18 @@ record ServerCapabilities(boolean tryBulk, int maxOperations, int maxPayloadSize
         }
     }
 
-    /** Remembers that /Bulk of this component got 404, 405 or 501, so the next batches skip it. */
-    static void markNone(String componentId, String baseUrl) {
+    /**
+     * Remembers that /Bulk of this component got 404, 405 or 501, so the next batches skip it.
+     *
+     * @return the new entry
+     */
+    static ServerCapabilities markNone(String componentId, String baseUrl) {
         Entry entry = CACHE.get(componentId);
         var known = entry != null && entry.baseUrl().equals(baseUrl) ? entry.capability() : UNKNOWN;
-        put(componentId, baseUrl, new ServerCapabilities(false, 0, 0,
-            known.patch(), known.filter(), known.filterMaxResults(), known.etag(), known.sort()));
+        var none = new ServerCapabilities(false, 0, 0,
+            known.patch(), known.filter(), known.filterMaxResults(), known.etag(), known.sort());
+        put(componentId, baseUrl, none);
+        return none;
     }
 
     private static void put(String componentId, String baseUrl, ServerCapabilities capability) {

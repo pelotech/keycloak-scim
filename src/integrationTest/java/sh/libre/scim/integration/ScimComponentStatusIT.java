@@ -1,5 +1,12 @@
 package sh.libre.scim.integration;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.patchRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
+import static java.util.concurrent.TimeUnit.SECONDS;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -12,9 +19,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 
+import sh.libre.scim.config.ScimSettings;
+
 /**
- * The status route reads the last sync and the last reconcile from the
- * database, and gives 404 for an id that is not a SCIM component.
+ * The status route reads the last sync, the last reconcile, and the newest
+ * read of /ServiceProviderConfig from the database, and gives 404 for an id
+ * that is not a SCIM component.
  */
 class ScimComponentStatusIT extends IntegrationTestBase {
 
@@ -58,6 +68,33 @@ class ScimComponentStatusIT extends IntegrationTestBase {
         var afterReconcile = status(r.name(), componentId);
         assertTrue(afterReconcile.path("lastReconcile").path("result").asText().startsWith("admin call removed"),
             "the reconcile result is stored, got: " + afterReconcile);
+    }
+
+    @Test
+    void theStatusShowsTheStoredServiceProviderConfig() throws Exception {
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(200)
+            .withHeader("Content-Type", "application/scim+json")
+            .withBody("""
+                {"schemas":["urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"],
+                 "patch":{"supported":true},"etag":{"supported":false}}""")));
+        stubScimUserCreateOk();
+        stubScimUserUpdateOk();
+        var r = newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle(ScimSettings.USERS_UPDATE_METHOD, "patch"));
+        enableScimEventListener(r.realm());
+        String componentId = scimComponent(r.realm()).getId();
+        String userId = createAdminUser(r.realm(), "status-spc", "status-spc@test.local");
+        awaitUserPostFor("status-spc");
+        var resource = r.realm().users().get(userId);
+        var rep = resource.toRepresentation();
+        rep.setFirstName("Changed");
+        resource.update(rep);
+        await().atMost(30, SECONDS).until(() ->
+            wireMock.countRequestsMatching(patchRequestedFor(urlPathMatching("/Users/.*")).build()).getCount() > 0);
+
+        var spc = status(r.name(), componentId).path("serviceProviderConfig");
+        assertTrue(spc.path("patch.supported").asBoolean(), "got: " + spc);
+        assertTrue(spc.path("readAt").isTextual(), "got: " + spc);
     }
 
     @Test
