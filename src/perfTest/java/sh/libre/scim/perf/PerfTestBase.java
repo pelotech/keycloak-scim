@@ -2,10 +2,16 @@ package sh.libre.scim.perf;
 
 import sh.libre.scim.integration.IntegrationTestBase;
 
+import dasniko.testcontainers.keycloak.KeycloakContainer;
+
 import javax.naming.NamingException;
 import javax.naming.directory.BasicAttribute;
 import javax.naming.directory.BasicAttributes;
 import javax.naming.directory.InitialDirContext;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -53,6 +59,21 @@ abstract class PerfTestBase extends IntegrationTestBase {
             ctx.createSubcontext("cn=" + cn + ",ou=groups,dc=test,dc=local", attrs);
         } finally {
             ctx.close();
+        }
+    }
+
+    /** The used heap of the node, from /metrics. 0 when it cannot be read. */
+    protected static long heapUsed(KeycloakContainer node) {
+        try {
+            String body = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create(node.getMgmtServerUrl() + "/metrics")).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).body();
+            return (long) body.lines()
+                .filter(l -> l.startsWith("jvm_memory_used_bytes{") && l.contains("area=\"heap\""))
+                .mapToDouble(l -> Double.parseDouble(l.substring(l.lastIndexOf(' ') + 1)))
+                .sum();
+        } catch (Exception e) {
+            return 0;
         }
     }
 

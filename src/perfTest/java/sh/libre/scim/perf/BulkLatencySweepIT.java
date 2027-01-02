@@ -155,7 +155,7 @@ class BulkLatencySweepIT extends PerfTestBase {
         ensureSeeded();
         stubScimBulkOk(delayMs);
         // Expected batches ≈ ⌈N/K⌉. Await that floor, then settle, so a final
-        // partial batch (the last drainTo of fewer than K ops) isn't missed.
+        // partial batch (the last one, of fewer than K ops) is not missed.
         int expectedBatchesFloor = N / K_BATCH; // conservative floor (ignores partial)
         runCell("bulk-on", true, delayMs,
             () -> newRealmWithScimAndLdapAndConfig(cfg -> cfg.putSingle("users-bulk-create", "true")),
@@ -334,8 +334,8 @@ class BulkLatencySweepIT extends PerfTestBase {
     }
 
     /**
-     * Settle wait for the bulk lane: block until the {@code POST /Bulk} count has
-     * stopped changing, so a trailing partial batch (the last {@code drainTo} of
+     * Settle wait for the /Bulk sends: block until the {@code POST /Bulk} count has
+     * stopped changing, so a trailing partial batch (the last outbox batch of
      * fewer than K ops) is counted before we read {@code httpRequests}.
      */
     private void awaitBulkStable() {
@@ -360,10 +360,10 @@ class BulkLatencySweepIT extends PerfTestBase {
     }
 
     /**
-     * Stubs {@code POST /Users} with a fixed per-request delay (bulk-off lane).
+     * Stubs {@code POST /Users} with a fixed per-request delay (bulk off).
      * Each user create is its own request, so the delay is paid once per user
-     * (modulo the worker pool's concurrency) — the deliberate contrast to the
-     * bulk lane, where one delay covers K ops.
+     * (modulo the outbox thread concurrency) — the deliberate contrast to the
+     * /Bulk request, where one delay covers K ops.
      */
     private void stubScimUserCreateOkDelayed(int delayMs) {
         var response = com.github.tomakehurst.wiremock.client.WireMock.aResponse()

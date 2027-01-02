@@ -8,9 +8,9 @@ import java.util.Locale;
 
 /**
  * Samples a Testcontainers container's resident memory by exec'ing into it and
- * reading the cgroup memory accounting file. Used by the dispatch-memory perf
+ * reading the cgroup memory accounting file. Used by the perf
  * scenarios to characterize Keycloak's container footprint while a federation
- * sync floods the SCIM dispatch queue.
+ * sync fills the SCIM outbox.
  *
  * <p>Reads cgroup v2 ({@code /sys/fs/cgroup/memory.current}) first, falling
  * back to cgroup v1 ({@code /sys/fs/cgroup/memory/memory.usage_in_bytes}).

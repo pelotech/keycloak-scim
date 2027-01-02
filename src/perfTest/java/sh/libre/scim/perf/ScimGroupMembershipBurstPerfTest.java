@@ -22,7 +22,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
  * <p>Adding N members to one group fires N {@code GROUP_MEMBERSHIP} events.
  * Without coalescing, each one produces a group write: a one-member PATCH
  * with {@code groups-update-method=patch}, or a PUT of the whole member list
- * with {@code put}. With coalescing, the group lane collects the changes and
+ * with {@code put}. With coalescing, the outbox collects the changes and
  * sends far fewer writes. A user PUT follows a change only when the group
  * gives a role that SCIM sends, so this burst has none.
  *
@@ -102,7 +102,7 @@ class ScimGroupMembershipBurstPerfTest extends PerfTestBase {
                 r.realm().users().get(uid).joinGroup(groupId);
             }
             // With coalescing the group writes go out after the commit, from the
-            // group lane. Idle means that every write is done.
+            // outbox. Idle means that every write is done.
             awaitScimIdle();
 
             long groupPatch = count(patchRequestedFor(urlPathMatching("/Groups/.*"))) - groupPatchBefore;

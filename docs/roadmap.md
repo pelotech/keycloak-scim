@@ -296,7 +296,9 @@ deferred until a concrete identity provider needs it.
   removed `admin-on-failure`, the in-memory queues, the shutdown drain,
   and their node options.
   The status, the routes for failed rows, and the outbox metrics are
-  done too. Open in 3.0: the perf test. The first plan text follows. Write each
+  done too. So is the perf test (see
+  [performance](performance.md#the-outbox-under-a-large-ldap-sync-30)).
+  The first plan text follows. Write each
   change to an outbox table, in the transaction of the Keycloak change,
   and let workers send from the table instead of an in-memory queue. A
   change then survives a crash, the shutdown drain is no longer needed,
@@ -318,8 +320,23 @@ deferred until a concrete identity provider needs it.
 - **A full LDAP sync writes two rows for each user.** _Open._ Each
   import writes a user row and an LdapGroups row for each component,
   also for a user that did not change. The send of an unchanged user's
-  groups costs one read and no request. The perf test measures the
-  cost.
+  groups costs one read and no request. The perf test ran with groups
+  off, so it wrote one row for each user and did not measure this.
+- **A server outage of about 9 minutes turns outbox rows failed.**
+  _Open._ Each failed send counts toward the 10 sends after which a row
+  becomes `failed`, also a `503`, a `429`, or a refused connection. The
+  backoff doubles from 1 s to 256 s, so the oldest rows become `failed`
+  about 9 minutes into an outage, and most of a large backlog does over
+  hours. An operator must then use the retry route. During the outage,
+  the sender also keeps trying each row. A fix could pause the whole
+  component after a transient failure, and count only permanent errors
+  toward `failed`. Found by the outbox perf test.
+- **The outbox indexes keep their peak size.** _Open, low._ After a
+  backlog drains, `VACUUM` gives back the table space but not the index
+  space (3.4 MiB after 10,000 rows). Postgres reuses the pages. Only a
+  very large backlog makes this matter; `REINDEX TABLE CONCURRENTLY`
+  then gives the space back. The design says that the upgrade guide
+  tells how, but it does not yet.
 - **Waiting membership rows hold back a pass.** _Done_ in 3.0. A pass
   read the 100 oldest ready rows of a component. When they were all
   membership rows that waited for `groups-coalesce-seconds`, newer
