@@ -25,6 +25,7 @@ import org.keycloak.storage.UserStorageProviderModel;
 import org.keycloak.storage.user.ImportSynchronization;
 import org.keycloak.storage.user.SynchronizationResult;
 
+import sh.libre.scim.core.ConnectionTest;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.config.StartupWarnings;
 import sh.libre.scim.core.ExtensionAttributeMappings;
@@ -381,6 +382,13 @@ public class ScimStorageProviderFactory
                 .helpText("Default 0: no timed drift check. A value of 300 or more: one node of the cluster lists the server's users and groups at this interval, and compares them with the mappings. It changes nothing. The status endpoint and the keycloak_scim_drift_resources gauge show the result. Each check reads the whole server, so use a long interval, for example 86400 (24 hours).")
                 .defaultValue("0")
                 .add()
+                .property()
+                .name(ScimSettings.TEST_CONNECTION_ON_SAVE)
+                .type(ProviderConfigProperty.BOOLEAN_TYPE)
+                .label("Connection: test on save")
+                .helpText("Turn on, then click Save. The save first sends GET /ServiceProviderConfig, and GET /Users?count=1 when users are on, with the settings in this form. A failed test stops the save and shows what failed. A good test saves. The plugin does not store this value, so a reload shows it off. See Configuration: Test the connection.")
+                .defaultValue("false")
+                .add()
                 .build();
     }
 
@@ -443,6 +451,9 @@ public class ScimStorageProviderFactory
     public void validateConfiguration(KeycloakSession session, org.keycloak.models.RealmModel realm,
                                       ComponentModel model)
             throws org.keycloak.component.ComponentValidationException {
+        // A one-time action: read it, and never store it.
+        boolean testOnSave = Boolean.parseBoolean(model.getConfig().getFirst(ScimSettings.TEST_CONNECTION_ON_SAVE));
+        model.getConfig().remove(ScimSettings.TEST_CONNECTION_ON_SAVE);
         ComponentModel storedModel = model.getId() == null ? null : realm.getComponent(model.getId());
         MultivaluedHashMap<String, String> stored = storedModel == null ? null : storedModel.getConfig();
         MultivaluedHashMap<String, String> cfg = model.getConfig();
@@ -635,6 +646,15 @@ public class ScimStorageProviderFactory
             throw new ComponentValidationException(
                 ScimSettings.SYNC_EXPORT_PAGE_MAX_SECONDS + " must be less than " + MAX_PAGE_SECONDS
                 + ", the Keycloak transaction timeout (got " + s.syncExportPageMaxSeconds() + ")");
+        }
+
+        if (testOnSave) {
+            var result = ConnectionTest.runBeforeSave(model, session);
+            if (!result.ok()) {
+                // Keycloak formats the message with MessageFormat; a parameter keeps the server's { and ' as they are.
+                throw new ComponentValidationException("{0}",
+                    "Connection test failed (" + result.problem() + "): " + result.detail());
+            }
         }
     }
 

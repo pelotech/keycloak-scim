@@ -74,6 +74,7 @@ run. The tables below give the checks for each setting.
 | `auth-oauth-client-secret` | secret | — | The OAuth client secret. Required when `auth-method` is `oauth-client-credentials`. Accepts a [vault reference](#vault-references). |
 | `auth-oauth-scope` | string | — | Optional. Scopes, separated by spaces. When set, the plugin sends it as the `scope` parameter of the token request. When empty, the plugin sends no `scope`. |
 | `auth-oauth-client-auth` | list | `basic` | How the token request sends the client ID and secret. Options: `basic` (`client_secret_basic`, in an `Authorization` header), `post` (`client_secret_post`, in the form body). |
+| `test-connection-on-save` | boolean | `false` | A one-time action, not a setting. When on, the save first tests the connection with the settings of the save. A failed test stops the save. The plugin never stores this key. See [Test from the admin console](#test-from-the-admin-console). |
 
 The plugin ignores the fields of the methods that `auth-method` does not
 select.
@@ -1705,6 +1706,37 @@ A body replaces saved settings for this one test:
   own token cache entry, and drops it at the end.
 
 A component ID that is not a SCIM provider component gives `404`.
+
+#### Test from the admin console
+
+The admin console cannot show a button for a plugin. Use the check box
+"Connection: test on save" (`test-connection-on-save`), the last field
+of the SCIM form:
+
+1. Change the settings, if you want to.
+2. Turn on "Connection: test on save".
+3. Click Save.
+
+The save first runs the same test as the route, with the settings in
+the form. The settings do not need to be saved yet.
+
+- A failed test stops the save. The console shows the message, for
+  example `Connection test failed (auth): The server refused the
+  credentials (HTTP 401). ...`. The value in parentheses is `problem`
+  from the table above. Nothing is stored.
+- A good test saves the settings. The console shows its usual "saved"
+  alert. It does not show the fields of the server's
+  `/ServiceProviderConfig`. Use the route to see them.
+- The plugin never stores the key. The box stays on in the form after
+  a save, so the next save tests again. A reload shows it off.
+- The save waits for the test. A server that does not answer holds the
+  save for up to the interactive timeouts and their retries.
+- A realm export never has the key. A realm import or an admin API
+  call tests only when it sends `test-connection-on-save` as `true`.
+- The test sends the secrets of the save to the URL of the save, also a
+  saved secret to a new URL. The route asks for the secret again in
+  this case. A save gives no new risk: the next sync sends the same
+  secret to the same URL.
 
 ### Send one user or group now
 

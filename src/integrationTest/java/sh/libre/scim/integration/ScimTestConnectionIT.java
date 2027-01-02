@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
@@ -137,5 +138,31 @@ class ScimTestConnectionIT extends IntegrationTestBase {
 
         assertFalse(test.path("ok").asBoolean(), "got: " + test);
         assertEquals("connect", test.path("problem").asText(), "got: " + test);
+    }
+
+    @Test
+    void testOnSaveStopsAFailedSaveAndIsNeverStored() throws Exception {
+        wireMock.stubFor(get(urlPathEqualTo("/ServiceProviderConfig")).willReturn(aResponse()
+            .withStatus(401)
+            .withBody("{\"detail\":\"bad token\"}")));
+        var r = newRealmWithScimAndLdap();
+        var component = scimComponent(r.realm());
+        var resource = r.realm().components().component(component.getId());
+        String savedName = component.getName();
+        component.setName("renamed");
+        component.getConfig().putSingle("test-connection-on-save", "true");
+
+        var refused = assertThrows(jakarta.ws.rs.BadRequestException.class, () -> resource.update(component));
+        String message = JSON.readTree(refused.getResponse().readEntity(String.class)).path("errorMessage").asText();
+        assertTrue(message.startsWith("Connection test failed (auth)"), "got: " + message);
+        assertTrue(message.contains("{\"detail\":\"bad token\"}"), "the server's answer is not changed, got: " + message);
+        assertEquals(savedName, resource.toRepresentation().getName(), "a failed test stops the save");
+
+        stubServiceProviderConfig();
+        stubUserList(200);
+        resource.update(component);
+        var saved = resource.toRepresentation();
+        assertEquals("renamed", saved.getName(), "a good test saves");
+        assertFalse(saved.getConfig().containsKey("test-connection-on-save"), "got: " + saved.getConfig());
     }
 }

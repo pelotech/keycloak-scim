@@ -67,9 +67,10 @@ guide.
    - [`If-Match` on member PATCHes](#scim-protocol-features).
    - [The drift check of a server that does not sort uses memory in
      proportion to its size](#scim-protocol-features).
-6. _To be decided:_ [A "Test connection" button in the admin
-   console](#performance--observability). It needs a console extension.
-   The design comes first.
+6. [Test the connection from the admin
+   console](#performance--observability). _Done_ in 3.0 as a "test on
+   save" check box. See
+   [the design](design/2027-01-01-test-connection-button-design.md).
 
 Not in 3.0: [A choice to keep the server's
 change](#scim-protocol-features). It adds a mode and a new state,
@@ -520,10 +521,22 @@ deferred until a concrete identity provider needs it.
 - **Test the connection before a save.** _Done_ in 2.3 for the admin
   API: a body with `config` replaces saved settings for one test. It
   needs `manage-realm`. A new URL needs the secrets again.
-- **A "Test connection" button in the admin console.** _Open, maybe
-  3.0 (to be decided)._ The
-  console shows no button for a SCIM component. This needs a console
-  extension.
+- **A "Test connection" button in the admin console.** _Done_ in 3.0
+  as the check box "Connection: test on save"
+  (`test-connection-on-save`). The save runs the test with the settings
+  in the form, and a failed test stops the save. The console has no
+  button for a plugin: the UI extension SPIs need the experimental
+  feature `declarative-ui`. See
+  [the design](design/2027-01-01-test-connection-button-design.md).
+- **The console does not show a good test's result.** _Open._ A good
+  test saves and shows "saved", not the server's
+  `/ServiceProviderConfig` fields. A fix needs a console button, which
+  needs `declarative-ui` to leave experimental.
+- **Keycloak formats a save error with `MessageFormat`.** _Open._
+  A check message with `'` loses the quote, and a message with `{`
+  can fail the save with a 500. Some checks put the bad value in the
+  message, in quotes. A fix passes the value as a message parameter,
+  as the test on save does.
 - **The test does not check the write path.** _Partly done_ in 2.3: the
   test also sends `GET /Users?count=1`, so a credential that may not
   read users fails. A server can still allow reads and refuse writes.

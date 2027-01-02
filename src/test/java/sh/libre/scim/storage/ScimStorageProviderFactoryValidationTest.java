@@ -876,4 +876,35 @@ class ScimStorageProviderFactoryValidationTest {
             .hasMessageContaining(key)
             .hasMessageContaining(value);
     }
+
+    @Test
+    void testOnSaveOff_isNeverStored() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.TEST_CONNECTION_ON_SAVE, "false");
+        validate(model);
+        assertThat(model.getConfig()).doesNotContainKey(ScimSettings.TEST_CONNECTION_ON_SAVE);
+    }
+
+    @Test
+    void testOnSave_aFailedTestStopsTheSaveWithItsMessage() {
+        var model = modelWith(List.of());
+        model.getConfig().putSingle(ScimSettings.ENDPOINT, "http://127.0.0.1:1/scim/v2");
+        model.getConfig().putSingle(ScimSettings.TEST_CONNECTION_ON_SAVE, "true");
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOfSatisfying(ComponentValidationException.class, e -> {
+                // The message is a parameter, so Keycloak's MessageFormat keeps it as it is.
+                assertThat(e.getMessage()).isEqualTo("{0}");
+                assertThat((String) e.getParameters()[0]).startsWith("Connection test failed (");
+            });
+        assertThat(model.getConfig()).doesNotContainKey(ScimSettings.TEST_CONNECTION_ON_SAVE);
+    }
+
+    @Test
+    void testOnSave_otherChecksRunFirst() {
+        var model = modelWith(List.of("not a mapping"));
+        model.getConfig().putSingle(ScimSettings.TEST_CONNECTION_ON_SAVE, "true");
+        assertThatThrownBy(() -> validate(model))
+            .isInstanceOf(ComponentValidationException.class)
+            .hasMessageContaining(ScimSettings.USERS_EXTENSION_ATTRIBUTES);
+    }
 }

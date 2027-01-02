@@ -51,7 +51,7 @@ ScimServiceProviderConfigIT 15
 ScimSyncLeaseIT 61
 ScimSyncLeaseStaleIT 20
 ScimSyncStopOnErrorIT 4
-ScimTestConnectionIT 14
+ScimTestConnectionIT 18
 ScimTlsIT 45
 ScimVaultIT 2
 ShadedJarContentsIT 0

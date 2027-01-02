@@ -55,6 +55,22 @@ public record ConnectionTest(boolean ok, String endpoint, String problem, int st
     }
 
     /**
+     * Tests the settings of a component save, before Keycloak stores them. The
+     * test uses a copy with its own id, so it shares no cache with the live
+     * component.
+     */
+    public static ConnectionTest runBeforeSave(ComponentModel model, KeycloakSession session) {
+        var copy = new ComponentModel(model);
+        copy.setId(model.getId() + TEST_ID_SUFFIX);
+        copy.setConfig(new MultivaluedHashMap<>(model.getConfig()));
+        try {
+            return run(copy, session);
+        } finally {
+            OAuthClientCredentialsTokenSource.invalidate(copy.getId());
+        }
+    }
+
+    /**
      * Sends {@code GET /ServiceProviderConfig}, and then, for a component that
      * sends users, {@code GET /Users?count=1}. A failure is the result, never
      * an exception.

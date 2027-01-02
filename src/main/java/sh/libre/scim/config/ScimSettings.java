@@ -47,6 +47,8 @@ public final class ScimSettings {
     public static final String GROUPS_UPDATE_METHOD = "groups-update-method";
     public static final String GROUPS_COALESCE_SECONDS = "groups-coalesce-seconds";
     public static final String DRIFT_CHECK_INTERVAL_SECONDS = "drift-check-interval-seconds";
+    /** A one-time action of the admin form: test the connection in the save. Never stored. */
+    public static final String TEST_CONNECTION_ON_SAVE = "test-connection-on-save";
     /** The shortest interval of the timed drift check. Each check lists the whole server. */
     public static final int MIN_DRIFT_CHECK_INTERVAL_SECONDS = 300;
     public static final String GROUPS_PATCH_BATCH_SIZE = "groups-patch-batch-size";
