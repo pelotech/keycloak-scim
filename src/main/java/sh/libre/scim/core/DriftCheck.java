@@ -111,21 +111,20 @@ public final class DriftCheck {
             Part users = null;
             Part groups = null;
             boolean streamed = false;
-            if (sorted) {
-                try {
-                    if (settings.usersEnabled()) {
-                        users = streamUsers(session, realm, model, client, maxListed);
-                    }
-                    if (settings.groupsEnabled()) {
-                        groups = streamGroups(session, realm, model, client, notes, maxListed);
-                    }
-                    streamed = true;
-                } catch (OrderMismatch e) {
-                    notes.add("The server and the database do not sort the ids in the same order (" + e.getMessage()
-                        + "), so the check read all ids into memory.");
-                    users = null;
-                    groups = null;
+            // A server that does not sort gets its ids sorted on disk, so memory stays bounded.
+            try (var userSpill = new DriftSpill(DriftSpill.RUN_IDS); var groupSpill = new DriftSpill(DriftSpill.RUN_IDS)) {
+                if (settings.usersEnabled()) {
+                    users = streamUsers(session, realm, model, client, sorted ? null : userSpill, maxListed);
                 }
+                if (settings.groupsEnabled()) {
+                    groups = streamGroups(session, realm, model, client, notes, sorted ? null : groupSpill, maxListed);
+                }
+                streamed = true;
+            } catch (OrderMismatch e) {
+                notes.add("The server and the database do not sort the ids in the same order (" + e.getMessage()
+                    + "), so the check read all ids into memory.");
+                users = null;
+                groups = null;
             }
             if (!streamed) {
                 Map<String, String> userKcByServer = mappings(client, realm, model, "User");
@@ -141,7 +140,7 @@ public final class DriftCheck {
             ScimMetrics.recordDrift(realm.getName(), model.getId(), report);
             ComponentStatus.recordDrift(session.getKeycloakSessionFactory(), model.getId(), summary(report));
             return report;
-        } catch (InvalidResponseFromScimEndpointException | WireIOException e) {
+        } catch (InvalidResponseFromScimEndpointException | WireIOException | java.io.UncheckedIOException e) {
             var report = new Report(false, e.getMessage(), sorted, null, null, notes, millis(start));
             ComponentStatus.recordDrift(session.getKeycloakSessionFactory(), model.getId(), summary(report));
             return report;
@@ -196,10 +195,15 @@ public final class DriftCheck {
         }
     }
 
-    /** Compares the users page by page. Memory holds about one page of each side. */
+    /**
+     * Compares the users page by page. Memory holds about one page of each
+     * side, or one run of {@code spill}.
+     *
+     * @param spill sorts the server ids of a server that does not sort; null for a server that sorts
+     */
     private static Part streamUsers(KeycloakSession session, RealmModel realm, ComponentModel model,
-                                    ScimClient client, int maxListed) {
-        var server = serverIds(client, "Users", User.class,
+                                    ScimClient client, DriftSpill spill, int maxListed) {
+        var server = serverIds(client, "Users", User.class, spill,
             u -> new Listed(u.getId().orElse(null), u.getExternalId().orElse(null), null));
         return merge(server, mappingRows(client.getEM(), realm.getId(), model.getId(), "User", pageSize(client)),
             id -> session.users().getUserById(realm, id) != null, null, maxListed);
@@ -207,11 +211,11 @@ public final class DriftCheck {
 
     /**
      * Compares the groups page by page. Memory holds about one page of each
-     * side, and the members of one group. A mapped group that the list gives
-     * with no members attribute is read by id.
+     * side, or one run of {@code spill}, and the members of one group. A
+     * mapped group that the list gives with no members attribute is read by id.
      */
     private static Part streamGroups(KeycloakSession session, RealmModel realm, ComponentModel model,
-                                     ScimClient client, List<String> notes, int maxListed) {
+                                     ScimClient client, List<String> notes, DriftSpill spill, int maxListed) {
         var em = client.getEM();
         var retry = client.registry.retry("get");
         int[] reads = {0};
@@ -233,7 +237,7 @@ public final class DriftCheck {
             }
             return !onServer.equals(mappedMembers(session, realm, model, em, kcGroupId));
         };
-        var server = serverIds(client, "Groups", Group.class, DriftCheck::listedGroup);
+        var server = serverIds(client, "Groups", Group.class, spill, DriftCheck::listedGroup);
         var part = merge(server, mappingRows(em, realm.getId(), model.getId(), "Group", pageSize(client)),
             id -> session.groups().getGroupById(realm, id) != null, differ, maxListed);
         if (reads[0] > 0) {
@@ -544,10 +548,16 @@ public final class DriftCheck {
         return out;
     }
 
-    /** The server resources in ascending id order, one page at a time. */
+    /**
+     * The server resources in ascending id order, each id once. A server that
+     * sorts gives them one page at a time. For a server that does not sort,
+     * {@code spill} reads all pages first and sorts them.
+     */
     private static <S extends ResourceNode> Iterator<Listed> serverIds(ScimClient client, String endpoint,
-                                                                       Class<S> type, Function<S, Listed> read) {
-        return pages(client, endpoint, type, true, read);
+                                                                       Class<S> type, DriftSpill spill,
+                                                                       Function<S, Listed> read) {
+        return spill == null ? pages(client, endpoint, type, true, read)
+            : spill.sort(pages(client, endpoint, type, false, read));
     }
 
     /** The server resources, read one page at a time when the caller asks for the next one. */

@@ -145,7 +145,7 @@ class ScimDriftIT extends IntegrationTestBase {
         assertEquals(200, response.statusCode(), "drift body was: " + response.body());
         var report = JSON.readTree(response.body());
         assertEquals(1, report.path("groups").path("membersDiffer").asInt(), "got: " + report);
-        assertTrue(report.path("notes").toString().contains("read each mapped group by id"), "got: " + report);
+        assertTrue(report.path("notes").toString().contains("read them by id"), "got: " + report);
     }
 
     private static String userList(String... idAndExternalId) {

@@ -1846,9 +1846,15 @@ the mappings side by side, one page of each at a time. Its memory then
 holds about one page of each, and the members of one group. Both sides
 must come in the same order. When they do not, for example because the
 database sorts upper and lower case in a different way, the check
-starts again with all ids in memory, and a note says so. Without
-`sort.supported`, the check always holds the server's ids and the
-mappings in memory.
+starts again with all ids in memory, and a note says so.
+
+Without `sort.supported`, the check first reads all of the server's
+list. It keeps at most 50,000 ids (resource ids and member ids) in
+memory, and writes each full run to a file in the Java temporary
+directory (`java.io.tmpdir`), sorted. Then it reads the files together
+in id order, and compares them with the mappings as above. A resource
+that two pages both list counts once. The files need about 100 bytes
+for each id, and the check deletes them at its end.
 
 The check runs inside the admin request. On a large server, it can
 take minutes. A failed list
