@@ -54,14 +54,14 @@ class ScimClientReplaceTest {
 
     @Test
     void notFoundReCreates() {
-        assertThat(ScimClient.recreatesAfterFailedReplace(404)).isTrue();
+        assertThat(ScimReplace.recreatesAfterFailedReplace(404)).isTrue();
     }
 
     /** A 400 means the server rejected the body, not that the resource is missing. */
     @ParameterizedTest
     @ValueSource(ints = {400, 401, 403, 409, 500})
     void otherFailuresDoNotReCreate(int status) {
-        assertThat(ScimClient.recreatesAfterFailedReplace(status)).isFalse();
+        assertThat(ScimReplace.recreatesAfterFailedReplace(status)).isFalse();
     }
 
     /** RFC 7643 defines active as a boolean, so the deactivate PATCH sends false, not "false". */

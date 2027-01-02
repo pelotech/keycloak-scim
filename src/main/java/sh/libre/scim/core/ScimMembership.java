@@ -113,7 +113,7 @@ final class ScimMembership {
                 var retry = client.registry.retry("patchMembership");
                 WireResult<Group> response;
                 try {
-                    response = client.sendMemberPatch(adapter, groupMapping, isAdd ? "group_member_add" : "group_member_remove",
+                    response = new ScimReplace(client).sendMemberPatch(adapter, groupMapping, isAdd ? "group_member_add" : "group_member_remove",
                         retry, adapter.toMembershipPatch(userExternalId, isAdd));
                 } catch (RuntimeException e) {
                     // Scopes ONLY the send, so the non-2xx throw below (a sibling
@@ -302,7 +302,7 @@ final class ScimMembership {
         try (var span = TRACING.startSpan("scim.group.member.batch", "Group", client.scimApplicationBaseUrl)) {
             WireResult<Group> response;
             try {
-                response = client.sendMemberPatch(adapter, mapping, "group_member_batch", client.registry.retry("patchMembership"),
+                response = new ScimReplace(client).sendMemberPatch(adapter, mapping, "group_member_batch", client.registry.retry("patchMembership"),
                     GroupAdapter.membershipPatch(adds, removes));
             } catch (RuntimeException e) {
                 span.recordError(e);
