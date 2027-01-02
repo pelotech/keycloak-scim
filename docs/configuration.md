@@ -200,16 +200,15 @@ there is a concrete need:
 | `users-required-role` | string | — | Optional. Leave empty to send all users. When set, the plugin sends only users who have this realm role, on events and on sync. The role can come directly, from a group, or from a composite role. The role must exist when you save. If someone deletes the role later, the plugin sends no users and logs a warning. To leave out one user or group, set its `scim-skip` attribute to `true`. |
 | `users-username-source` | list | `username` | The Keycloak field that becomes the SCIM `userName`. Options: `username`, `email`. With `email`, a user who has no email gets the username. |
 | `users-update-method` | list | `put` | How the plugin updates a user that exists on the server. Options: `put`, `patch`. `put` sends the whole user. `patch` sends a PATCH that replaces `externalId`, `userName`, `displayName`, `name.givenName`, `name.familyName`, `emails`, `active`, and the extension attributes. An attribute with no value is left out. A PATCH does not send `roles`, so a component that sends [SCIM roles](#scim-roles) must use `put`. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
-| `users-patch-changed-only` | boolean | `false` | With `users-update-method=patch`: a PATCH sends only the attributes that changed since the last PATCH, and a `remove` for each attribute that is gone. See [PATCH only changed attributes](#patch-only-changed-attributes). |
+| `users-patch-changed-only` | boolean | `true` | With `users-update-method=patch`: a PATCH sends only the attributes that changed since the last PATCH, and a `remove` for each attribute that is gone. See [PATCH only changed attributes](#patch-only-changed-attributes). |
 | `users-create-on-update` | boolean | `false` | When on, an eligible interactive update of a user with no mapping sends `POST /Users`. This includes a disabled user, with `active: false`. When off, a missing mapping is an error (`InconsistentScimMappingException`). The server can already have this user, so check how it treats a repeated create first. See [recovery scenarios](missing-user-mappings.md#which-operations-can-provision-a-user). |
 | `users-removal` | list | `deactivate` | What the plugin does on the server when a user is deleted in Keycloak. Options: `deactivate`, `delete`. See [When a user is removed](#when-a-user-is-removed). |
 | `users-adopt-on-conflict` | list | `external-id` | What the plugin does when a user create gets HTTP `409`, because the server already has the user. Options: `external-id`, `external-id-or-username`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `users-extension-attributes` | multivalued string | — | Keycloak user attributes to send as SCIM extension attributes, one row for each attribute. See [Extension attributes](#extension-attributes). |
 | `users-bulk-create` | boolean | `false` | When on, the plugin sends user creates from LDAP (a sync or a first login) in SCIM `/Bulk` requests. See [Bulk creates](#bulk-creates). |
-| `users-bulk-replace` | boolean | `false` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
-| `replace-if-match` | boolean | `false` | When on, a PUT of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, and to a PUT in a `/Bulk` request. See [Changes made on the server](#changes-made-on-the-server). |
-| `patch-if-match` | boolean | `false` | As `replace-if-match`, for a PATCH of a user or a group, also in a `/Bulk` request. After a `412`, the PATCH is full. An answer with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. See [Changes made on the server](#changes-made-on-the-server). |
-| `users-bulk-delete` | boolean | `false` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
+| `users-bulk-replace` | boolean | `true` | When on, a SCIM sync (full, changed users, or role refresh) sends its user replaces in SCIM `/Bulk` requests. See [Bulk replaces](#bulk-replaces). |
+| `if-match` | boolean | `true` | When on, a PUT or a PATCH of a user or a group sends `If-Match` with the server's last version of the resource, so that the plugin sees changes that were made on the server. Needs `etag.supported=true` from the server. Applies to groups too, and to a PUT or a PATCH in a `/Bulk` request. After a `412`, a PATCH is full. An answer to a PATCH with no version (for example `204`) makes the plugin read the resource for its version, which is one more request. 3.0 merged `replace-if-match` and `patch-if-match` into this setting. See [Changes made on the server](#changes-made-on-the-server). |
+| `users-bulk-delete` | boolean | `true` | When on, the reconciler sends its user removals (`DELETE`, or a deactivate) in SCIM `/Bulk` requests. See [Bulk removals](#bulk-removals). |
 | `users-bulk-batch-size` | whole number | `20` | The most user operations in one `/Bulk` request (creates, replaces, and removals). The plugin caps it at the `maxOperations` that the server gives in `/ServiceProviderConfig`. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). It must be 1 or more. See [Bulk creates](#bulk-creates). |
 
 `users-enabled` and `groups-enabled` apply on their own, for each SCIM
@@ -379,8 +378,11 @@ and users that an admin or a flow creates.
 
 Bulk mode helps most against a slow SCIM server or one with high
 latency. Against a fast local server it can be a little slower than one
-request at a time (see `docs/performance.md`). This is why the default
-is off.
+request at a time (see `docs/performance.md`). This is why
+`users-bulk-create` is off by default. `users-bulk-replace`,
+`users-bulk-delete`, and `groups-bulk-delete` are on by default since
+3.0, because each falls back to one request per user when the server
+has no `/Bulk`.
 
 #### Bulk replaces
 
@@ -468,7 +470,7 @@ The document wins over the component settings:
 | `patch.supported` is `false` | Changes go out as PUT, also when `users-update-method` or `groups-update-method` is `patch`. The plugin logs a WARN each time it reads the document. With `groups-update-method=patch` turned off this way, the membership of a federated group does not propagate. See [LDAP federation support](ldap-federation-support.md). |
 | `filter.supported` is `false` | A create that gets `409` does not look up the server resource, so it is not adopted. The plugin logs a WARN each time it reads the document. |
 | `filter.maxResults` above 0 | A lookup asks for at most this many resources. With `1`, the plugin uses `totalResults` to see a second match, and does not adopt. |
-| `etag.supported` is `true` | With `replace-if-match=true`, a PUT sends `If-Match`. With `patch-if-match=true`, a PATCH sends it. See [Changes made on the server](#changes-made-on-the-server). Without `true`, the plugin sends no `If-Match`. |
+| `etag.supported` is `true` | With `if-match=true` (the default), a PUT or a PATCH sends `If-Match`. See [Changes made on the server](#changes-made-on-the-server). Without `true`, the plugin sends no `If-Match`. |
 | `sort.supported` is `true` | The import (`sync-import-mode`) asks for its pages sorted by `id` (`sortBy=id&sortOrder=ascending`), so each page continues where the last one stopped. Without it, RFC 7644 does not promise one order across requests, and the import can skip users. |
 
 - A field that the document does not have counts as "the document does
@@ -512,7 +514,9 @@ Limits:
 
 - An attribute that does not change in Keycloak is not sent again. A
   change made on the server to it stays until Keycloak changes it, or
-  until the next full sync. A full sync clears the stored states of the
+  until the next full sync. With `if-match=true` (the default) and a
+  server that has ETags, the server change gives a `412`, and the PATCH
+  after it is full. See [Changes made on the server](#changes-made-on-the-server). A full sync clears the stored states of the
   component first, so each of its PATCHes sends all attributes. A
   changed-users sync sends only the changes.
 - A component with many extension attributes can have a state longer
@@ -523,9 +527,9 @@ Limits:
 
 Keycloak is the source of the data. By default, a PUT replaces the
 server resource and overwrites a change that someone made on the server,
-with no sign. With `replace-if-match=true`, and `etag.supported=true`
-from the server, the plugin sees these changes. `patch-if-match=true`
-does the same for a PATCH.
+with no sign. With `if-match=true` (the default since 3.0), and
+`etag.supported=true` from the server, the plugin sees these changes,
+for a PUT and for a PATCH.
 
 1. The plugin keeps the server's version of each resource (its
    `meta.version`, an ETag), from the answer to each create and replace.
@@ -547,7 +551,6 @@ any other rejected send.
 
 Limits:
 
-- A PATCH sends `If-Match` only with `patch-if-match=true`.
 - A PATCH of members (a membership change, or the more member PATCHes
   of a large group) sends no `If-Match`. The plugin keeps the version
   from its answer, so the next PUT or PATCH sees no conflict. A change on
@@ -577,7 +580,7 @@ Limits:
 | `groups-name-regex` | string | — | Optional Java regular expression. It must match the whole group name. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-under` | string | — | Optional group name, or a full path that starts with `/`, for example `/customers`. The plugin sends only groups below this group, not the group itself. Leave empty to send all groups. See [Group filters](#group-filters). |
 | `groups-update-method` | list | `patch` | How the plugin sends group changes. Options: `patch`, `put`. See below. When the server's `/ServiceProviderConfig` says `patch.supported: false`, the plugin sends PUT. See [The server's /ServiceProviderConfig](#the-servers-serviceproviderconfig). |
-| `groups-bulk-delete` | boolean | `false` | When on, the reconciler sends its group `DELETE`s in SCIM `/Bulk` requests, with the batch size `users-bulk-batch-size`. See [Bulk removals](#bulk-removals). |
+| `groups-bulk-delete` | boolean | `true` | When on, the reconciler sends its group `DELETE`s in SCIM `/Bulk` requests, with the batch size `users-bulk-batch-size`. See [Bulk removals](#bulk-removals). |
 | `groups-adopt-on-conflict` | list | `external-id` | What the plugin does when a group create gets HTTP `409`, because the server already has the group. Options: `external-id`, `external-id-or-display-name`, `off`. See [When a create gets 409](#when-a-create-gets-409). |
 | `groups-coalesce-seconds` | string | `0` | `0` sends each membership change on the next outbox pass. A whole number from 1 to 60 collects the changes to one group for up to this many seconds, and sends them together. See [Collected membership changes](#collected-membership-changes). |
 | `drift-check-interval-seconds` | string | `0` | `0` runs no timed drift check. A whole number of `300` or more runs the check at that interval, on one node. The check changes nothing. See [Run the check in the background](#run-the-check-in-the-background). |
@@ -1954,7 +1957,7 @@ cost almost nothing and show nowhere.
 | `keycloak_scim_outbox_rows` | Gauge | `state` (`ready` or `failed`) | The [outbox](#the-outbox) rows of all components, from the database, so each node gives the same value. A `failed` row needs an admin: see [Failed outbox rows](#failed-outbox-rows). The value can be up to 5 s old. |
 | `keycloak_scim_outbox_oldest_age_seconds` | Gauge | none | The age of the oldest ready outbox row, or 0 when there is none. A value that keeps rising means that the SCIM server does not take the changes. The value can be up to 5 s old. |
 | `keycloak_scim_drift_resources` | Gauge | `realm`, `component`, `resource`, `kind` | What the last complete drift check on this node found. `kind` is `unmapped`, `gone`, or `members_differ`. See [Detect drift](#detect-drift). |
-| `keycloak_scim_conflicts_total` | Counter | `realm`, `component`, `resource` | PUTs and PATCHes that got `412`, because the resource changed on the SCIM server. Only with `replace-if-match=true` or `patch-if-match=true`. See [Changes made on the server](#changes-made-on-the-server). |
+| `keycloak_scim_conflicts_total` | Counter | `realm`, `component`, `resource` | PUTs and PATCHes that got `412`, because the resource changed on the SCIM server. Only with `if-match=true`, the default. See [Changes made on the server](#changes-made-on-the-server). |
 | `keycloak_scim_bulk_operations_total` | Counter | `realm`, `component`, `resource`, `operation`, `outcome` | Operations in the `/Bulk` responses of the SCIM server, one count for each operation. `operation` is `bulk_create`, `bulk_replace`, `bulk_delete`, or `bulk_deactivate`. The timer above has one sample for the whole request. This counter shows the result of each operation in it. A user that falls back to a single request is not counted here. |
 
 Tag values:

@@ -71,7 +71,7 @@ public class ScimResource {
         /**
          * The server's version of the resource ({@code meta.version}, an
          * ETag), from the last create, replace or read. Null when the server
-         * gave none. Only used with {@code replace-if-match}.
+         * gave none. Only used with {@code if-match}.
          */
         @Column(name = "VERSION", length = 255)
         private String version;

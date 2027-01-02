@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -36,8 +37,9 @@ public final class ScimSettings {
     public static final String USERS_EXTENSION_ATTRIBUTES = "users-extension-attributes";
     public static final String USERS_BULK_CREATE = "users-bulk-create";
     public static final String USERS_BULK_REPLACE = "users-bulk-replace";
-    public static final String REPLACE_IF_MATCH = "replace-if-match";
-    public static final String PATCH_IF_MATCH = "patch-if-match";
+    public static final String IF_MATCH = "if-match";
+    /** The 2.x keys that 3.0 merged into {@link #IF_MATCH}. */
+    static final List<String> OLD_IF_MATCH_KEYS = List.of("replace-if-match", "patch-if-match");
     public static final String USERS_BULK_DELETE = "users-bulk-delete";
     public static final String USERS_BULK_BATCH_SIZE = "users-bulk-batch-size";
     public static final String GROUPS_ENABLED = "groups-enabled";
@@ -155,7 +157,7 @@ public final class ScimSettings {
     public boolean usersEnabled() { return bool(USERS_ENABLED, false); }
     public String usersRequiredRole() { return raw(USERS_REQUIRED_ROLE); }
     public String usernameSource() { return raw(USERS_USERNAME_SOURCE); }
-    public boolean usersPatchChangedOnly() { return bool(USERS_PATCH_CHANGED_ONLY, false); }
+    public boolean usersPatchChangedOnly() { return bool(USERS_PATCH_CHANGED_ONLY, true); }
     public UpdateMethod usersUpdateMethod() { return choice(USERS_UPDATE_METHOD, UpdateMethod.class, UpdateMethod.PUT); }
     public boolean usersCreateOnUpdate() { return bool(USERS_CREATE_ON_UPDATE, false); }
     public AdoptOnConflict usersAdoptOnConflict() {
@@ -163,13 +165,48 @@ public final class ScimSettings {
     }
     public List<String> usersExtensionAttributes() { return rawList(USERS_EXTENSION_ATTRIBUTES); }
     public boolean usersBulkCreate() { return bool(USERS_BULK_CREATE, false); }
-    public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, false); }
-    public boolean replaceIfMatch() { return bool(REPLACE_IF_MATCH, false); }
-    public boolean patchIfMatch() { return bool(PATCH_IF_MATCH, false); }
-    /** Whether the mapping rows keep the server's version, for If-Match on a PUT or a PATCH. */
-    public boolean keepsVersions() { return replaceIfMatch() || patchIfMatch(); }
-    public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, false); }
-    public boolean groupsBulkDelete() { return bool(GROUPS_BULK_DELETE, false); }
+    public boolean usersBulkReplace() { return bool(USERS_BULK_REPLACE, true); }
+
+    /**
+     * If-Match on a PUT and a PATCH. Also tells whether the mapping rows keep
+     * the server's version. Until the startup move runs, the 2.x keys decide.
+     */
+    public boolean ifMatch() {
+        String v = raw(IF_MATCH);
+        if (v == null) {
+            v = oldIfMatch(cfg);
+        }
+        return v == null || "true".equalsIgnoreCase(v);
+    }
+
+    /** The value of the 2.x keys: "true" if one is true, "false" if each stored one is not, null if none is stored. */
+    static String oldIfMatch(MultivaluedHashMap<String, String> cfg) {
+        var values = OLD_IF_MATCH_KEYS.stream().map(cfg::getFirst).filter(Objects::nonNull).toList();
+        return values.isEmpty() ? null : String.valueOf(values.stream().anyMatch("true"::equalsIgnoreCase));
+    }
+
+    /** Whether the config still has a 2.x If-Match key. */
+    public static boolean hasOldIfMatch(MultivaluedHashMap<String, String> cfg) {
+        return OLD_IF_MATCH_KEYS.stream().anyMatch(cfg::containsKey);
+    }
+
+    /**
+     * Moves the 2.x If-Match keys into {@link #IF_MATCH}, and removes them. A
+     * stored {@link #IF_MATCH} wins.
+     *
+     * @return the value it stored, or null when it stored none
+     */
+    public static String moveOldIfMatch(MultivaluedHashMap<String, String> cfg) {
+        String moved = cfg.getFirst(IF_MATCH) == null ? oldIfMatch(cfg) : null;
+        if (moved != null) {
+            cfg.putSingle(IF_MATCH, moved);
+        }
+        OLD_IF_MATCH_KEYS.forEach(cfg::remove);
+        return moved;
+    }
+
+    public boolean usersBulkDelete() { return bool(USERS_BULK_DELETE, true); }
+    public boolean groupsBulkDelete() { return bool(GROUPS_BULK_DELETE, true); }
     public int usersBulkBatchSize() { return positiveInt(USERS_BULK_BATCH_SIZE, DEFAULT_USERS_BULK_BATCH_SIZE); }
     public boolean groupsEnabled() { return bool(GROUPS_ENABLED, false); }
     public String groupsNameRegex() { return raw(GROUPS_NAME_REGEX); }
@@ -180,11 +217,6 @@ public final class ScimSettings {
     }
     public int groupsPatchBatchSize() { return positiveInt(GROUPS_PATCH_BATCH_SIZE, DEFAULT_GROUPS_PATCH_BATCH_SIZE); }
 
-    /**
-     * Seconds that the outbox waits to collect membership changes. 0, the
-     * default, sends each change at once. A stored value that the save checks
-     * reject reads as 0.
-     */
     /** The interval of the timed drift check, or 0 when it is off. A value that the save check would reject reads as 0. */
     public long driftCheckIntervalSeconds() {
         String value = raw(DRIFT_CHECK_INTERVAL_SECONDS);
@@ -204,6 +236,11 @@ public final class ScimSettings {
         return 0;
     }
 
+    /**
+     * Seconds that the outbox waits to collect membership changes. 0, the
+     * default, sends each change at once. A stored value that the save checks
+     * reject reads as 0.
+     */
     public int groupsCoalesceSeconds() {
         String value = raw(GROUPS_COALESCE_SECONDS);
         if (value == null) {

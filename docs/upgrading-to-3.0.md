@@ -40,7 +40,13 @@ If you upgrade from 1.11 or earlier, read
 7. **Find the tools that read `usersToRemove` or `groupsToRemove`** in a
    reconcile dry run. See
    [The dry run has no full ID lists](#the-dry-run-has-no-full-id-lists).
-8. **Upgrade all nodes together.** A 2.x node sends admin changes inside
+8. **Check the defaults that changed.** Five settings are on by
+   default now. A component that does not store a setting gets the new
+   behavior. See [Defaults that changed](#defaults-that-changed).
+9. **Rename `replace-if-match` and `patch-if-match`** to `if-match` in
+   realm JSON, Terraform, and scripts. See
+   [If-Match is one setting](#if-match-is-one-setting).
+10. **Upgrade all nodes together.** A 2.x node sends admin changes inside
    the request, and a 3.0 node writes them to the outbox. With both
    versions on one database, the two paths can send one user in the
    wrong order.
@@ -55,7 +61,9 @@ If you upgrade from 1.11 or earlier, read
 3. Check the log for a `WARN` that names a SCIM component with the
    setting keys from before 2.0. Enter the settings of that component
    again in the admin console, and save it.
-4. Run one changed users sync. A 2.x node that stopped without its
+4. Check the log for an `INFO` that names a SCIM component and
+   `if-match`. Each one tells the value that the startup move stored.
+5. Run one changed users sync. A 2.x node that stopped without its
    shutdown drain can have lost changes that it had in memory.
 
 ## The outbox
@@ -179,3 +187,51 @@ The reconcile dry run no longer returns `usersToRemove` and
 thousands of IDs. Use `usersToRemoveCount` and `groupsToRemoveCount`,
 and the first 100 named items in `users` and `groups`. See
 [Dry run](configuration.md#dry-run).
+
+## Defaults that changed
+
+These settings were off by default in 2.x. They proved safe, so 3.0
+turns them on.
+
+| Setting | 3.0 default | What changes |
+|---|---|---|
+| `if-match` | `true` | With a server that says `etag.supported=true`, a PUT or a PATCH sends `If-Match`. A server change gives a `412`, a WARN, and a count in `keycloak_scim_conflicts_total`, and the plugin sends the Keycloak state again. A PATCH whose answer has no version (for example `204`) costs one more `GET`. |
+| `users-patch-changed-only` | `true` | With `users-update-method=patch`, a user PATCH sends only the attributes that changed. With `put`, nothing changes. |
+| `users-bulk-replace` | `true` | A SCIM sync sends its user replaces in `/Bulk` requests. |
+| `users-bulk-delete` | `true` | The reconciler sends its user removals in `/Bulk` requests. |
+| `groups-bulk-delete` | `true` | The reconciler sends its group removals in `/Bulk` requests. |
+
+- A stored `false` keeps the 2.x behavior. The admin console of 2.x
+  often stored each switch, also a switch that you did not change. So a
+  component that you made in the console can keep the 2.x behavior. A
+  component from realm JSON, Terraform, or the REST API that leaves out
+  a setting gets the new default.
+- Each `/Bulk` path falls back to one request per user when the server
+  says `bulk.supported: false`, or answers `/Bulk` with a `4xx` other
+  than `429`, or a `501`. After `404`, `405` or `501`, the plugin skips
+  `/Bulk` for one hour. After another `4xx`, it tries `/Bulk` again for
+  each batch. A server that answers `/Bulk` with a `5xx` fails the batch.
+  For such a server, set the three bulk settings to `false`.
+- On a server with low latency, one request per user can be faster than
+  `/Bulk`. See the `/Bulk` numbers in the README.
+- With `if-match` on, a server edit to an attribute that Keycloak did
+  not change gives a `412`, and the PATCH after it is full. So
+  `users-patch-changed-only` no longer keeps such a server edit on a
+  server with ETags. To keep it, set `if-match` to `false`.
+- `users-bulk-create` stays off.
+
+## If-Match is one setting
+
+3.0 merged `replace-if-match` and `patch-if-match` into `if-match`. It
+sends `If-Match` on a PUT and on a PATCH.
+
+- At startup, each node moves the old keys of each component into
+  `if-match`, and removes the old keys. The value is `true` if one old
+  key was `true`, and `false` if each stored old key was `false`. A
+  component that already has `if-match` keeps it. The plugin logs one
+  `INFO` for each component that it moved.
+- Until the move runs, the plugin reads the old keys in the same way.
+- A save, and a realm import, of a component with the old keys also
+  moves them.
+- In realm JSON, Terraform, and scripts, use `if-match`. An old key
+  there is moved again at the next save or startup.

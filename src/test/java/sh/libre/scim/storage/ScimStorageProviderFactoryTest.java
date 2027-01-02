@@ -75,6 +75,14 @@ class ScimStorageProviderFactoryTest {
     }
 
     @Test
+    void aSaveMovesTheOldIfMatchKeys() {
+        var model = componentWithAuthMethod("none", Map.of("replace-if-match", "false", "patch-if-match", "false"));
+        new ScimStorageProviderFactory().validateConfiguration(mock(KeycloakSession.class), mockRealm(), model);
+        assertThat(model.getConfig().getFirst(ScimSettings.IF_MATCH)).isEqualTo("false");
+        assertThat(model.getConfig()).doesNotContainKeys("replace-if-match", "patch-if-match");
+    }
+
+    @Test
     void clientCredentials_missingClientId_rejected() {
         var factory = new ScimStorageProviderFactory();
         var model = componentWithAuthMethod("oauth-client-credentials", Map.of(

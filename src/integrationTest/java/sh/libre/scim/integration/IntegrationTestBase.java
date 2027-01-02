@@ -506,6 +506,16 @@ public abstract class IntegrationTestBase {
         return new TestRealm(realmName, ldapId, realm);
     }
 
+    /**
+     * The settings that 3.0 turned on. The stubs of most tests expect one
+     * request for each user and a full PATCH, so this helper turns them off.
+     * A test of one of them turns it on. ScimConformanceIT runs with the 3.0
+     * defaults.
+     */
+    protected static final List<String> OFF_BEFORE_3_0 = List.of(ScimSettings.IF_MATCH,
+        ScimSettings.USERS_PATCH_CHANGED_ONLY, ScimSettings.USERS_BULK_REPLACE,
+        ScimSettings.USERS_BULK_DELETE, ScimSettings.GROUPS_BULK_DELETE);
+
     protected void addScimStorageProvider(
             RealmResource realm,
             Consumer<MultivaluedHashMap<String, String>> customizer) {
@@ -520,6 +530,7 @@ public abstract class IntegrationTestBase {
         cfg.putSingle("users-enabled", "true");
         cfg.putSingle("groups-enabled", "false");
         cfg.putSingle("enabled", "true");
+        OFF_BEFORE_3_0.forEach(key -> cfg.putSingle(key, "false"));
         customizer.accept(cfg);
         // The save check needs the required role to exist before the component does.
         var requiredRole = cfg.getFirst(ScimSettings.USERS_REQUIRED_ROLE);
