@@ -8,6 +8,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Duration;
+
 import de.captaingoldfish.scim.sdk.common.resources.User;
 import org.junit.jupiter.api.Test;
 import org.keycloak.common.util.MultivaluedHashMap;
@@ -50,6 +52,21 @@ class ScimClientCreateResponseTest {
 
         verify(adapter, never()).apply(any(User.class));
         verify(adapter, never()).saveMapping();
+    }
+
+    /** The outbox sender reads the Retry-After from the exception, to pause the component. */
+    @Test
+    @SuppressWarnings("unchecked")
+    void throttledResponse_keepsRetryAfterInTheException() {
+        var client = newClient();
+        Adapter<?, User> adapter = mock(Adapter.class);
+        when(adapter.getId()).thenReturn("user-1");
+
+        WireResult<User> response = new WireResult.Rejected<>(429, null, "", Duration.ofSeconds(30));
+
+        assertThatThrownBy(() -> client.handleCreateResponse(adapter, response))
+            .isInstanceOfSatisfying(InvalidResponseFromScimEndpointException.class,
+                e -> assertThat(e.retryAfter()).isEqualTo(Duration.ofSeconds(30)));
     }
 
     @Test

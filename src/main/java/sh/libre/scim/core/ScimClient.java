@@ -491,7 +491,7 @@ public class ScimClient {
             }
             if (!response.isOk()) {
                 throw new InvalidResponseFromScimEndpointException(response.status(),
-                    "create " + adapter.getId() + " (more members): " + response.detail());
+                    "create " + adapter.getId() + " (more members): " + response.detail(), response.retryAfter());
             }
             keepMemberPatchVersion(adapter, response);
         }
@@ -604,7 +604,7 @@ public class ScimClient {
             }
             throw new InvalidResponseFromScimEndpointException(
                 response.status(),
-                "create " + adapter.getId() + ": " + response.detail());
+                "create " + adapter.getId() + ": " + response.detail(), response.retryAfter());
         }
 
         var created = response.resource();
@@ -1066,7 +1066,7 @@ public class ScimClient {
                     if (!response.isOk()) {
                         throw new InvalidResponseFromScimEndpointException(
                             response.status(),
-                            "replace " + adapter.getId() + ": " + response.detail());
+                            "replace " + adapter.getId() + ": " + response.detail(), response.retryAfter());
                     }
                 }
                 // A re-create sent its members in its POST and in sendRemainingMembers.
@@ -1082,7 +1082,7 @@ public class ScimClient {
                         }
                         if (!more.isOk()) {
                             throw new InvalidResponseFromScimEndpointException(more.status(),
-                                "replace " + adapter.getId() + " (more members): " + more.detail());
+                                "replace " + adapter.getId() + " (more members): " + more.detail(), more.retryAfter());
                         }
                     }
                 }
@@ -1377,7 +1377,7 @@ public class ScimClient {
                 } else if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
                         response.status(),
-                        "delete " + id + ": " + response.detail());
+                        "delete " + id + ": " + response.detail(), response.retryAfter());
                 }
 
                 getEM().remove(resource);
@@ -1433,7 +1433,8 @@ public class ScimClient {
                         if (!getResponse.isOk()) {
                             throw new InvalidResponseFromScimEndpointException(
                                 getResponse.status(),
-                                "deactivate (get) " + adapter.getId() + ": " + getResponse.detail());
+                                "deactivate (get) " + adapter.getId() + ": " + getResponse.detail(),
+                                getResponse.retryAfter());
                         }
                         User remote = getResponse.resource();
                         if (!remote.isActive().orElse(true)) {
@@ -1457,7 +1458,7 @@ public class ScimClient {
                 if (!response.isOk()) {
                     throw new InvalidResponseFromScimEndpointException(
                         response.status(),
-                        "deactivate " + adapter.getId() + ": " + response.detail());
+                        "deactivate " + adapter.getId() + ": " + response.detail(), response.retryAfter());
                 }
                 markDeactivated(mapping, adapter.getId(), "set active:false");
             } catch (NoResultException e) {

@@ -47,6 +47,9 @@ two columns on `SCIM_SYNC_LEASE`. Keycloak's Liquibase runs the change
 on its own. On PostgreSQL, the change also sets the autovacuum of the
 table. See [The outbox](configuration.md#the-outbox).
 
+A `429` or `503` answer with a `Retry-After` header now pauses all
+outbox sends of the component for that time, at most 5 minutes.
+
 ## Admin changes are sent after the commit
 
 In 2.x, an admin or account change sent its SCIM request inside the

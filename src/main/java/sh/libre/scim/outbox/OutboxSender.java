@@ -20,6 +20,7 @@ import sh.libre.scim.config.NodeSettings;
 import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.jpa.ScimOutboxRow;
 import sh.libre.scim.core.OutboxSends;
+import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.storage.ScimStorageProviderFactory;
 
 /**
@@ -352,20 +353,42 @@ public final class OutboxSender {
         }
     }
 
-    /** Counts a failed try of {@code send}: its rows wait for their backoff, or become failed. */
+    /**
+     * Counts a failed try of {@code send}: its rows wait for their backoff, or become failed.
+     * After a 429 or 503 with a {@code Retry-After}, all ready rows of the component wait too.
+     */
     private void failed(String componentId, OutboxWork.Send send, int attempts, RuntimeException e) {
         long now = clock.getAsLong();
+        long pauseUntil = pauseUntil(e, now);
         try {
             KeycloakModelUtils.runJobInTransaction(factory, s -> {
                 var store = store(s);
-                store.fail(send.rowIds(), describe(e), now + backoffMs(attempts), MAX_ATTEMPTS);
+                store.fail(send.rowIds(), describe(e), Math.max(now + backoffMs(attempts), pauseUntil), MAX_ATTEMPTS);
                 store.compact(send.key());
+                if (pauseUntil > now) {
+                    store.pause(componentId, pauseUntil);
+                }
             });
         } catch (RuntimeException e2) {
             LOGGER.warnf(e2, "SCIM outbox: could not count the failed try of %s", send.key());
         }
         LOGGER.warnf("SCIM outbox: %s %s of component %s failed; it is tried again later: %s",
             send.key().type(), send.key().resourceId(), componentId, describe(e));
+    }
+
+    /**
+     * The time until which the component waits after {@code e}: now plus the
+     * {@code Retry-After} of a 429 or 503 answer, at most {@link #MAX_BACKOFF_MS}.
+     * 0 when {@code e} asks for no wait.
+     */
+    static long pauseUntil(Throwable e, long now) {
+        for (var t = e; t != null; t = t.getCause()) {
+            if (t instanceof InvalidResponseFromScimEndpointException r && r.retryAfter() != null
+                    && (r.httpStatus() == 429 || r.httpStatus() == 503)) {
+                return now + Math.min(MAX_BACKOFF_MS, Math.max(0, r.retryAfter().toMillis()));
+            }
+        }
+        return 0;
     }
 
     /** Exponential: 1 s, 2 s, 4 s, ... up to {@link #MAX_BACKOFF_MS}. */

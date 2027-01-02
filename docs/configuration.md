@@ -656,6 +656,11 @@ send first. A sync, the reconciler, and Send now do not use the outbox.
   so on, up to 5 minutes. After 10 failed sends, the rows are `failed`,
   and no pass sends them again. See [Failed outbox rows](#failed-outbox-rows). An error inside the plugin that is only
   logged counts as sent, as before.
+- When a send fails after a `429` or `503` answer with a `Retry-After`
+  header, all ready rows of the component wait that long, at most
+  5 minutes. So the sender does not send more calls to a server that
+  asked it to stop for a time. The rows of the failed resource wait at
+  least their backoff.
 - While a resource cannot be sent, the sender keeps only the rows that
   change the result, so that the table does not grow with each change.
   A send that works also removes the older rows of the resource that it
