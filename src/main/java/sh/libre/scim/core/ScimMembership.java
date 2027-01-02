@@ -17,7 +17,7 @@ import sh.libre.scim.config.ScimSettings;
 import sh.libre.scim.core.exceptions.InvalidResponseFromScimEndpointException;
 import sh.libre.scim.core.exceptions.ScimPropagationException;
 import sh.libre.scim.outbox.OutboxWork;
-import sh.libre.scim.wire.ScimWire;
+import sh.libre.scim.jpa.ScimResource;
 import sh.libre.scim.wire.WireResult;
 
 /** Group membership changes of one {@link ScimClient}: single PATCHes, lane batches, and the LDAP-import ensure. */
@@ -109,16 +109,12 @@ final class ScimMembership {
 
                 var userMapping = adapter.query("findById", userId, "User").getSingleResult();
                 String userExternalId = userMapping.getExternalId();
-                String endpoint = adapter.getSCIMEndpoint();
-                String groupExternalId = adapter.getExternalId();
 
                 var retry = client.registry.retry("patchMembership");
                 WireResult<Group> response;
                 try {
-                    response = client.sendRetried("Group", isAdd ? "group_member_add" : "group_member_remove",
-                        retry, () -> ScimWire.patch(
-                            endpoint, groupExternalId, adapter.toMembershipPatch(userExternalId, isAdd)),
-                        Group.class);
+                    response = client.sendMemberPatch(adapter, groupMapping, isAdd ? "group_member_add" : "group_member_remove",
+                        retry, adapter.toMembershipPatch(userExternalId, isAdd));
                 } catch (RuntimeException e) {
                     // Scopes ONLY the send, so the non-2xx throw below (a sibling
                     // statement) is not caught and re-classified here, and the
@@ -135,7 +131,6 @@ final class ScimMembership {
                         "PATCH membership group " + groupId + " / user " + userId
                             + ": " + response.detail(), response.retryAfter());
                 }
-                client.keepMemberPatchVersion(adapter, response);
                 return true;
             } catch (NoResultException e) {
                 span.recordError(e);
@@ -240,7 +235,8 @@ final class ScimMembership {
             LOGGER.infof("SCIM membership send: group %s has no mapping; the next sync sends it", groupId);
             return;
         }
-        adapter.apply(groupMapping.get(0));
+        var mapping = groupMapping.get(0);
+        adapter.apply(mapping);
         var ops = new ArrayList<Map.Entry<String, Boolean>>();
         delta.forEach((isAdd, userIds) -> userIds.forEach(userId -> {
             var userMapping = adapter.query("findById", userId, "User").getResultList();
@@ -252,7 +248,7 @@ final class ScimMembership {
         }));
         int size = ScimSettings.of(client.model).groupsPatchBatchSize();
         for (int from = 0; from < ops.size(); from += size) {
-            if (!sendMembershipChunk(adapter, ops.subList(from, Math.min(ops.size(), from + size)))) {
+            if (!sendMembershipChunk(adapter, mapping, ops.subList(from, Math.min(ops.size(), from + size)))) {
                 return;
             }
         }
@@ -263,14 +259,15 @@ final class ScimMembership {
      * unknown member can fail it with 400 or 409. Then each member goes in a
      * request of its own, and a member that still fails is logged and skipped.
      *
+     * @param mapping the row of the group
      * @param ops remote user IDs, true to add and false to remove
      * @return false when the group is gone on the server, so the batch stops
      */
-    private boolean sendMembershipChunk(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
-        var response = sendMembershipPatch(adapter, ops);
+    private boolean sendMembershipChunk(GroupAdapter adapter, ScimResource mapping,
+            List<Map.Entry<String, Boolean>> ops) {
+        var response = sendMembershipPatch(adapter, mapping, ops);
         int status = response.status();
         if (response.isOk()) {
-            client.keepMemberPatchVersion(adapter, response);
             return true;
         }
         if (status == 404) {
@@ -290,7 +287,7 @@ final class ScimMembership {
         LOGGER.infof("SCIM membership send: the server rejected a PATCH of %d members of group %s (%d); "
             + "sending them one at a time", ops.size(), adapter.getId(), status);
         for (var op : ops) {
-            if (!sendMembershipChunk(adapter, List.of(op))) {
+            if (!sendMembershipChunk(adapter, mapping, List.of(op))) {
                 return false;
             }
         }
@@ -298,17 +295,15 @@ final class ScimMembership {
     }
 
     /** The response after the retries. */
-    private WireResult<Group> sendMembershipPatch(GroupAdapter adapter, List<Map.Entry<String, Boolean>> ops) {
+    private WireResult<Group> sendMembershipPatch(GroupAdapter adapter, ScimResource mapping,
+            List<Map.Entry<String, Boolean>> ops) {
         var adds = ops.stream().filter(Map.Entry::getValue).map(Map.Entry::getKey).toList();
         var removes = ops.stream().filter(op -> !op.getValue()).map(Map.Entry::getKey).toList();
-        String endpoint = adapter.getSCIMEndpoint();
-        String groupExternalId = adapter.getExternalId();
         try (var span = TRACING.startSpan("scim.group.member.batch", "Group", client.scimApplicationBaseUrl)) {
             WireResult<Group> response;
             try {
-                response = client.sendRetried("Group", "group_member_batch", client.registry.retry("patchMembership"),
-                    () -> ScimWire.patch(endpoint, groupExternalId, GroupAdapter.membershipPatch(adds, removes)),
-                    Group.class);
+                response = client.sendMemberPatch(adapter, mapping, "group_member_batch", client.registry.retry("patchMembership"),
+                    GroupAdapter.membershipPatch(adds, removes));
             } catch (RuntimeException e) {
                 span.recordError(e);
                 throw ScimClient.classifyCrudFailure("patch members of group " + adapter.getId(), e);

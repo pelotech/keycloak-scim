@@ -478,14 +478,12 @@ public class ScimClient {
         if (!(adapter instanceof GroupAdapter group) || !usesPatch("Group")) {
             return;
         }
-        String endpoint = adapter.getSCIMEndpoint();
-        String externalId = adapter.getExternalId();
         var retry = registry.retry("replace");
+        var mapping = ScimSettings.of(model).ifMatch() ? adapter.getMapping() : null;
         for (var patch : group.remainingMemberPatches(ScimSettings.of(model).groupsPatchBatchSize())) {
             WireResult<Group> response;
             try {
-                response = sendRetried("Group", "group_member_batch", retry,
-                    () -> ScimWire.patch(endpoint, externalId, patch), Group.class);
+                response = sendMemberPatch(group, mapping, "group_member_batch", retry, patch);
             } catch (RuntimeException e) {
                 throw classifyCrudFailure("create " + adapter.getId() + " (more members)", e);
             }
@@ -493,7 +491,6 @@ public class ScimClient {
                 throw new InvalidResponseFromScimEndpointException(response.status(),
                     "create " + adapter.getId() + " (more members): " + response.detail(), response.retryAfter());
             }
-            keepMemberPatchVersion(adapter, response);
         }
     }
 
@@ -1071,11 +1068,14 @@ public class ScimClient {
                 }
                 // A re-create sent its members in its POST and in sendRemainingMembers.
                 if (patches != null && patched && !recreated) {
+                    if (patches.size() > 1) {
+                        // The next PATCH sends this version in If-Match. Each PATCH keeps the version of its answer.
+                        storeVersion(resource, response.resource());
+                    }
                     for (var patch : patches.subList(1, patches.size())) {
-                        WireResult<S> more;
+                        WireResult<Group> more;
                         try {
-                            more = sendRetried(adapter.getType(), "replace", retry,
-                                () -> ScimWire.patch(endpoint, externalId, patch), type);
+                            more = sendMemberPatch((GroupAdapter) adapter, resource, "replace", retry, patch);
                         } catch (RuntimeException e) {
                             span.recordError(e);
                             throw classifyCrudFailure("replace " + adapter.getId(), e);
@@ -1090,9 +1090,9 @@ public class ScimClient {
                     resource.setPatchState(patchState);
                 }
                 if (!recreated && ScimSettings.of(model).ifMatch()) {
-                    // After more PATCHes, or a PATCH with no body, the version is unknown.
+                    // After more PATCHes, the last one kept its version. A PATCH with no body gives none.
                     String version = patches != null && patches.size() > 1 && patched
-                        ? null : versionOf(response.resource());
+                        ? resource.getVersion() : versionOf(response.resource());
                     if (version == null && patched && sendsIfMatch()) {
                         version = readVersion(adapter, retry);
                     }
@@ -1144,17 +1144,35 @@ public class ScimClient {
     }
 
     /**
-     * Keeps the version from the answer to a PATCH of members. The plugin
-     * made that change, so the next If-Match must not see it as a conflict.
+     * Sends a PATCH of group members. When {@link #sendsIfMatch} allows it,
+     * the PATCH sends the stored version in If-Match. A 412 reads the group,
+     * counts the conflict, and sends the same PATCH with the new version: an
+     * add or a remove of a member is right for any state of the server. A
+     * success keeps the version of the answer, so the next If-Match does not
+     * see the plugin's own change as a conflict. An answer with no version
+     * clears it, and the next PATCH sends no If-Match.
+     *
+     * @param mapping the row of the group that keeps its version, or null
+     * @throws RuntimeException from the send, for the caller to classify
      */
-    void keepMemberPatchVersion(Adapter<?, ?> adapter, WireResult<? extends com.fasterxml.jackson.databind.JsonNode> response) {
-        // shortcut: a server change just before the member PATCH is not seen as a conflict, upgrade if that matters.
-        if (ScimSettings.of(model).ifMatch()) {
-            var mapping = adapter.getMapping();
-            if (mapping != null) {
-                mapping.setVersion(versionOf(response.resource()));
-            }
+    WireResult<Group> sendMemberPatch(GroupAdapter adapter, ScimResource mapping, String op, Retry retry,
+            PatchOpRequest patch) {
+        if (!ScimSettings.of(model).ifMatch()) {
+            mapping = null;
         }
+        String ifMatch = mapping != null && sendsIfMatch() ? mapping.getVersion() : null;
+        String endpoint = adapter.getSCIMEndpoint();
+        String externalId = adapter.getExternalId();
+        WireResult<Group> response = sendRetried("Group", op, retry,
+            () -> ScimWire.patch(endpoint, externalId, patch).ifMatch(ifMatch), Group.class);
+        if (ifMatch != null && response.status() == 412) {
+            response = replaceAfterConflict(adapter, mapping, retry,
+                version -> ScimWire.patch(endpoint, externalId, patch).ifMatch(version));
+        }
+        if (response.isOk() && mapping != null) {
+            mapping.setVersion(versionOf(response.resource()));
+        }
+        return response;
     }
 
     /**

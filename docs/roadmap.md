@@ -395,12 +395,17 @@ deferred until a concrete identity provider needs it.
   The answer to a member PATCH gives the next version, so the plugin's
   own member change is not a conflict. 3.0 merged `replace-if-match` and
   `patch-if-match` into `if-match`, on by default.
-- **`If-Match` on member PATCHes.** _Open._ A member PATCH, the more
-  PATCHes of a large group, and a deactivate send no `If-Match`. A
-  server change just before one of them is not seen as a conflict. A
-  `/Bulk` answer or a member PATCH answer with no version clears it, and
-  the next write sends no `If-Match`. Read the version then, if servers
-  do that.
+- **`If-Match` on member PATCHes.** _Done_ in 3.0. A member PATCH and
+  the more PATCHes of a large group send `If-Match` when
+  `if-match` is on. A `412` reads the group and sends the same
+  member change again with the new version.
+- **A member PATCH answer with no version clears it.** _Open._ The next
+  write then sends no `If-Match`. The plugin does not read the group
+  for its version, because that read holds all its members. A read
+  with `excludedAttributes=members` would fix it, if servers support
+  that. A `/Bulk` answer with no version does the same.
+- **A deactivate sends no `If-Match`.** _Open._ It also clears the
+  version. A server change just before it is not seen as a conflict.
 - **A choice to keep the server's change.** _Open, not planned for
   3.0._ On `412`, the
   Keycloak state always wins. A mode that keeps the server's change

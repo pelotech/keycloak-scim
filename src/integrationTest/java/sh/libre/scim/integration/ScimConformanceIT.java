@@ -300,6 +300,30 @@ class ScimConformanceIT extends IntegrationTestBase {
     }
 
     @Test
+    void aMemberPatchAfterAServerEditGets412AndAddsTheMember() throws Exception {
+        var t = newTenant(cfg -> {
+            cfg.putSingle(ScimSettings.GROUPS_ENABLED, "true");
+            cfg.putSingle(ScimSettings.IF_MATCH, "true");
+        });
+        String series = conflicts(t, "Group");
+        String userId = createAdminUser(t.realm(), "conf-ivy", "conf-ivy@test.local");
+        awaitOne(t.name(), "Users", "externalId eq \"" + userId + "\"");
+        String groupId = createGroup(t.realm(), "conf-ivy-group");
+        String serverId = awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"").path("id").asText();
+        awaitScimIdle();
+
+        // Someone edits the group on the server, so the version from the create is old.
+        serverPatch(t.name(), "/Groups/" + serverId,
+            "{\"op\": \"replace\", \"path\": \"displayName\", \"value\": \"edited-on-server\"}");
+
+        t.realm().users().get(userId).joinGroup(groupId);
+        await().atMost(30, SECONDS).untilAsserted(() -> assertEquals(1,
+            awaitOne(t.name(), "Groups", "externalId eq \"" + groupId + "\"").path("members").size()));
+        awaitScimIdle();
+        assertEquals(1.0, scimMetrics().get(series), "one conflict, in " + scimMetrics());
+    }
+
+    @Test
     void aBulkReplaceAfterAServerEditGets412AndSendsTheKeycloakStateAgain() throws Exception {
         var t = newTenant(cfg -> {
             cfg.putSingle(ScimSettings.SYNC_EXPORT, "true");
