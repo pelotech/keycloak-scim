@@ -22,7 +22,7 @@ final class ScimRetryPolicy {
     }
 
     // The longest wait that a Retry-After header can ask for. A background
-    // call holds a lane thread while it waits; a sync or interactive call
+    // call holds an outbox worker thread while it waits; a sync or interactive call
     // must fit its time budget, and a person may wait for it.
     static final Duration DEFAULT_RETRY_AFTER_CAP = Duration.ofSeconds(30);
     static final Duration SYNC_RETRY_AFTER_CAP = Duration.ofSeconds(5);

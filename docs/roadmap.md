@@ -323,20 +323,19 @@ deferred until a concrete identity provider needs it.
   groups costs one read and no request. The perf test ran with groups
   off, so it wrote one row for each user and did not measure this.
 - **A server outage of about 9 minutes turns outbox rows failed.**
-  _Open._ Each failed send counts toward the 10 sends after which a row
-  becomes `failed`, also a `503`, a `429`, or a refused connection. The
-  backoff doubles from 1 s to 256 s, so the oldest rows become `failed`
-  about 9 minutes into an outage, and most of a large backlog does over
-  hours. An operator must then use the retry route. During the outage,
-  the sender also keeps trying each row. A fix could pause the whole
-  component after a transient failure, and count only permanent errors
-  toward `failed`. Found by the outbox perf test.
+  _Done_ in 3.0. A transient failure (a `429`, a `5xx` other than
+  `501`, or no connection) now allows 288 more sends, about one more
+  day at the 5 minute backoff. Found by the outbox perf test.
+- **The sender tries each row during an outage.** _Open, low._ Without
+  a `Retry-After`, each row waits only its own backoff, so each row
+  costs one failed request per wait. A pause of the whole component
+  could stop this, but one bad resource that gets a `500` would then
+  slow all others.
 - **The outbox indexes keep their peak size.** _Open, low._ After a
   backlog drains, `VACUUM` gives back the table space but not the index
   space (3.4 MiB after 10,000 rows). Postgres reuses the pages. Only a
   very large backlog makes this matter; `REINDEX TABLE CONCURRENTLY`
-  then gives the space back. The design says that the upgrade guide
-  tells how, but it does not yet.
+  then gives the space back. The upgrade guide tells how.
 - **Waiting membership rows hold back a pass.** _Done_ in 3.0. A pass
   read the 100 oldest ready rows of a component. When they were all
   membership rows that waited for `groups-coalesce-seconds`, newer

@@ -53,8 +53,8 @@ import sh.libre.scim.wire.WireTransport;
 public class ScimClient {
     static final ScimTracingBridge TRACING = ScimTracingBridge.create();
 
-    // The background callers use these: the LDAP mapper's workers, the bulk
-    // lane and the reconciler. No person waits for them, and they have no
+    // The background callers use these: the outbox sender and the
+    // reconciler. No person waits for them, and they have no
     // page to fit inside. "Send now" and the connection test use
     // forInteractive instead.
     private static final int DEFAULT_REQUEST_TIMEOUT_SECONDS = 30;

@@ -40,4 +40,14 @@ class OutboxSenderTest {
         assertThat(OutboxSender.pauseUntil(answer(500, Duration.ofSeconds(5)), NOW)).isZero();
         assertThat(OutboxSender.pauseUntil(new IllegalStateException("x"), NOW)).isZero();
     }
+
+    @Test
+    void aTransientFailureGetsAboutADayOfTriesBeforeTheRowsFail() {
+        int outage = OutboxSender.MAX_ATTEMPTS + OutboxSender.TRANSIENT_EXTRA_ATTEMPTS;
+        assertThat(OutboxSender.maxAttempts(answer(503, null))).isEqualTo(outage);
+        assertThat(OutboxSender.maxAttempts(new RuntimeException("tx", answer(429, null)))).isEqualTo(outage);
+        assertThat(OutboxSender.maxAttempts(InvalidResponseFromScimEndpointException.transport("refused", null))).isEqualTo(outage);
+        assertThat(OutboxSender.maxAttempts(answer(400, null))).isEqualTo(OutboxSender.MAX_ATTEMPTS);
+        assertThat(OutboxSender.maxAttempts(new IllegalStateException("x"))).isEqualTo(OutboxSender.MAX_ATTEMPTS);
+    }
 }
